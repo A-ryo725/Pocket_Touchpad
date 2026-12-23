@@ -1,0 +1,301 @@
+import { Button, ButtonState } from './protocol';
+
+export interface Output {
+  move(dx: number, dy: number): void;
+  scroll(dx: number, dy: number): void;
+  button(b: Button, s: ButtonState): void;
+  /** A tap has just turned into a drag. */
+  dragStart?(): void;
+}
+
+export interface GestureTuning {
+  moveThresholdPx: number;
+  tapMaxMs: number;
+  tapReleaseMs: number;
+  dragLockMs: number;
+  /** Speed in px/ms a scroll needs at lift to keep going. */
+  inertiaStart: number;
+  /** Share of the speed left after 1ms. */
+  inertiaFriction: number;
+  /** Speed in px/ms under which inertia ends. */
+  inertiaStop: number;
+  /** How far back the lift speed is measured. */
+  velocityWindowMs: number;
+  /** Longest step inertia advances at once, so a stalled timer cannot jump. */
+  inertiaMaxStepMs: number;
+  /** How often the page runs the machine's timers. */
+  tickMs: number;
+}
+
+export const defaultTuning: GestureTuning = {
+  moveThresholdPx: 4,
+  tapMaxMs: 250,
+  tapReleaseMs: 180,
+  dragLockMs: 400,
+  inertiaStart: 0.3,
+  inertiaFriction: 0.996,
+  inertiaStop: 0.03,
+  velocityWindowMs: 80,
+  inertiaMaxStepMs: 50,
+  tickMs: 16,
+};
+
+/**
+ * What the fingers on the pad currently mean. `tapDrag` is a touch that follows
+ * a tap while the left button is still down; `none` ignores motion until every
+ * finger has lifted.
+ */
+type Mode = 'single' | 'tapDrag' | 'drag' | 'two' | 'none';
+
+interface Finger {
+  x: number;
+  y: number;
+  /** Where the movement threshold is measured from. */
+  anchorX: number;
+  anchorY: number;
+}
+
+interface Sample {
+  t: number;
+  x: number;
+  y: number;
+}
+
+export class TouchpadMachine {
+  private fingers = new Map<number, Finger>();
+  private mode: Mode = 'none';
+  private options = { tapClick: true, dragLock: true };
+
+  private startT = 0;
+  private maxFingers = 0;
+  private moved = false;
+  private noTap = false;
+  /** The cursor or scroll has passed the threshold and is being sent. */
+  private active = false;
+  private dragId = 0;
+
+  /** Delayed left Up after a tap or a drag lift. */
+  private release: { at: number; kind: 'tap' | 'lock' } | null = null;
+  /** Cumulative scroll positions, for the speed at lift. */
+  private samples: Sample[] = [];
+  private inertia: { vx: number; vy: number; t: number } | null = null;
+
+  constructor(
+    private out: Output,
+    private tuning: GestureTuning = defaultTuning,
+  ) {}
+
+  setOptions(o: { tapClick: boolean; dragLock: boolean }): void {
+    this.options = { tapClick: o.tapClick, dragLock: o.dragLock };
+  }
+
+  down(id: number, x: number, y: number, t: number): void {
+    this.advance(t);
+    this.inertia = null;
+    const first = this.fingers.size === 0;
+    this.fingers.set(id, { x, y, anchorX: x, anchorY: y });
+
+    if (first) {
+      this.startT = t;
+      this.maxFingers = 0;
+      this.moved = false;
+      this.noTap = false;
+      this.active = false;
+      this.mode = 'single';
+    }
+
+    if (this.release) {
+      // Only a tap or a drag leaves a release behind: this touch may continue it.
+      this.mode = this.release.kind === 'tap' ? 'tapDrag' : 'drag';
+      this.noTap ||= this.mode === 'drag';
+      this.release = null;
+      this.dragId = id;
+      this.active = false;
+    } else if (!first) {
+      this.join();
+    }
+    this.maxFingers = Math.max(this.maxFingers, this.fingers.size);
+  }
+
+  move(id: number, x: number, y: number, t: number): void {
+    const finger = this.fingers.get(id);
+    if (!finger) return;
+    const dx = x - finger.x;
+    const dy = y - finger.y;
+    finger.x = x;
+    finger.y = y;
+    const travelX = x - finger.anchorX;
+    const travelY = y - finger.anchorY;
+    const past = Math.hypot(travelX, travelY) >= this.tuning.moveThresholdPx;
+    this.moved ||= past;
+
+    if (this.mode === 'tapDrag' && past) this.startDrag();
+
+    if (this.mode === 'single' || (this.mode === 'drag' && id === this.dragId)) {
+      if (this.active) {
+        this.out.move(dx, dy);
+      } else if (past) {
+        this.active = true;
+        this.out.move(travelX, travelY);
+      }
+    } else if (this.mode === 'two' && this.fingers.size === 2) {
+      if (this.active) {
+        this.scrollBy(dx / 2, dy / 2, t);
+      } else if (past) {
+        this.active = true;
+        let meanX = 0;
+        let meanY = 0;
+        for (const f of this.fingers.values()) {
+          meanX += (f.x - f.anchorX) / 2;
+          meanY += (f.y - f.anchorY) / 2;
+        }
+        this.scrollBy(meanX, meanY, t);
+      }
+    }
+  }
+
+  up(id: number, t: number): void {
+    if (!this.fingers.delete(id)) return;
+
+    if (this.mode === 'tapDrag') {
+      if (t - this.startT > this.tuning.tapMaxMs) {
+        this.liftDrag(t);
+      } else {
+        this.button(ButtonState.Up);
+        this.mode = 'none';
+        if (this.options.tapClick) this.tapLeft(t);
+      }
+      this.noTap = true;
+    } else if (this.mode === 'drag') {
+      if (id === this.dragId) this.liftDrag(t);
+    } else if (this.mode === 'two' && this.active) {
+      this.startInertia(t);
+      this.mode = 'none';
+    }
+
+    if (this.fingers.size === 0) this.endSession(t);
+  }
+
+  cancel(id: number, _t: number): void {
+    if (!this.fingers.delete(id)) return;
+    this.noTap = true;
+    const holding = this.mode === 'tapDrag' || (this.mode === 'drag' && id === this.dragId);
+    if (holding) this.button(ButtonState.Up);
+    if (holding || (this.mode === 'two' && this.active)) this.mode = 'none';
+    if (this.fingers.size === 0) this.mode = 'none';
+  }
+
+  tick(t: number): void {
+    this.advance(t);
+    if (!this.inertia) return;
+    const { vx, vy } = this.inertia;
+    const dt = Math.min(t - this.inertia.t, this.tuning.inertiaMaxStepMs);
+    if (dt <= 0) return;
+    const decay = this.tuning.inertiaFriction ** dt;
+    this.inertia = { vx: vx * decay, vy: vy * decay, t };
+    this.out.scroll(this.inertia.vx * dt, this.inertia.vy * dt);
+    if (Math.hypot(this.inertia.vx, this.inertia.vy) < this.tuning.inertiaStop) {
+      this.inertia = null;
+    }
+  }
+
+  needsTick(): boolean {
+    return this.release !== null || this.inertia !== null || this.mode === 'tapDrag';
+  }
+
+  reset(): void {
+    this.fingers.clear();
+    this.mode = 'none';
+    this.release = null;
+    this.inertia = null;
+  }
+
+  /** Runs the timers that are due. */
+  private advance(t: number): void {
+    if (this.release && t >= this.release.at) {
+      this.release = null;
+      this.button(ButtonState.Up);
+    }
+    if (this.mode === 'tapDrag' && t - this.startT > this.tuning.tapMaxMs) {
+      this.startDrag();
+    }
+  }
+
+  private button(state: ButtonState): void {
+    this.out.button(Button.Left, state);
+  }
+
+  private tapLeft(t: number): void {
+    this.button(ButtonState.Down);
+    this.release = { at: t + this.tuning.tapReleaseMs, kind: 'tap' };
+  }
+
+  private startDrag(): void {
+    this.mode = 'drag';
+    this.noTap = true;
+    this.out.dragStart?.();
+  }
+
+  private liftDrag(t: number): void {
+    this.mode = 'none';
+    if (this.options.dragLock) {
+      this.release = { at: t + this.tuning.dragLockMs, kind: 'lock' };
+    } else {
+      this.button(ButtonState.Up);
+    }
+  }
+
+  /** Another finger has landed during a gesture. */
+  private join(): void {
+    if (this.mode === 'drag' || this.mode === 'none') return;
+    if (this.mode === 'tapDrag') this.button(ButtonState.Up);
+    if (this.fingers.size > 2) this.mode = 'none';
+    else this.startTwo();
+  }
+
+  private startTwo(): void {
+    this.mode = 'two';
+    this.active = false;
+    this.samples = [];
+    for (const f of this.fingers.values()) {
+      f.anchorX = f.x;
+      f.anchorY = f.y;
+    }
+  }
+
+  private scrollBy(dx: number, dy: number, t: number): void {
+    const last = this.samples.at(-1) ?? { t: this.startT, x: 0, y: 0 };
+    if (this.samples.length === 0) this.samples.push(last);
+    this.samples.push({ t, x: last.x + dx, y: last.y + dy });
+    while (this.samples.length > 2 && this.samples[1]!.t <= t - this.tuning.velocityWindowMs) {
+      this.samples.shift();
+    }
+    this.out.scroll(dx, dy);
+  }
+
+  private startInertia(t: number): void {
+    const since = t - this.tuning.velocityWindowMs;
+    // The position held as the window opened: resting before lift means no speed.
+    const from = this.samples.findLast((s) => s.t <= since) ?? this.samples[0];
+    const to = this.samples.at(-1);
+    if (!from || !to) return;
+    const span = t - Math.max(from.t, since);
+    if (span <= 0) return;
+    const vx = (to.x - from.x) / span;
+    const vy = (to.y - from.y) / span;
+    if (Math.hypot(vx, vy) >= this.tuning.inertiaStart) this.inertia = { vx, vy, t };
+  }
+
+  private endSession(t: number): void {
+    this.mode = 'none';
+    const tapped =
+      this.options.tapClick &&
+      !this.moved &&
+      !this.noTap &&
+      t - this.startT <= this.tuning.tapMaxMs;
+    if (!tapped) return;
+    if (this.maxFingers === 1) this.tapLeft(t);
+    else if (this.maxFingers === 2) this.out.button(Button.Right, ButtonState.Click);
+    else if (this.maxFingers === 3) this.out.button(Button.Middle, ButtonState.Click);
+  }
+}

@@ -1,0 +1,370 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Connection, Sender, clientId, type SocketLike } from './connection';
+import { Button, ButtonState } from './protocol';
+
+class FakeSocket implements SocketLike {
+  readyState = 0;
+  bufferedAmount = 0;
+  binaryType = 'blob';
+  sent: number[][] = [];
+  closed = false;
+  onopen: (() => void) | null = null;
+  onclose: (() => void) | null = null;
+  onmessage: ((e: { data: unknown }) => void) | null = null;
+
+  send(data: ArrayBuffer) {
+    this.sent.push([...new Uint8Array(data)]);
+  }
+  close() {
+    this.closed = true;
+    this.readyState = 3;
+  }
+  open() {
+    this.readyState = 1;
+    this.onopen?.();
+  }
+  drop() {
+    this.readyState = 3;
+    this.onclose?.();
+  }
+  receive(data: unknown) {
+    this.onmessage?.({ data });
+  }
+}
+
+const ping = () => new Uint8Array([0x05, 1, 2, 3, 4]).buffer;
+
+/** Decodes move and scroll frames back to their i16 payload. */
+const units = (frames: number[][]) =>
+  frames.map((f) => {
+    const view = new DataView(new Uint8Array(f).buffer);
+    return [view.getInt16(1, true), view.getInt16(3, true)];
+  });
+
+describe('Sender', () => {
+  let socket: FakeSocket;
+  let current: FakeSocket | null;
+  let time: number;
+  let frames: (() => void)[];
+  let sender: Sender;
+
+  const nextFrame = () => frames.splice(0).forEach((f) => f());
+
+  beforeEach(() => {
+    socket = new FakeSocket();
+    socket.open();
+    current = socket;
+    time = 1000;
+    frames = [];
+    sender = new Sender(
+      () => current,
+      () => time,
+      (f) => frames.push(f),
+    );
+  });
+
+  it('sends at once, then coalesces until the next frame', () => {
+    sender.move(1, 0);
+    expect(units(socket.sent)).toEqual([[16, 0]]);
+    time += 3;
+    sender.move(1, 0);
+    sender.move(2, -1);
+    expect(socket.sent).toHaveLength(1);
+    expect(frames).toHaveLength(1);
+    nextFrame();
+    expect(units(socket.sent)).toEqual([
+      [16, 0],
+      [48, -16],
+    ]);
+    time += 8;
+    sender.scroll(0, 2);
+    expect(socket.sent[2]).toEqual([0x03, 0, 0, 32, 0]);
+  });
+
+  it('largeDeltaIsSplit', () => {
+    sender.move(5000, -5000);
+    const sent = units(socket.sent);
+    expect(sent.length).toBeGreaterThan(1);
+    expect(sent.reduce((s, [x]) => s + x!, 0)).toBe(80000);
+    expect(sent.reduce((s, [, y]) => s + y!, 0)).toBe(-80000);
+    expect(sent.every(([x, y]) => x! <= 32767 && y! >= -32768)).toBe(true);
+  });
+
+  it('flushesMotionBeforeButton', () => {
+    sender.move(1, 0);
+    sender.move(2, 0);
+    sender.button(Button.Left, ButtonState.Down);
+    sender.scroll(0, 1);
+    sender.shortcut(7);
+    expect(socket.sent.map((f) => f[0])).toEqual([0x01, 0x01, 0x02, 0x03, 0x06]);
+    nextFrame();
+    expect(socket.sent).toHaveLength(5);
+  });
+
+  it('keepsSubpixelRemainder', () => {
+    for (let i = 0; i < 16; i++) {
+      time += 10;
+      sender.move(1 / 32, -1 / 32);
+    }
+    const sent = units(socket.sent);
+    expect(sent.reduce((s, [x]) => s + x!, 0)).toBe(8);
+    expect(sent.reduce((s, [, y]) => s + y!, 0)).toBe(-8);
+    expect(sent.every(([x, y]) => x !== 0 || y !== 0)).toBe(true);
+  });
+
+  it('dropsMotionWhenBuffered', () => {
+    socket.bufferedAmount = 257;
+    sender.move(10, 0);
+    sender.scroll(0, 10);
+    sender.button(Button.Left, ButtonState.Up);
+    sender.shortcut(1);
+    expect(socket.sent.map((f) => f[0])).toEqual([0x02, 0x06]);
+    socket.bufferedAmount = 256;
+    time += 10;
+    sender.move(1, 0);
+    expect(units(socket.sent.slice(2))).toEqual([[16, 0]]);
+  });
+
+  it('neither sends nor queues while disconnected', () => {
+    current = null;
+    sender.move(10, 0);
+    sender.button(Button.Left, ButtonState.Down);
+    current = socket;
+    socket.readyState = 0;
+    sender.move(10, 0);
+    socket.readyState = 1;
+    nextFrame();
+    time += 10;
+    sender.move(1, 0);
+    expect(units(socket.sent)).toEqual([[16, 0]]);
+  });
+
+  it('forgets pending motion on clear', () => {
+    sender.move(1, 0);
+    sender.move(5, 0);
+    sender.clear();
+    nextFrame();
+    expect(socket.sent).toHaveLength(1);
+  });
+});
+
+describe('Connection', () => {
+  let sockets: FakeSocket[];
+  let paths: string[];
+  let authCalls: string[];
+  let authStatus: number | Error;
+  let statuses: string[];
+  let configs: unknown[];
+  let closes: number;
+  let link: Connection;
+
+  const last = () => sockets[sockets.length - 1]!;
+  const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    sockets = [];
+    paths = [];
+    authCalls = [];
+    authStatus = 204;
+    statuses = [];
+    configs = [];
+    closes = 0;
+    link = new Connection(
+      't=abc&c=123',
+      (path) => {
+        paths.push(path);
+        const socket = new FakeSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      async (path) => {
+        authCalls.push(path);
+        if (authStatus instanceof Error) throw authStatus;
+        return authStatus;
+      },
+      {
+        status: (s) => statuses.push(s),
+        config: (c) => configs.push(c),
+        closed: () => closes++,
+      },
+    );
+    link.start();
+  });
+
+  afterEach(() => vi.useRealTimers());
+
+  it('opens the socket with the token and client id', () => {
+    expect(paths).toEqual(['/ws?t=abc&c=123']);
+    expect(last().binaryType).toBe('arraybuffer');
+    expect(statuses).toEqual(['接続中…']);
+    expect(link.socket).toBeNull();
+    last().open();
+    expect(link.socket).toBe(last());
+    expect(statuses.at(-1)).toBe('');
+    expect(authCalls).toEqual([]);
+  });
+
+  it('echoesPing', () => {
+    last().open();
+    last().receive(ping());
+    expect(last().sent).toEqual([[0x05, 1, 2, 3, 4]]);
+  });
+
+  it('passes on valid config frames only', () => {
+    last().open();
+    last().receive('garbage');
+    last().receive(
+      JSON.stringify({
+        type: 'config',
+        showButtons: false,
+        showShortcutBar: false,
+        shortcutBarPosition: 'top',
+        orientation: 'auto',
+        tapClick: true,
+        dragLock: true,
+        haptics: true,
+        shortcuts: [],
+      }),
+    );
+    expect(configs).toHaveLength(1);
+  });
+
+  it('reconnects when pings stop for 3s', async () => {
+    last().open();
+    await wait(2000);
+    last().receive(ping());
+    await wait(2999);
+    expect(sockets[0]!.closed).toBe(false);
+    await wait(1);
+    expect(sockets[0]!.closed).toBe(true);
+    expect(closes).toBe(1);
+    expect(link.socket).toBeNull();
+    await wait(250);
+    expect(authCalls).toEqual(['/auth?t=abc&c=123']);
+    expect(sockets).toHaveLength(2);
+  });
+
+  it('gives up on a socket that never opens', async () => {
+    await wait(3000);
+    expect(sockets[0]!.closed).toBe(true);
+    await wait(250);
+    expect(sockets).toHaveLength(2);
+  });
+
+  it('gives a slow opener the full 3s to deliver a ping', async () => {
+    await wait(2900);
+    const socket = last();
+    socket.open();
+    await wait(2999);
+    expect(socket.closed).toBe(false);
+  });
+
+  it('backs off from 250ms doubling to 2s', async () => {
+    for (const delay of [250, 500, 1000, 2000, 2000]) {
+      const count = sockets.length;
+      last().drop();
+      await wait(delay - 1);
+      expect(sockets).toHaveLength(count);
+      await wait(1);
+      expect(sockets).toHaveLength(count + 1);
+    }
+    last().open();
+    last().drop();
+    await wait(250);
+    expect(sockets).toHaveLength(7);
+  });
+
+  it('stops on 401', async () => {
+    authStatus = 401;
+    last().drop();
+    await wait(60_000);
+    expect(statuses.at(-1)).toBe('QRコードを読み取り直してください');
+    expect(sockets).toHaveLength(1);
+    expect(authCalls).toHaveLength(1);
+    link.wake();
+    await wait(60_000);
+    expect(authCalls).toHaveLength(1);
+  });
+
+  it('keeps retrying every 2s on 409', async () => {
+    authStatus = 409;
+    last().drop();
+    await wait(250);
+    expect(statuses.at(-1)).toBe('別のスマホが接続中です');
+    await wait(1999);
+    expect(authCalls).toHaveLength(1);
+    await wait(1);
+    expect(authCalls).toHaveLength(2);
+    expect(sockets).toHaveLength(1);
+    authStatus = 204;
+    await wait(2000);
+    expect(sockets).toHaveLength(2);
+    expect(statuses.at(-1)).toBe('接続中…');
+  });
+
+  it('still tries the socket when the auth check fails to reach the PC', async () => {
+    authStatus = new Error('offline');
+    last().drop();
+    await wait(250);
+    expect(sockets).toHaveLength(2);
+    expect(statuses.at(-1)).toBe('接続中…');
+  });
+
+  it('retries at once on wake while waiting', async () => {
+    for (let i = 0; i < 4; i++) {
+      last().drop();
+      await wait(2000);
+    }
+    last().drop();
+    const count = sockets.length;
+    link.wake();
+    await wait(0);
+    expect(sockets).toHaveLength(count + 1);
+    await wait(2000);
+    expect(sockets).toHaveLength(count + 1);
+  });
+
+  it('leaves a healthy or connecting socket alone on wake', async () => {
+    link.wake();
+    last().open();
+    last().receive(ping());
+    link.wake();
+    await wait(0);
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0]!.closed).toBe(false);
+  });
+
+  it('replaces a silent socket at once on wake', async () => {
+    last().open();
+    // The clock jumps while the phone sleeps, before any timer has fired.
+    vi.setSystemTime(Date.now() + 10_000);
+    link.wake();
+    await wait(0);
+    expect(sockets[0]!.closed).toBe(true);
+    expect(sockets).toHaveLength(2);
+    expect(closes).toBe(1);
+  });
+
+  it('ignores a socket it has already dropped', async () => {
+    last().open();
+    await wait(3250);
+    sockets[0]!.receive(ping());
+    sockets[0]!.onclose?.();
+    expect(sockets[0]!.sent).toEqual([]);
+    expect(closes).toBe(1);
+  });
+});
+
+describe('clientId', () => {
+  it('is 128 random bits kept for the tab', () => {
+    const data = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => data.get(k) ?? null,
+      setItem: (k: string, v: string) => void data.set(k, v),
+    };
+    const fill = (a: Uint8Array) => a.fill(0xab);
+    expect(clientId(storage, fill)).toBe('ab'.repeat(16));
+    expect(clientId(storage, (a) => a.fill(1))).toBe('ab'.repeat(16));
+  });
+});

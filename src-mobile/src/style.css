@@ -1,0 +1,106 @@
+:root {
+  /* Touches that start this close to an edge are ignored. */
+  --margin-x: 12px;
+  --margin-top: 16px;
+  --margin-bottom: 20px;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  touch-action: none;
+  overscroll-behavior: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  height: 100%;
+  overflow: hidden;
+  background: #000;
+  color: #777;
+  font: 14px system-ui, sans-serif;
+}
+
+/* The padding is the dead zone: only the children listen for touches. */
+#app {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: calc(var(--margin-top) + env(safe-area-inset-top))
+    calc(var(--margin-x) + env(safe-area-inset-right))
+    calc(var(--margin-bottom) + env(safe-area-inset-bottom))
+    calc(var(--margin-x) + env(safe-area-inset-left));
+}
+
+#pad {
+  flex: 1;
+  min-height: 30%;
+}
+
+#bar {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(80px, 1fr));
+  gap: 6px;
+  overflow: hidden;
+}
+
+#app[data-bar='bottom'] #bar {
+  order: 1;
+}
+
+#zone {
+  order: 2;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  height: 18%;
+  min-height: 56px;
+  flex-shrink: 0;
+}
+
+button {
+  border: 1px solid #2a2a2a;
+  border-radius: 10px;
+  background: #0c0c0c;
+  color: #999;
+  font: inherit;
+}
+
+button.pressed {
+  background: #262626;
+  color: #eee;
+}
+
+#bar button {
+  height: 44px;
+  overflow: hidden;
+  padding: 0 4px;
+  font-size: 13px;
+  line-height: 1.2;
+  /* Long labels take two lines, broken between Japanese phrases where supported. */
+  overflow-wrap: anywhere;
+  word-break: auto-phrase;
+}
+
+#status {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  text-align: center;
+  pointer-events: none;
+}

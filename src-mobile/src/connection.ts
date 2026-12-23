@@ -1,0 +1,264 @@
+import {
+  Button,
+  ButtonState,
+  encodeButton,
+  encodeMove,
+  encodeScroll,
+  encodeShortcut,
+  isPing,
+  parseConfig,
+  type ClientConfig,
+} from './protocol';
+import type { Output } from './touchpad';
+
+export const linkTuning = {
+  sendIntervalMs: 8,
+  maxBufferedBytes: 256,
+  silenceMs: 3000,
+  retryMinMs: 250,
+  retryMaxMs: 2000,
+};
+
+const OPEN = 1;
+const SUBPIXELS = 16;
+
+export interface SocketLike {
+  readonly readyState: number;
+  readonly bufferedAmount: number;
+  binaryType: string;
+  onopen: ((...args: any[]) => void) | null;
+  onclose: ((...args: any[]) => void) | null;
+  onmessage: ((event: any) => void) | null;
+  send(data: ArrayBuffer): void;
+  close(): void;
+}
+
+/** Turns gesture output into frames, coalescing motion between sends. */
+export class Sender implements Output {
+  /** Unsent motion in 1/16 px; fractions stay here for the next frame. */
+  private moveX = 0;
+  private moveY = 0;
+  private scrollX = 0;
+  private scrollY = 0;
+  private lastSend = -Infinity;
+  private framePending = false;
+
+  constructor(
+    private socket: () => SocketLike | null,
+    private now: () => number,
+    private requestFrame: (callback: () => void) => void,
+  ) {}
+
+  move(dx: number, dy: number): void {
+    if (!this.openSocket()) return;
+    this.moveX += dx * SUBPIXELS;
+    this.moveY += dy * SUBPIXELS;
+    this.schedule();
+  }
+
+  scroll(dx: number, dy: number): void {
+    if (!this.openSocket()) return;
+    this.scrollX += dx * SUBPIXELS;
+    this.scrollY += dy * SUBPIXELS;
+    this.schedule();
+  }
+
+  button(b: Button, s: ButtonState): void {
+    this.flush();
+    this.openSocket()?.send(encodeButton(b, s));
+  }
+
+  shortcut(id: number): void {
+    this.flush();
+    this.openSocket()?.send(encodeShortcut(id));
+  }
+
+  clear(): void {
+    this.moveX = this.moveY = this.scrollX = this.scrollY = 0;
+  }
+
+  private openSocket(): SocketLike | null {
+    const socket = this.socket();
+    return socket?.readyState === OPEN ? socket : null;
+  }
+
+  private schedule(): void {
+    if (this.now() - this.lastSend >= linkTuning.sendIntervalMs) {
+      this.flush();
+    } else if (!this.framePending) {
+      this.framePending = true;
+      this.requestFrame(() => {
+        this.framePending = false;
+        this.flush();
+      });
+    }
+  }
+
+  private flush(): void {
+    const socket = this.openSocket();
+    // A backed-up socket would replay old motion late, so it is dropped instead.
+    if (!socket || socket.bufferedAmount > linkTuning.maxBufferedBytes) {
+      this.clear();
+      return;
+    }
+    [this.moveX, this.moveY] = this.sendMotion(socket, encodeMove, this.moveX, this.moveY);
+    [this.scrollX, this.scrollY] = this.sendMotion(socket, encodeScroll, this.scrollX, this.scrollY);
+  }
+
+  /** Sends the whole units, split to fit i16, and returns the fractions left. */
+  private sendMotion(
+    socket: SocketLike,
+    encode: (dx: number, dy: number) => ArrayBuffer,
+    x: number,
+    y: number,
+  ): [number, number] {
+    let wholeX = Math.trunc(x);
+    let wholeY = Math.trunc(y);
+    const rest: [number, number] = [x - wholeX, y - wholeY];
+    while (wholeX !== 0 || wholeY !== 0) {
+      const dx = Math.max(-32768, Math.min(32767, wholeX));
+      const dy = Math.max(-32768, Math.min(32767, wholeY));
+      socket.send(encode(dx, dy));
+      this.lastSend = this.now();
+      wholeX -= dx;
+      wholeY -= dy;
+    }
+    return rest;
+  }
+}
+
+export interface LinkEvents {
+  /** Text to show the user; empty while connected. */
+  status(text: string): void;
+  config(config: ClientConfig): void;
+  closed(): void;
+}
+
+const CONNECTING = '接続中…';
+const BUSY = '別のスマホが接続中です';
+const RESCAN = 'QRコードを読み取り直してください';
+
+export class Connection {
+  private current: SocketLike | null = null;
+  private retryTimer: ReturnType<typeof setTimeout> | undefined;
+  private watchdog: ReturnType<typeof setTimeout> | undefined;
+  private delay = linkTuning.retryMinMs;
+  private lastHeard = 0;
+  private stopped = false;
+
+  constructor(
+    private query: string,
+    private open: (path: string) => SocketLike,
+    private auth: (path: string) => Promise<number>,
+    private events: LinkEvents,
+  ) {}
+
+  /** The socket, only while it can carry frames. */
+  get socket(): SocketLike | null {
+    return this.current?.readyState === OPEN ? this.current : null;
+  }
+
+  start(): void {
+    this.events.status(CONNECTING);
+    this.connect();
+  }
+
+  /** The page is visible or online again: stop waiting. */
+  wake(): void {
+    if (this.stopped) return;
+    if (this.retryTimer !== undefined) {
+      this.delay = linkTuning.retryMinMs;
+      void this.retry();
+    } else if (this.socket && Date.now() - this.lastHeard >= linkTuning.silenceMs) {
+      this.drop();
+      void this.retry();
+    }
+  }
+
+  private connect(): void {
+    const socket = this.open(`/ws?${this.query}`);
+    this.current = socket;
+    socket.binaryType = 'arraybuffer';
+    socket.onopen = () => {
+      this.delay = linkTuning.retryMinMs;
+      this.lastHeard = Date.now();
+      this.events.status('');
+      this.watch();
+    };
+    socket.onmessage = ({ data }: MessageEvent) => this.receive(socket, data);
+    socket.onclose = () => this.drop();
+    this.watch();
+  }
+
+  private receive(socket: SocketLike, data: unknown): void {
+    if (typeof data === 'string') {
+      const config = parseConfig(data);
+      if (config) this.events.config(config);
+    } else if (data instanceof ArrayBuffer && isPing(data)) {
+      socket.send(data);
+      this.lastHeard = Date.now();
+      this.watch();
+    }
+  }
+
+  private watch(): void {
+    clearTimeout(this.watchdog);
+    this.watchdog = setTimeout(() => this.drop(), linkTuning.silenceMs);
+  }
+
+  /** Abandons the socket without waiting for a close handshake that may never end. */
+  private drop(): void {
+    const socket = this.current;
+    if (!socket) return;
+    this.current = null;
+    clearTimeout(this.watchdog);
+    socket.onopen = socket.onclose = socket.onmessage = null;
+    socket.close();
+    this.events.closed();
+    this.events.status(CONNECTING);
+    this.scheduleRetry();
+  }
+
+  private scheduleRetry(): void {
+    this.retryTimer = setTimeout(() => void this.retry(), this.delay);
+    this.delay = Math.min(this.delay * 2, linkTuning.retryMaxMs);
+  }
+
+  private async retry(): Promise<void> {
+    clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+    let code: number | undefined;
+    try {
+      code = await this.auth(`/auth?${this.query}`);
+    } catch {
+      // Unreachable for now; the socket attempt will tell.
+    }
+    if (code === 401) {
+      this.stopped = true;
+      this.events.status(RESCAN);
+    } else if (code === 409) {
+      this.events.status(BUSY);
+      this.delay = linkTuning.retryMaxMs;
+      this.scheduleRetry();
+    } else {
+      this.events.status(CONNECTING);
+      this.connect();
+    }
+  }
+}
+
+/** A random id kept per tab, so a reload takes over its own old connection. */
+export function clientId(
+  storage: Pick<Storage, 'getItem' | 'setItem'>,
+  random: (bytes: Uint8Array<ArrayBuffer>) => unknown,
+): string {
+  const key = 'pocketpad.clientId';
+  let id = storage.getItem(key);
+  if (!id) {
+    const bytes = new Uint8Array(16);
+    random(bytes);
+    id = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    storage.setItem(key, id);
+  }
+  return id;
+}
