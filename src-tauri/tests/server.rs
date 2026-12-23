@@ -1,0 +1,585 @@
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use futures_util::{SinkExt, StreamExt};
+use pocketpad_lib::config::Settings;
+use pocketpad_lib::input::{InputBackend, InputEngine, InputError, Key, MouseButton};
+use pocketpad_lib::server::{self, Hub, Status, Timing};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
+use tokio::time::{sleep, timeout};
+use tokio_tungstenite::tungstenite::{Error, Message};
+use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
+
+/// Upper bound for anything that should happen at once.
+const PATIENCE: Duration = Duration::from_secs(5);
+/// Long enough to see that nothing happens.
+const QUIET: Duration = Duration::from_millis(150);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Call {
+    Move(i32, i32),
+    Button(MouseButton, bool),
+    Scroll(i32, i32),
+    Key(Key, bool),
+}
+
+const LEFT_DOWN: Call = Call::Button(MouseButton::Left, true);
+const LEFT_UP: Call = Call::Button(MouseButton::Left, false);
+
+#[derive(Default)]
+struct Faults {
+    failing: Vec<Call>,
+    panicking: Option<Call>,
+}
+
+struct Recorder {
+    calls: mpsc::UnboundedSender<Call>,
+    faults: Arc<Mutex<Faults>>,
+}
+
+impl Recorder {
+    fn record(&self, call: Call) -> Result<(), InputError> {
+        let _ = self.calls.send(call);
+        let (panics, fails) = {
+            let faults = self.faults.lock().unwrap();
+            (
+                faults.panicking == Some(call),
+                faults.failing.contains(&call),
+            )
+        };
+        assert!(!panics, "backend panic requested by the test");
+        if fails {
+            Err(InputError::Rejected)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl InputBackend for Recorder {
+    fn move_rel(&mut self, dx: i32, dy: i32) -> Result<(), InputError> {
+        self.record(Call::Move(dx, dy))
+    }
+    fn button(&mut self, b: MouseButton, down: bool) -> Result<(), InputError> {
+        self.record(Call::Button(b, down))
+    }
+    fn scroll(&mut self, dx: i32, dy: i32) -> Result<(), InputError> {
+        self.record(Call::Scroll(dx, dy))
+    }
+    fn key(&mut self, k: Key, down: bool) -> Result<(), InputError> {
+        self.record(Call::Key(k, down))
+    }
+}
+
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+struct Server {
+    hub: Arc<Hub>,
+    addr: SocketAddr,
+    calls: mpsc::UnboundedReceiver<Call>,
+    faults: Arc<Mutex<Faults>>,
+}
+
+/// No timeout gets in the way unless a test asks for one.
+fn patient() -> Timing {
+    Timing {
+        idle_timeout: Duration::from_secs(60),
+        ..Timing::default()
+    }
+}
+
+async fn start() -> Server {
+    start_with(patient()).await
+}
+
+async fn start_with(timing: Timing) -> Server {
+    let (tx, calls) = mpsc::unbounded_channel();
+    let faults = Arc::new(Mutex::new(Faults::default()));
+    let recorder = Recorder {
+        calls: tx,
+        faults: faults.clone(),
+    };
+    let settings = Settings {
+        acceleration: 0.0,
+        ..Settings::default()
+    };
+    let engine = InputEngine::new(Box::new(recorder), &settings);
+    let hub = Hub::with_timing(engine, settings, timing);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(server::serve(listener, hub.clone()));
+    Server {
+        hub,
+        addr,
+        calls,
+        faults,
+    }
+}
+
+impl Server {
+    async fn try_connect(&self, token: &str, client: &str) -> Result<Socket, u16> {
+        let url = format!("ws://{}/ws?t={token}&c={client}", self.addr);
+        match timeout(PATIENCE, connect_async(url)).await.unwrap() {
+            Ok((socket, _)) => Ok(socket),
+            Err(Error::Http(response)) => Err(response.status().as_u16()),
+            Err(error) => panic!("{error}"),
+        }
+    }
+
+    async fn connect(&self, client: &str) -> Socket {
+        self.try_connect(&self.hub.token(), client).await.unwrap()
+    }
+
+    /// Returns (status, headers in lower case, body).
+    async fn get(&self, path: &str) -> (u16, String, String) {
+        let mut stream = TcpStream::connect(self.addr).await.unwrap();
+        let request = format!(
+            "GET {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+            self.addr
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut response = Vec::new();
+        timeout(PATIENCE, stream.read_to_end(&mut response))
+            .await
+            .unwrap()
+            .unwrap();
+        let response = String::from_utf8_lossy(&response).into_owned();
+        let (head, body) = response.split_once("\r\n\r\n").unwrap();
+        let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+        (status, head.to_lowercase(), body.to_string())
+    }
+
+    async fn auth(&self, token: &str, client: &str) -> u16 {
+        self.get(&format!("/auth?t={token}&c={client}")).await.0
+    }
+
+    async fn call(&mut self) -> Call {
+        timeout(PATIENCE, self.calls.recv()).await.unwrap().unwrap()
+    }
+
+    async fn no_call(&mut self) {
+        sleep(QUIET).await;
+        assert!(self.calls.try_recv().is_err());
+    }
+
+    async fn status_when(&self, wanted: impl FnMut(&Status) -> bool) -> Status {
+        let mut status = self.hub.subscribe();
+        let found = timeout(PATIENCE, status.wait_for(wanted))
+            .await
+            .unwrap()
+            .unwrap();
+        found.clone()
+    }
+}
+
+async fn send(socket: &mut Socket, frame: &[u8]) {
+    socket.send(Message::binary(frame.to_vec())).await.unwrap();
+}
+
+const DOWN: [u8; 3] = [2, 0, 1];
+const UP: [u8; 3] = [2, 0, 0];
+
+fn move_frame(dx: i16, dy: i16) -> [u8; 5] {
+    let [a, b] = dx.to_le_bytes();
+    let [c, d] = dy.to_le_bytes();
+    [1, a, b, c, d]
+}
+
+/// 160 wire units are 10 finger px, 15 PC px at the default gain.
+const MOVE_10: [u8; 5] = [1, 160, 0, 0, 0];
+const MOVED_10: Call = Call::Move(15, 0);
+
+async fn next_message(socket: &mut Socket) -> Option<Message> {
+    match timeout(PATIENCE, socket.next()).await.unwrap() {
+        Some(Ok(message)) => Some(message),
+        _ => None,
+    }
+}
+
+async fn next_config(socket: &mut Socket) -> serde_json::Value {
+    loop {
+        if let Message::Text(text) = next_message(socket).await.expect("socket open") {
+            return serde_json::from_str(&text).unwrap();
+        }
+    }
+}
+
+/// Reads until the server has closed the connection.
+async fn closed(socket: &mut Socket) {
+    while let Some(message) = next_message(socket).await {
+        if message.is_close() {
+            break;
+        }
+    }
+}
+
+#[tokio::test]
+async fn rejects_bad_token() {
+    let server = start().await;
+    let token = server.hub.token();
+    for wrong in ["", "nope", &token[1..]] {
+        assert_eq!(server.try_connect(wrong, "a").await.err(), Some(401));
+        assert_eq!(server.auth(wrong, "a").await, 401);
+    }
+    assert_eq!(server.get("/ws").await.0 / 100, 4);
+    assert_eq!(server.auth(&token, "a").await, 204);
+    assert!(!server.hub.status().connected);
+}
+
+#[tokio::test]
+async fn config_pushed_on_connect_and_change() {
+    let mut server = start().await;
+    let mut socket = server.connect("a").await;
+    let config = next_config(&mut socket).await;
+    assert_eq!(config["type"], "config");
+    assert_eq!(config["showButtons"], false);
+    assert_eq!(config["shortcuts"][0]["label"], "コピー");
+
+    let mut settings = server.hub.settings();
+    settings.show_buttons = true;
+    settings.natural_scroll = false;
+    settings.pointer_speed = 100.0;
+    settings.shortcuts[0].label = "x".repeat(50);
+    server.hub.update_settings(settings);
+
+    let config = next_config(&mut socket).await;
+    assert_eq!(config["showButtons"], true);
+    assert_eq!(config["shortcuts"][0]["label"], "x".repeat(20));
+    assert_eq!(server.hub.settings().pointer_speed, 5.0);
+
+    // The engine follows the new settings too: 10 px down is no longer natural.
+    send(&mut socket, &[3, 0, 0, 160, 0]).await;
+    assert_eq!(server.call().await, Call::Scroll(0, -20));
+}
+
+#[tokio::test]
+async fn unchanged_config_is_not_pushed_again() {
+    let server = start().await;
+    let mut socket = server.connect("a").await;
+    next_config(&mut socket).await;
+    let mut settings = server.hub.settings();
+    settings.pointer_speed = 2.0;
+    server.hub.update_settings(settings);
+    let pushed = timeout(QUIET, next_config(&mut socket)).await;
+    assert!(pushed.is_err());
+}
+
+#[tokio::test]
+async fn move_reaches_backend() {
+    let mut server = start().await;
+    let mut socket = server.connect("a").await;
+    send(&mut socket, &move_frame(160, -320)).await;
+    assert_eq!(server.call().await, Call::Move(15, -30));
+}
+
+#[tokio::test]
+async fn disconnect_releases_button() {
+    let mut server = start().await;
+    let mut socket = server.connect("a").await;
+    send(&mut socket, &DOWN).await;
+    assert_eq!(server.call().await, LEFT_DOWN);
+    assert!(server.hub.status().connected);
+    drop(socket);
+    assert_eq!(server.call().await, LEFT_UP);
+    server.status_when(|s| !s.connected).await;
+    server.connect("b").await;
+}
+
+#[tokio::test]
+async fn closing_the_socket_releases_button() {
+    let mut server = start().await;
+    let mut socket = server.connect("a").await;
+    send(&mut socket, &DOWN).await;
+    assert_eq!(server.call().await, LEFT_DOWN);
+    socket.close(None).await.unwrap();
+    assert_eq!(server.call().await, LEFT_UP);
+}
+
+#[tokio::test]
+async fn silent_client_times_out_and_releases() {
+    let mut server = start_with(Timing {
+        ping_interval: Duration::from_millis(50),
+        idle_timeout: Duration::from_millis(300),
+        ..Timing::default()
+    })
+    .await;
+    let mut socket = server.connect("a").await;
+    send(&mut socket, &DOWN).await;
+    let sent = Instant::now();
+    assert_eq!(server.call().await, LEFT_DOWN);
+    // The client now says nothing, though the connection stays open.
+    assert_eq!(server.call().await, LEFT_UP);
+    let waited = sent.elapsed();
+    assert!(waited >= Duration::from_millis(300), "{waited:?}");
+    assert!(waited < Duration::from_secs(2), "{waited:?}");
+    server.status_when(|s| !s.connected).await;
+    closed(&mut socket).await;
+}
+
+#[tokio::test]
+async fn frames_keep_the_session_alive() {
+    let mut server = start_with(Timing {
+        idle_timeout: Duration::from_millis(300),
+        ..Timing::default()
+    })
+    .await;
+    let mut socket = server.connect("a").await;
+    send(&mut socket, &DOWN).await;
+    assert_eq!(server.call().await, LEFT_DOWN);
+    for _ in 0..10 {
+        sleep(Duration::from_millis(100)).await;
+        send(&mut socket, &[5, 0, 0, 0, 0]).await;
+    }
+    assert!(server.calls.try_recv().is_err());
+    assert!(server.hub.status().connected);
+}
+
+#[tokio::test]
+async fn second_phone_gets_409() {
+    let mut server = start().await;
+    let token = server.hub.token();
+    let mut first = server.connect("a").await;
+    assert_eq!(server.try_connect(&token, "b").await.err(), Some(409));
+    assert_eq!(server.auth(&token, "b").await, 409);
+    // The connected phone may ask about itself, and is not disturbed.
+    assert_eq!(server.auth(&token, "a").await, 204);
+    send(&mut first, &MOVE_10).await;
+    assert_eq!(server.call().await, MOVED_10);
+}
+
+#[tokio::test]
+async fn same_client_takes_over() {
+    let mut server = start().await;
+    let mut old = server.connect("a").await;
+    send(&mut old, &DOWN).await;
+    assert_eq!(server.call().await, LEFT_DOWN);
+
+    let mut new = server.connect("a").await;
+    assert_eq!(server.call().await, LEFT_UP);
+    closed(&mut old).await;
+    // The old connection ending must not end the new session.
+    send(&mut new, &MOVE_10).await;
+    assert_eq!(server.call().await, MOVED_10);
+    assert!(server.hub.status().connected);
+    let token = server.hub.token();
+    assert_eq!(server.auth(&token, "b").await, 409);
+}
+
+#[tokio::test]
+async fn takeover_ignores_old_session() {
+    let mut server = start().await;
+    let mut old = server.connect("a").await;
+    send(&mut old, &DOWN).await;
+    assert_eq!(server.call().await, LEFT_DOWN);
+    let mut new = server.connect("a").await;
+    assert_eq!(server.call().await, LEFT_UP);
+    // The socket may already be gone, which is as good.
+    let _ = old.send(Message::binary(DOWN.to_vec())).await;
+    let _ = old.send(Message::binary(move_frame(16, 16).to_vec())).await;
+    server.no_call().await;
+    send(&mut new, &MOVE_10).await;
+    assert_eq!(server.call().await, MOVED_10);
+}
+
+#[tokio::test]
+async fn regenerate_disconnects_and_invalidates() {
+    let mut server = start().await;
+    let old_token = server.hub.token();
+    let mut socket = server.connect("a").await;
+    send(&mut socket, &DOWN).await;
+    assert_eq!(server.call().await, LEFT_DOWN);
+
+    let new_token = server.hub.regenerate();
+    // Released before regenerate returned.
+    assert_eq!(server.calls.try_recv(), Ok(LEFT_UP));
+    assert!(!server.hub.status().connected);
+    assert_ne!(new_token, old_token);
+    assert_eq!(server.hub.token(), new_token);
+    closed(&mut socket).await;
+    assert_eq!(server.try_connect(&old_token, "a").await.err(), Some(401));
+    assert_eq!(server.auth(&old_token, "a").await, 401);
+    assert_eq!(server.auth(&new_token, "b").await, 204);
+    server.connect("b").await;
+}
+
+#[tokio::test]
+async fn shutdown_releases_and_refuses() {
+    let mut server = start().await;
+    let token = server.hub.token();
+    let mut socket = server.connect("a").await;
+    send(&mut socket, &DOWN).await;
+    assert_eq!(server.call().await, LEFT_DOWN);
+    server.hub.shutdown();
+    assert_eq!(server.calls.try_recv(), Ok(LEFT_UP));
+    closed(&mut socket).await;
+    // The phone retries while the app is exiting; nothing may be pressed again.
+    assert_eq!(server.try_connect(&token, "a").await.err(), Some(503));
+}
+
+#[tokio::test]
+async fn garbage_frame_keeps_session() {
+    let mut server = start().await;
+    let mut socket = server.connect("a").await;
+    for frame in [&[][..], &[9, 1, 2], &[1, 1], &[2, 7, 7]] {
+        send(&mut socket, frame).await;
+    }
+    socket
+        .send(Message::text("{\"type\":\"x\"}"))
+        .await
+        .unwrap();
+    send(&mut socket, &MOVE_10).await;
+    assert_eq!(server.call().await, MOVED_10);
+}
+
+#[tokio::test]
+async fn oversized_message_ends_session() {
+    let mut server = start().await;
+    let mut socket = server.connect("a").await;
+    send(&mut socket, &DOWN).await;
+    assert_eq!(server.call().await, LEFT_DOWN);
+    let _ = socket.send(Message::binary(vec![0; 2000])).await;
+    assert_eq!(server.call().await, LEFT_UP);
+}
+
+#[tokio::test]
+async fn rtt_is_measured_from_echoed_pings() {
+    let server = start_with(Timing {
+        ping_interval: Duration::from_millis(20),
+        ..patient()
+    })
+    .await;
+    let mut socket = server.connect("a").await;
+    let mut echoed = 0;
+    while echoed < 3 {
+        if let Message::Binary(frame) = next_message(&mut socket).await.unwrap() {
+            assert_eq!((frame.len(), frame[0]), (5, 5));
+            sleep(Duration::from_millis(30)).await;
+            send(&mut socket, &frame).await;
+            echoed += 1;
+        }
+    }
+    let status = server.status_when(|s| s.rtt_median_ms.is_some()).await;
+    let (median, p95) = (status.rtt_median_ms.unwrap(), status.rtt_p95_ms.unwrap());
+    assert!((30.0..2000.0).contains(&median), "{median}");
+    assert!(p95 >= median, "{p95} {median}");
+    drop(socket);
+    let status = server.status_when(|s| !s.connected).await;
+    assert_eq!(status, Status::default());
+}
+
+#[tokio::test]
+async fn failed_release_is_retried_without_a_phone() {
+    let mut server = start_with(Timing {
+        release_retry: Duration::from_millis(20),
+        ..patient()
+    })
+    .await;
+    let mut socket = server.connect("a").await;
+    send(&mut socket, &DOWN).await;
+    assert_eq!(server.call().await, LEFT_DOWN);
+    server.faults.lock().unwrap().failing.push(LEFT_UP);
+    drop(socket);
+    for _ in 0..3 {
+        assert_eq!(server.call().await, LEFT_UP);
+    }
+    server.faults.lock().unwrap().failing.clear();
+    sleep(QUIET).await;
+    while server.calls.try_recv().is_ok() {}
+    // Released now, so the retries stop.
+    server.no_call().await;
+}
+
+#[tokio::test]
+async fn failed_release_from_an_event_is_retried() {
+    let mut server = start_with(Timing {
+        release_retry: Duration::from_millis(20),
+        ..patient()
+    })
+    .await;
+    let mut socket = server.connect("a").await;
+    send(&mut socket, &DOWN).await;
+    assert_eq!(server.call().await, LEFT_DOWN);
+    server.faults.lock().unwrap().failing.push(LEFT_UP);
+    // The phone stays connected but sends nothing more.
+    send(&mut socket, &UP).await;
+    for _ in 0..3 {
+        assert_eq!(server.call().await, LEFT_UP);
+    }
+}
+
+#[tokio::test]
+async fn panic_in_the_session_releases_and_frees_the_slot() {
+    let mut server = start().await;
+    let mut socket = server.connect("a").await;
+    send(&mut socket, &DOWN).await;
+    assert_eq!(server.call().await, LEFT_DOWN);
+    server.faults.lock().unwrap().panicking = Some(MOVED_10);
+    send(&mut socket, &MOVE_10).await;
+    assert_eq!(server.call().await, MOVED_10);
+    assert_eq!(server.call().await, LEFT_UP);
+    server.status_when(|s| !s.connected).await;
+
+    server.faults.lock().unwrap().panicking = None;
+    let mut socket = server.connect("b").await;
+    send(&mut socket, &MOVE_10).await;
+    assert_eq!(server.call().await, MOVED_10);
+}
+
+#[tokio::test]
+async fn accepted_socket_has_nodelay() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let _client = TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (mut accepted, _) = listener.accept().await.unwrap();
+    assert!(!accepted.nodelay().unwrap());
+    server::setup_socket(&mut accepted);
+    assert!(accepted.nodelay().unwrap());
+}
+
+#[tokio::test]
+async fn bind_falls_back_to_a_free_port() {
+    let first = server::bind().await.unwrap();
+    let second = server::bind().await.unwrap();
+    let address = second.local_addr().unwrap();
+    assert!(address.ip().is_unspecified());
+    assert_ne!(address.port(), 47800);
+    assert_ne!(address.port(), first.local_addr().unwrap().port());
+}
+
+#[tokio::test]
+async fn serves_index_html() {
+    let server = start().await;
+    let (status, head, body) = server.get(&format!("/?t={}", server.hub.token())).await;
+    assert_eq!(status, 200);
+    assert!(body.contains("<title>PocketPad</title>"));
+    for header in [
+        "content-type: text/html",
+        "cache-control: no-cache",
+        "referrer-policy: no-referrer",
+        "content-security-policy: default-src 'self'; connect-src 'self' ws:",
+    ] {
+        assert!(head.contains(header), "{header}\n{head}");
+    }
+
+    for (extension, mime) in [("js", "javascript"), ("css", "text/css")] {
+        let end = body.find(&format!(".{extension}\"")).unwrap() + extension.len() + 1;
+        let start = body[..end].rfind('"').unwrap() + 1;
+        let (status, head, asset) = server.get(&body[start..end]).await;
+        assert_eq!(status, 200);
+        assert!(!asset.is_empty());
+        let kind = head
+            .lines()
+            .find(|l| l.starts_with("content-type:"))
+            .unwrap();
+        assert!(kind.contains(mime), "{kind}");
+        assert!(head.contains("referrer-policy: no-referrer"));
+    }
+
+    for missing in ["/nope", "/../Cargo.toml", "/assets/"] {
+        assert_eq!(server.get(missing).await.0, 404, "{missing}");
+    }
+}

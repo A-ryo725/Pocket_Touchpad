@@ -1,0 +1,89 @@
+//! Runs the server with a backend that prints instead of injecting input.
+//!
+//! cargo run --example dev_server -- [--show-buttons] [--show-bar] [--port N] [--host IP]
+//!
+//! The first line of output is `URL http://...`, then one line per injected call.
+
+use std::io::{self, Write};
+use std::net::{IpAddr, Ipv4Addr};
+
+use pocketpad_lib::config::Settings;
+use pocketpad_lib::input::{InputBackend, InputEngine, InputError, Key, MouseButton};
+use pocketpad_lib::network::candidates;
+use pocketpad_lib::server::{self, Hub};
+use tokio::net::TcpListener;
+
+fn line(text: std::fmt::Arguments) {
+    let mut out = io::stdout().lock();
+    // A closed pipe must not take the server down.
+    let _ = writeln!(out, "{text}").and_then(|()| out.flush());
+}
+
+fn direction(down: bool) -> &'static str {
+    if down {
+        "down"
+    } else {
+        "up"
+    }
+}
+
+struct Printer;
+
+impl InputBackend for Printer {
+    fn move_rel(&mut self, dx: i32, dy: i32) -> Result<(), InputError> {
+        line(format_args!("move {dx} {dy}"));
+        Ok(())
+    }
+
+    fn button(&mut self, b: MouseButton, down: bool) -> Result<(), InputError> {
+        let name = match b {
+            MouseButton::Left => "left",
+            MouseButton::Right => "right",
+            MouseButton::Middle => "middle",
+        };
+        line(format_args!("button {name} {}", direction(down)));
+        Ok(())
+    }
+
+    fn scroll(&mut self, dx: i32, dy: i32) -> Result<(), InputError> {
+        line(format_args!("scroll {dx} {dy}"));
+        Ok(())
+    }
+
+    fn key(&mut self, k: Key, down: bool) -> Result<(), InputError> {
+        line(format_args!("key {k:?} {}", direction(down)));
+        Ok(())
+    }
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut settings = Settings::default();
+    let mut port: Option<u16> = None;
+    let mut host: Option<IpAddr> = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--show-buttons" => settings.show_buttons = true,
+            "--show-bar" => settings.show_shortcut_bar = true,
+            "--port" => port = Some(args.next().ok_or("--port needs a number")?.parse()?),
+            "--host" => host = Some(args.next().ok_or("--host needs an IP address")?.parse()?),
+            _ => return Err(format!("unknown argument: {arg}").into()),
+        }
+    }
+
+    let listener = match port {
+        Some(port) => TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await?,
+        None => server::bind().await?,
+    };
+    let host = host.unwrap_or_else(|| {
+        let best = candidates().first().map(|c| c.ip);
+        best.unwrap_or(Ipv4Addr::LOCALHOST).into()
+    });
+    let engine = InputEngine::new(Box::new(Printer), &settings);
+    let hub = Hub::new(engine, settings);
+    let address = std::net::SocketAddr::new(host, listener.local_addr()?.port());
+    line(format_args!("URL http://{address}/?t={}", hub.token()));
+    server::serve(listener, hub).await?;
+    Ok(())
+}

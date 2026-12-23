@@ -211,6 +211,11 @@ impl InputEngine {
         !self.device.has_pending()
     }
 
+    /// True while a release that failed still waits for `retry_pending`.
+    pub fn release_pending(&self) -> bool {
+        self.device.has_pending()
+    }
+
     /// Retries releases that failed, leaving what the user holds alone.
     /// Returns true when none is outstanding.
     pub fn retry_pending(&mut self) -> bool {

@@ -8,14 +8,23 @@ publish = false
 name = "pocketpad_lib"
 
 [dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "query", "tokio", "ws"] }
 if-addrs = "0.15"
 qrcode = { version = "0.15", default-features = false, features = ["std", "svg"] }
 rand = { version = "0.9", default-features = false, features = ["os_rng"] }
+rust-embed = { version = "8", features = ["debug-embed", "mime-guess"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tokio = { version = "1", default-features = false, features = ["macros", "net", "sync", "time"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Win32_UI_Input_KeyboardAndMouse"] }
+
+[dev-dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+tokio = { version = "1", default-features = false, features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
+tokio-tungstenite = "0.29"
+tower = { version = "0.5", default-features = false, features = ["util"] }
 
 [profile.release]
 lto = true
