@@ -7,7 +7,7 @@ mod windows;
 
 use std::fmt;
 
-pub use engine::{InputEngine, Tuning};
+pub use engine::{InputEngine, Navigation, Tuning};
 pub use keys::{Key, Modifier, TargetOs};
 
 pub use crate::protocol::MouseButton;

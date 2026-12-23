@@ -1,6 +1,7 @@
 //! The desktop app around the server: settings window, tray and notifications.
 
 mod alert;
+mod arrow;
 mod controller;
 mod saver;
 #[cfg(windows)]
@@ -23,6 +24,7 @@ use tauri_plugin_notification::NotificationExt;
 use tokio::sync::{watch, Notify};
 use tokio::time::sleep;
 
+use self::arrow::Arrow;
 use self::controller::Controller;
 use self::saver::Saver;
 use self::view::AppState;
@@ -133,6 +135,9 @@ fn shut_down(app: &AppHandle) {
     if let Some(app) = app.try_state::<Arc<App>>() {
         app.controller.shutdown();
     }
+    if let Some(arrow) = app.try_state::<Arc<Arrow>>() {
+        arrow.close();
+    }
 }
 
 fn give_up(app: &AppHandle, error: &(dyn Error + 'static)) -> ! {
@@ -170,6 +175,12 @@ fn start(app: &tauri::App) -> Result<(), Box<dyn Error>> {
     };
     let engine = InputEngine::new(platform_backend(), &settings);
     let hub = Hub::new(engine, settings);
+    // Only a hint for the user: without it the app carries on.
+    if let Some(arrow) = Arrow::start() {
+        let arrow = Arc::new(arrow);
+        app.manage(arrow.clone());
+        hub.on_navigation(move |direction| arrow.show(direction));
+    }
     let saver = Saver::new(store);
 
     let bound =

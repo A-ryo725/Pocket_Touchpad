@@ -1,5 +1,5 @@
 use std::convert::Infallible;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -8,7 +8,7 @@ use tokio::sync::{watch, Notify};
 use tokio::time::sleep;
 
 use crate::config::Settings;
-use crate::input::InputEngine;
+use crate::input::{InputEngine, Navigation};
 use crate::network::{generate_token, token_matches};
 use crate::protocol::{self, ClientEvent};
 
@@ -118,6 +118,7 @@ pub struct Hub {
     state: Mutex<State>,
     status: watch::Sender<Status>,
     release_failed: Notify,
+    navigated: OnceLock<Box<dyn Fn(Navigation) + Send + Sync>>,
     pub(super) timing: Timing,
     /// Origin of the ping timestamps.
     epoch: Instant,
@@ -156,9 +157,17 @@ impl Hub {
             }),
             status: watch::Sender::default(),
             release_failed: Notify::new(),
+            navigated: OnceLock::new(),
             timing,
             epoch: Instant::now(),
         })
+    }
+
+    /// `tell` is called after each back or forward click the OS has taken. It
+    /// runs where input is handled, so it must not wait. Only the first one set
+    /// is called.
+    pub(crate) fn on_navigation(&self, tell: impl Fn(Navigation) + Send + Sync + 'static) {
+        let _ = self.navigated.set(Box::new(tell));
     }
 
     pub fn token(&self) -> String {
@@ -262,7 +271,14 @@ impl Hub {
     pub(super) fn handle(&self, session: u64, event: ClientEvent) {
         match event {
             ClientEvent::Pong { timestamp } => self.pong(session, timestamp),
-            event => self.update(|state| state.engine.handle(session, &event, Instant::now())),
+            event => {
+                let navigation =
+                    self.update(|state| state.engine.handle(session, &event, Instant::now()));
+                // Told once the input is out and the state unlocked.
+                if let (Some(navigation), Some(tell)) = (navigation, self.navigated.get()) {
+                    tell(navigation);
+                }
+            }
         }
     }
 
@@ -349,7 +365,7 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     use super::*;
-    use crate::input::{InputBackend, InputError, Key, MouseButton};
+    use crate::input::{InputBackend, InputError, Key, MouseButton, Navigation};
     use crate::protocol::ButtonState;
 
     struct Recorder {
@@ -458,6 +474,36 @@ mod tests {
         assert_eq!(announced(&token, "a"), [true, false]);
         let token = hub.regenerate();
         assert_eq!(announced(&token, "a"), [true, false], "new QR");
+    }
+
+    #[test]
+    fn a_navigation_is_told_after_the_input_and_outside_the_lock() {
+        let (hub, calls) = hub();
+        let claim = hub.claim(&hub.token(), "a").ok().unwrap();
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let (seen, injected, weak) = (told.clone(), calls.clone(), Arc::downgrade(&hub));
+        hub.on_navigation(move |navigation| {
+            let hub = weak.upgrade().unwrap();
+            let unlocked = hub.state.try_lock().is_ok();
+            let calls = injected.lock().unwrap().len();
+            seen.lock().unwrap().push((navigation, calls, unlocked));
+        });
+        let click = |button| ClientEvent::Button {
+            button,
+            state: ButtonState::Click,
+        };
+        hub.handle(claim.session, click(MouseButton::Left));
+        hub.handle(claim.session, DOWN);
+        hub.handle(claim.session, ClientEvent::Move { dx: 16, dy: 0 });
+        hub.handle(claim.session + 1, click(MouseButton::Back));
+        assert_eq!(*told.lock().unwrap(), []);
+
+        hub.handle(claim.session, click(MouseButton::Forward));
+        // The left click and press, then both halves of this one.
+        assert_eq!(
+            *told.lock().unwrap(),
+            [(Navigation::Forward, calls.lock().unwrap().len(), true)]
+        );
     }
 
     #[test]

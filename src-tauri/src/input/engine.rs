@@ -83,6 +83,13 @@ fn smoothstep(value: f64, low: f64, high: f64) -> f64 {
 /// Wire motion is in 1/16 finger px.
 const WIRE_SCALE: f64 = 16.0;
 
+/// A click of a side button that the OS took.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Navigation {
+    Back,
+    Forward,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Hold {
     Up,
@@ -101,7 +108,8 @@ struct Device {
 }
 
 impl Device {
-    fn press_button(&mut self, button: MouseButton) {
+    /// Returns whether the button is down.
+    fn press_button(&mut self, button: MouseButton) -> bool {
         let hold = &mut self.buttons[button as usize];
         match *hold {
             Hold::Down => {}
@@ -113,6 +121,7 @@ impl Device {
                 }
             }
         }
+        *hold == Hold::Down
     }
 
     fn release_button(&mut self, button: MouseButton) {
@@ -298,26 +307,43 @@ impl InputEngine {
         !self.device.has_pending()
     }
 
-    pub fn handle(&mut self, session: u64, event: &ClientEvent, now: Instant) {
+    /// Returns the navigation the event made the OS perform, if any.
+    pub fn handle(
+        &mut self,
+        session: u64,
+        event: &ClientEvent,
+        now: Instant,
+    ) -> Option<Navigation> {
         self.retry_pending();
         if self.session != Some(session) {
-            return;
+            return None;
         }
         match *event {
             ClientEvent::Move { dx, dy } => self.move_by(dx, dy, now),
             ClientEvent::Scroll { dx, dy } => self.scroll_by(dx, dy, now),
             ClientEvent::Button { button, state } => match state {
-                ButtonState::Down => self.device.press_button(button),
-                ButtonState::Up => self.device.release_button(button),
-                ButtonState::Click => {
-                    if self.device.buttons[button as usize] == Hold::Up {
-                        self.device.press_button(button);
-                        self.device.release_button(button);
-                    }
+                ButtonState::Down => {
+                    self.device.press_button(button);
                 }
+                ButtonState::Up => self.device.release_button(button),
+                ButtonState::Click => return self.click(button),
             },
             ClientEvent::Shortcut { id } => self.shortcut(id),
             ClientEvent::Pong { .. } => {}
+        }
+        None
+    }
+
+    fn click(&mut self, button: MouseButton) -> Option<Navigation> {
+        if self.device.buttons[button as usize] != Hold::Up {
+            return None;
+        }
+        let pressed = self.device.press_button(button);
+        self.device.release_button(button);
+        match button {
+            MouseButton::Back if pressed => Some(Navigation::Back),
+            MouseButton::Forward if pressed => Some(Navigation::Forward),
+            _ => None,
         }
     }
 
@@ -965,6 +991,44 @@ mod tests {
                 ]
             );
         }
+    }
+
+    fn click(rig: &mut Rig, button: MouseButton, state: ButtonState) -> Option<Navigation> {
+        let event = ClientEvent::Button { button, state };
+        rig.engine.handle(rig.session, &event, rig.start)
+    }
+
+    #[test]
+    fn only_an_injected_side_button_click_is_a_navigation() {
+        use ButtonState::{Click, Down, Up};
+        let mut rig = Rig::new(settings(0.0));
+        assert_eq!(
+            click(&mut rig, MouseButton::Back, Click),
+            Some(Navigation::Back)
+        );
+        assert_eq!(
+            click(&mut rig, MouseButton::Forward, Click),
+            Some(Navigation::Forward)
+        );
+        for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+            assert_eq!(click(&mut rig, button, Click), None);
+        }
+        assert_eq!(click(&mut rig, MouseButton::Back, Down), None);
+        // Ignored while held, so nothing was injected.
+        assert_eq!(click(&mut rig, MouseButton::Back, Click), None);
+        assert_eq!(click(&mut rig, MouseButton::Back, Up), None);
+        assert_eq!(
+            rig.engine.handle(rig.session, &move_x(160), rig.start),
+            None
+        );
+
+        rig.rec.fail(&[Call::Button(MouseButton::Back, true)]);
+        assert_eq!(click(&mut rig, MouseButton::Back, Click), None);
+        rig.rec.fail(&[]);
+        let old = rig.session;
+        rig.engine.begin_session();
+        assert_eq!(rig.session, old);
+        assert_eq!(click(&mut rig, MouseButton::Back, Click), None);
     }
 
     #[test]
