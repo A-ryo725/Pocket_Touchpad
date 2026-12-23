@@ -76,6 +76,8 @@ export class TouchpadMachine {
   /** The cursor or scroll has passed the threshold and is being sent. */
   private active = false;
   private dragId = 0;
+  /** A third finger stopped the gesture before anything moved: it can be taken back. */
+  private undoable = false;
 
   /** Delayed left Up after a tap or a drag lift. */
   private release: { at: number; kind: 'tap' | 'lock' } | null = null;
@@ -105,6 +107,7 @@ export class TouchpadMachine {
       this.moved = false;
       this.noTap = false;
       this.active = false;
+      this.undoable = false;
       this.mode = 'single';
     }
     // A touch that only stops the scroll must not click.
@@ -134,6 +137,7 @@ export class TouchpadMachine {
     const travelY = y - finger.anchorY;
     const past = Math.hypot(travelX, travelY) >= this.tuning.moveThresholdPx;
     this.moved ||= past;
+    if (past) this.undoable = false;
 
     if (this.mode === 'tapDrag' && past) this.startDrag();
 
@@ -181,6 +185,8 @@ export class TouchpadMachine {
       } else {
         this.leaveTwo();
       }
+    } else if (this.undoable) {
+      this.startTwo();
     }
 
     if (this.fingers.size === 0) this.endSession(t);
@@ -193,6 +199,7 @@ export class TouchpadMachine {
     if (holding) this.button(ButtonState.Up);
     if (holding || (this.mode === 'two' && this.active)) this.mode = 'none';
     else if (this.mode === 'two') this.leaveTwo();
+    else if (this.undoable) this.startTwo();
     if (this.fingers.size === 0) this.mode = 'none';
   }
 
@@ -221,6 +228,7 @@ export class TouchpadMachine {
   reset(): void {
     this.fingers.clear();
     this.mode = 'none';
+    this.undoable = false;
     this.release = null;
     this.inertia = null;
   }
@@ -262,13 +270,22 @@ export class TouchpadMachine {
 
   /** Another finger has landed during a gesture. */
   private join(): void {
-    if (this.mode === 'drag' || this.mode === 'none') return;
+    if (this.mode === 'drag') return;
+    if (this.mode === 'none') {
+      this.undoable = false;
+      return;
+    }
     if (this.mode === 'tapDrag') this.button(ButtonState.Up);
-    if (this.fingers.size > 2) this.mode = 'none';
-    else this.startTwo();
+    if (this.fingers.size > 2) {
+      this.undoable = !this.active;
+      this.mode = 'none';
+    } else {
+      this.startTwo();
+    }
   }
 
   private startTwo(): void {
+    this.undoable = false;
     this.mode = 'two';
     this.active = false;
     this.samples = [];

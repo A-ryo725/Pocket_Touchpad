@@ -80,6 +80,19 @@ describe('ButtonArbiter', () => {
     ]);
   });
 
+  it('reports whether a frame went out', () => {
+    expect(arbiter.set('pad', Left, Down)).toBe(true);
+    // Suppressed while another holds it: a tap or a click of the same button.
+    expect(arbiter.set('zone', Left, Down)).toBe(false);
+    expect(arbiter.set('pad', Left, Click)).toBe(false);
+    expect(arbiter.set('pad', Left, Up)).toBe(false);
+    expect(arbiter.set('zone', Left, Up)).toBe(true);
+    expect(arbiter.set('zone', Left, Up)).toBe(false);
+    expect(arbiter.set('pad', Right, Click)).toBe(true);
+    connected = false;
+    expect(arbiter.set('pad', Left, Down)).toBe(false);
+  });
+
   it('keeps the two buttons apart', () => {
     arbiter.set('zone', Right, Down);
     arbiter.set('pad', Left, Down);

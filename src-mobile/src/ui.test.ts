@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Button } from './protocol';
+import { ButtonArbiter } from './buttons';
+import { Button, ButtonState } from './protocol';
 import { createUi } from './ui';
 
 class FakeElement extends EventTarget {
@@ -24,6 +25,7 @@ const pointer = (type: string, pointerId: number) =>
   Object.assign(new Event(type), { pointerId });
 
 let left: FakeElement;
+let zone: FakeElement;
 let page: EventTarget;
 let calls: string[];
 let ui: ReturnType<typeof createUi>;
@@ -32,7 +34,7 @@ beforeEach(() => {
   left = new FakeElement();
   left.dataset.button = 'left';
   page = new EventTarget();
-  const zone = new FakeElement([left]);
+  zone = new FakeElement([left]);
   vi.stubGlobal('document', {
     getElementById: (id: string) => (id === 'zone' ? zone : new FakeElement()),
   });
@@ -63,5 +65,29 @@ describe('held zone buttons', () => {
     expect(calls).toEqual(['press', 'press']);
     page.dispatchEvent(pointer('pointerup', 2));
     expect(calls).toEqual(['press', 'press', 'release']);
+  });
+});
+
+describe('a zone button held over a reconnect', () => {
+  it('lets a second finger press it', () => {
+    let connected = false;
+    const sent: ButtonState[] = [];
+    const arbiter = new ButtonArbiter((_, state) => {
+      if (connected) sent.push(state);
+      return connected;
+    });
+    // Wired as in main.ts.
+    createUi({
+      shortcut: () => {},
+      press: (b) => arbiter.set('zone', b, ButtonState.Down),
+      release: (b) => arbiter.set('zone', b, ButtonState.Up),
+    });
+    left.dispatchEvent(pointer('pointerdown', 1));
+    connected = true;
+    left.dispatchEvent(pointer('pointerdown', 2));
+    expect(sent).toEqual([ButtonState.Down]);
+    page.dispatchEvent(pointer('pointerup', 1));
+    page.dispatchEvent(pointer('pointerup', 2));
+    expect(sent).toEqual([ButtonState.Down, ButtonState.Up]);
   });
 });

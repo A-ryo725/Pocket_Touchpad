@@ -8,41 +8,13 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    runs-on: windows-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: pnpm
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm build:app
-      - name: Check the exe size (15 MB at most)
-        shell: bash
-        run: |
-          size=$(wc -c < src-tauri/target/release/PocketPad.exe)
-          echo "PocketPad.exe: $size bytes"
-          test "$size" -le $((15 * 1024 * 1024))
-      - uses: actions/upload-artifact@v7
-        with:
-          name: PocketPad
-          path: src-tauri/target/release/PocketPad.exe
-          if-no-files-found: error
+  # Every CI job, and the PocketPad artifact it uploads.
+  ci:
+    uses: ./.github/workflows/ci.yml
 
-  # Apart from the build, so that no build script runs with write access.
+  # Apart from the builds, so that no build script runs with write access.
   publish:
-    needs: build
+    needs: ci
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

@@ -12,6 +12,9 @@ import { fileURLToPath } from 'node:url';
 
 const TIME_LIMIT_MS = 60_000;
 const WAIT_MS = 5_000;
+const CLOSE_MS = 5_000;
+/** The phone is dropped after 2s of silence, which would release as well. */
+const RELEASE_ON_CLOSE_MS = 1000;
 
 const primary = process.platform === 'darwin' ? 'MetaLeft' : 'ControlLeft';
 const COPY = [`key ${primary} down`, 'key KeyC down', 'key KeyC up', `key ${primary} up`];
@@ -122,6 +125,11 @@ async function openPhone(browser, url) {
     hasTouch: true,
     isMobile: true,
   });
+  // Counts the haptic pulses.
+  await context.addInitScript(() => {
+    window.vibrations = 0;
+    navigator.vibrate = () => ++window.vibrations > 0;
+  });
   const page = await context.newPage();
   const phone = { page, context, sockets: [], sent: [], received: [], errors: [] };
   page.on('pageerror', (error) => phone.errors.push(String(error)));
@@ -145,6 +153,14 @@ async function openPhone(browser, url) {
   phone.tap = async (...points) => {
     await phone.start(...points);
     await phone.end();
+  };
+  /**
+   * A tap followed by a finger that stays down. A tap releases after 180ms, so
+   * the lift and the second touch are sent without waiting in between.
+   */
+  phone.tapAndHold = async (point) => {
+    await phone.start(point);
+    await Promise.all([phone.end(), phone.start(point)]);
   };
   /** One finger sliding right in 10px steps; it stays down. */
   phone.slide = async ([x, y, id], steps) => {
@@ -193,12 +209,12 @@ async function main(browser, binary, host) {
     return printed.slice(0, -COPY.length);
   }
 
-  async function step(name, run) {
-    const from = server.mark();
+  async function step(name, run, watched = server) {
+    const from = watched.mark();
     try {
       await run(from);
     } catch (error) {
-      console.error(`FAIL - ${name}\n  dev_server printed: ${JSON.stringify(server.since(from))}`);
+      console.error(`FAIL - ${name}\n  dev_server printed: ${JSON.stringify(watched.since(from))}`);
       throw error;
     }
     console.log(`ok - ${name}`);
@@ -241,8 +257,7 @@ async function main(browser, binary, host) {
   });
 
   await step('tap-drag holds one Down, and drag lock keeps it', async (from) => {
-    await phone.tap(pad);
-    await phone.start(pad);
+    await phone.tapAndHold(pad);
     await phone.slide(pad, 5);
     await server.wait(from, isMove);
     await phone.end();
@@ -291,13 +306,21 @@ async function main(browser, binary, host) {
     assert.ok(dy >= -202 && dy <= -196, `dy ${dy}`);
   });
 
-  await step('the left button holds while another finger moves', async (from) => {
+  await step('the left button holds while another finger moves and taps', async (from) => {
+    const buzzes = () => phone.page.evaluate(() => window.vibrations);
+    const before = await buzzes();
     const left = await phone.center('#zone [data-button=left]');
     await phone.start(left);
     await server.wait(from, 'button left down');
     await phone.start(left, pad);
     for (let i = 1; i <= 5; i++) await phone.move(left, [x + i * 10, y, 1]);
     await server.wait(from, isMove);
+    await phone.end([x + 50, y, 1]);
+    assert.equal(await buzzes(), before + 1, 'the button press buzzes once');
+    // A tap of a button that is already held does nothing, so it must not buzz.
+    await phone.start(left, [x, y, 3]);
+    await phone.end([x, y, 3]);
+    assert.equal(await buzzes(), before + 1, 'a suppressed tap buzzed');
     await phone.end();
     await server.wait(from, 'button left up');
     const printed = await settle(from);
@@ -372,25 +395,29 @@ async function main(browser, binary, host) {
 
   await step('closing the page mid-drag releases the button', async (from) => {
     assert.deepEqual(phone.errors, []);
-    await phone.tap(pad);
-    await phone.start(pad);
+    await phone.tapAndHold(pad);
     await phone.slide(pad, 5);
     await server.wait(from, isMove);
     // Past every release timer of the phone: the button stays down by itself.
     await sleep(600);
     assert.deepEqual(others(server.since(from), isMove), ['button left down']);
     await phone.page.close();
-    await server.wait(from, 'button left up', 'the release after closing', 2500);
+    await server.wait(from, 'button left up', 'the release after closing', RELEASE_ON_CLOSE_MS);
     assert.deepEqual(others(server.since(from), isMove), ['button left down', 'button left up']);
   });
 
   const plain = await startServer(binary, host, []);
-  const bare = await openPhone(browser, plain.url);
-  await bare.status('');
-  await until(() => bare.received.find((f) => typeof f === 'string'), 'the config');
-  assert.deepEqual(await bare.controls(), []);
-  assert.deepEqual(bare.errors, []);
-  console.log('ok - by default the phone shows no control at all');
+  await step(
+    'by default the phone shows no control at all',
+    async () => {
+      const bare = await openPhone(browser, plain.url);
+      await bare.status('');
+      await until(() => bare.received.find((f) => typeof f === 'string'), 'the config');
+      assert.deepEqual(await bare.controls(), []);
+      assert.deepEqual(bare.errors, []);
+    },
+    plain,
+  );
 }
 
 const binary = buildServer();
@@ -416,7 +443,17 @@ try {
   console.error(error);
   process.exitCode = 1;
 } finally {
-  clearTimeout(limit);
-  await browser?.close();
   children.forEach((child) => child.kill());
+  const closed = await Promise.race([
+    Promise.resolve(browser?.close()).then(
+      () => true,
+      () => false,
+    ),
+    sleep(CLOSE_MS, false, { ref: false }),
+  ]);
+  clearTimeout(limit);
+  if (!closed) {
+    console.error('FAIL - the browser did not close');
+    process.exit(1);
+  }
 }
