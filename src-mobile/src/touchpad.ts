@@ -25,6 +25,8 @@ export interface GestureTuning {
   inertiaMaxStepMs: number;
   /** How often the page runs the machine's timers. */
   tickMs: number;
+  /** Length of the haptic pulse. */
+  vibrateMs: number;
 }
 
 export const defaultTuning: GestureTuning = {
@@ -38,6 +40,7 @@ export const defaultTuning: GestureTuning = {
   velocityWindowMs: 80,
   inertiaMaxStepMs: 50,
   tickMs: 16,
+  vibrateMs: 10,
 };
 
 /**
@@ -91,7 +94,8 @@ export class TouchpadMachine {
 
   down(id: number, x: number, y: number, t: number): void {
     this.advance(t);
-    this.inertia = null;
+    const stopsInertia = this.inertia !== null;
+    this.stopInertia();
     const first = this.fingers.size === 0;
     this.fingers.set(id, { x, y, anchorX: x, anchorY: y });
 
@@ -103,6 +107,8 @@ export class TouchpadMachine {
       this.active = false;
       this.mode = 'single';
     }
+    // A touch that only stops the scroll must not click.
+    this.noTap ||= stopsInertia;
 
     if (this.release) {
       // Only a tap or a drag leaves a release behind: this touch may continue it.
@@ -168,9 +174,13 @@ export class TouchpadMachine {
       this.noTap = true;
     } else if (this.mode === 'drag') {
       if (id === this.dragId) this.liftDrag(t);
-    } else if (this.mode === 'two' && this.active) {
-      this.startInertia(t);
-      this.mode = 'none';
+    } else if (this.mode === 'two') {
+      if (this.active) {
+        this.startInertia(t);
+        this.mode = 'none';
+      } else {
+        this.leaveTwo();
+      }
     }
 
     if (this.fingers.size === 0) this.endSession(t);
@@ -182,6 +192,7 @@ export class TouchpadMachine {
     const holding = this.mode === 'tapDrag' || (this.mode === 'drag' && id === this.dragId);
     if (holding) this.button(ButtonState.Up);
     if (holding || (this.mode === 'two' && this.active)) this.mode = 'none';
+    else if (this.mode === 'two') this.leaveTwo();
     if (this.fingers.size === 0) this.mode = 'none';
   }
 
@@ -201,6 +212,10 @@ export class TouchpadMachine {
 
   needsTick(): boolean {
     return this.release !== null || this.inertia !== null || this.mode === 'tapDrag';
+  }
+
+  stopInertia(): void {
+    this.inertia = null;
   }
 
   reset(): void {
@@ -257,6 +272,18 @@ export class TouchpadMachine {
     this.mode = 'two';
     this.active = false;
     this.samples = [];
+    this.anchorFingers();
+  }
+
+  /** A finger left before any scrolling: the one remaining moves the cursor again. */
+  private leaveTwo(): void {
+    if (this.fingers.size !== 1) return;
+    this.mode = 'single';
+    this.anchorFingers();
+  }
+
+  /** Measures the movement threshold from where the fingers are now. */
+  private anchorFingers(): void {
     for (const f of this.fingers.values()) {
       f.anchorX = f.x;
       f.anchorY = f.y;

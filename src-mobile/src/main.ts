@@ -1,9 +1,8 @@
-import { Connection, Sender, clientId, linkTuning } from './connection';
+import { ButtonArbiter } from './buttons';
+import { Connection, Sender, checkAuth, clientId } from './connection';
 import { ButtonState, type ClientConfig } from './protocol';
 import { TouchpadMachine, defaultTuning } from './touchpad';
 import { createUi } from './ui';
-
-const VIBRATE_MS = 10;
 
 let config: ClientConfig | undefined;
 
@@ -13,10 +12,7 @@ const id = clientId(sessionStorage, (bytes) => crypto.getRandomValues(bytes));
 const link = new Connection(
   `t=${encodeURIComponent(token)}&c=${id}`,
   (path) => new WebSocket(`ws://${location.host}${path}`),
-  async (path) => {
-    const signal = AbortSignal.timeout(linkTuning.silenceMs);
-    return (await fetch(path, { cache: 'no-store', signal })).status;
-  },
+  checkAuth,
   {
     status: (text) => ui.status(text),
     config(next) {
@@ -28,6 +24,8 @@ const link = new Connection(
     closed() {
       machine.reset();
       sender.clear();
+      arbiter.clear();
+      ui.reset();
     },
   },
 );
@@ -38,15 +36,17 @@ const sender = new Sender(
   (callback) => requestAnimationFrame(callback),
 );
 
+const arbiter = new ButtonArbiter((button, state) => sender.button(button, state));
+
 function vibrate() {
-  if (config?.haptics && link.socket) navigator.vibrate?.(VIBRATE_MS);
+  if (config?.haptics && link.socket) navigator.vibrate?.(defaultTuning.vibrateMs);
 }
 
 const machine = new TouchpadMachine({
   move: (dx, dy) => sender.move(dx, dy),
   scroll: (dx, dy) => sender.scroll(dx, dy),
   button(button, state) {
-    sender.button(button, state);
+    arbiter.set('pad', button, state);
     if (state !== ButtonState.Up) vibrate();
   },
   dragStart: vibrate,
@@ -54,14 +54,16 @@ const machine = new TouchpadMachine({
 
 const ui = createUi({
   shortcut(shortcutId) {
+    machine.stopInertia();
     sender.shortcut(shortcutId);
     vibrate();
   },
   press(button) {
-    sender.button(button, ButtonState.Down);
+    machine.stopInertia();
+    arbiter.set('zone', button, ButtonState.Down);
     vibrate();
   },
-  release: (button) => sender.button(button, ButtonState.Up),
+  release: (button) => arbiter.set('zone', button, ButtonState.Up),
 });
 
 // A timer rather than animation frames: a pending button Up must still go out

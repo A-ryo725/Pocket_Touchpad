@@ -41,6 +41,11 @@ export function createUi(actions: UiActions) {
   }
 
   return {
+    /** Forgets every held pointer: a lost connection has released the buttons. */
+    reset() {
+      for (const { element } of held.values()) element.classList.remove('pressed');
+      held.clear();
+    },
     apply(config: ClientConfig) {
       zone.hidden = !config.showButtons;
       bar.hidden = !config.showShortcutBar;

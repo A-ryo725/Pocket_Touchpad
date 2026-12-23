@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Connection, Sender, clientId, type SocketLike } from './connection';
+import { Connection, Sender, checkAuth, clientId, type SocketLike } from './connection';
 import { Button, ButtonState } from './protocol';
 
 class FakeSocket implements SocketLike {
@@ -152,7 +152,7 @@ describe('Connection', () => {
   let sockets: FakeSocket[];
   let paths: string[];
   let authCalls: string[];
-  let authStatus: number | Error;
+  let authStatus: number | Error | Promise<number>;
   let statuses: string[];
   let configs: unknown[];
   let closes: number;
@@ -346,6 +346,47 @@ describe('Connection', () => {
     expect(closes).toBe(1);
   });
 
+  it('restarts a socket attempt older than 1s on wake', async () => {
+    await wait(1001);
+    link.wake();
+    await wait(0);
+    expect(sockets[0]!.closed).toBe(true);
+    expect(sockets).toHaveLength(2);
+    expect(authCalls).toHaveLength(1);
+  });
+
+  it('leaves a younger attempt alone on wake', async () => {
+    await wait(1000);
+    link.wake();
+    await wait(0);
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0]!.closed).toBe(false);
+  });
+
+  it('opens one socket when several wake events arrive together', async () => {
+    await wait(1001);
+    link.wake();
+    link.wake();
+    link.wake();
+    await wait(0);
+    expect(sockets).toHaveLength(2);
+  });
+
+  it('abandons a stale auth check on wake and ignores its late answer', async () => {
+    let answer!: (status: number) => void;
+    authStatus = new Promise<number>((resolve) => (answer = resolve));
+    last().drop();
+    await wait(250 + 1001);
+    authStatus = 204;
+    link.wake();
+    await wait(0);
+    expect(sockets).toHaveLength(2);
+    answer(401);
+    await wait(0);
+    expect(sockets).toHaveLength(2);
+    expect(statuses.at(-1)).toBe('接続中…');
+  });
+
   it('ignores a socket it has already dropped', async () => {
     last().open();
     await wait(3250);
@@ -353,6 +394,36 @@ describe('Connection', () => {
     sockets[0]!.onclose?.();
     expect(sockets[0]!.sent).toEqual([]);
     expect(closes).toBe(1);
+  });
+});
+
+describe('checkAuth', () => {
+  const timeout = AbortSignal.timeout;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    // Chrome 100 to 102 has no AbortSignal.timeout.
+    Object.assign(AbortSignal, { timeout: undefined });
+  });
+
+  afterEach(() => {
+    Object.assign(AbortSignal, { timeout });
+    vi.useRealTimers();
+  });
+
+  it('returns the status without AbortSignal.timeout', async () => {
+    const request = async () => ({ status: 204 }) as Response;
+    await expect(checkAuth('/auth', request)).resolves.toBe(204);
+  });
+
+  it('gives up after 3s', async () => {
+    const request = (_: unknown, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init!.signal!.addEventListener('abort', () => reject(new Error('aborted')));
+      });
+    const result = expect(checkAuth('/auth', request)).rejects.toThrow('aborted');
+    await vi.advanceTimersByTimeAsync(3000);
+    await result;
   });
 });
 

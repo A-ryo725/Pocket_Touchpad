@@ -17,6 +17,8 @@ export const linkTuning = {
   silenceMs: 3000,
   retryMinMs: 250,
   retryMaxMs: 2000,
+  /** An attempt older than this is restarted when the page wakes. */
+  staleAttemptMs: 1000,
 };
 
 const OPEN = 1;
@@ -63,9 +65,12 @@ export class Sender implements Output {
     this.schedule();
   }
 
-  button(b: Button, s: ButtonState): void {
+  /** Returns false when disconnected, as nothing is queued. */
+  button(b: Button, s: ButtonState): boolean {
     this.flush();
-    this.openSocket()?.send(encodeButton(b, s));
+    const socket = this.openSocket();
+    socket?.send(encodeButton(b, s));
+    return socket !== null;
   }
 
   shortcut(id: number): void {
@@ -144,6 +149,9 @@ export class Connection {
   private watchdog: ReturnType<typeof setTimeout> | undefined;
   private delay = linkTuning.retryMinMs;
   private lastHeard = 0;
+  private attemptStarted = 0;
+  /** Counts auth checks, so an abandoned one is ignored when it answers. */
+  private attempt = 0;
   private stopped = false;
 
   constructor(
@@ -166,16 +174,18 @@ export class Connection {
   /** The page is visible or online again: stop waiting. */
   wake(): void {
     if (this.stopped) return;
-    if (this.retryTimer !== undefined) {
-      this.delay = linkTuning.retryMinMs;
-      void this.retry();
-    } else if (this.socket && Date.now() - this.lastHeard >= linkTuning.silenceMs) {
-      this.drop();
-      void this.retry();
-    }
+    const now = Date.now();
+    const stale = this.socket
+      ? now - this.lastHeard >= linkTuning.silenceMs
+      : this.retryTimer !== undefined || now - this.attemptStarted > linkTuning.staleAttemptMs;
+    if (!stale) return;
+    this.drop();
+    this.delay = linkTuning.retryMinMs;
+    void this.retry();
   }
 
   private connect(): void {
+    this.attemptStarted = Date.now();
     const socket = this.open(`/ws?${this.query}`);
     this.current = socket;
     socket.binaryType = 'arraybuffer';
@@ -227,12 +237,15 @@ export class Connection {
   private async retry(): Promise<void> {
     clearTimeout(this.retryTimer);
     this.retryTimer = undefined;
+    const attempt = ++this.attempt;
+    this.attemptStarted = Date.now();
     let code: number | undefined;
     try {
       code = await this.auth(`/auth?${this.query}`);
     } catch {
       // Unreachable for now; the socket attempt will tell.
     }
+    if (attempt !== this.attempt) return;
     if (code === 401) {
       this.stopped = true;
       this.events.status(RESCAN);
@@ -244,6 +257,17 @@ export class Connection {
       this.events.status(CONNECTING);
       this.connect();
     }
+  }
+}
+
+export async function checkAuth(path: string, request: typeof fetch = fetch): Promise<number> {
+  // AbortSignal.timeout is missing before Chrome 103.
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), linkTuning.silenceMs);
+  try {
+    return (await request(path, { cache: 'no-store', signal: abort.signal })).status;
+  } finally {
+    clearTimeout(timer);
   }
 }
 

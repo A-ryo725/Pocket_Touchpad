@@ -305,6 +305,112 @@ describe('multi finger taps', () => {
   });
 });
 
+describe('one of two fingers leaves before scrolling', () => {
+  it('gives the cursor back to the remaining finger', () => {
+    twoFingers(0);
+    pad.up(2, 30);
+    pad.move(1, 110, 200, 40);
+    expect(events).toEqual([['move', 10, 0]]);
+  });
+
+  it('does not jump and applies the threshold again', () => {
+    twoFingers(0);
+    pad.move(1, 103, 200, 10);
+    pad.up(2, 30);
+    pad.move(1, 105, 200, 40);
+    expect(events).toEqual([]);
+    pad.move(1, 108, 200, 50);
+    expect(events).toEqual([['move', 5, 0]]);
+  });
+
+  it('does the same when the finger is cancelled', () => {
+    twoFingers(0);
+    pad.cancel(2, 30);
+    pad.move(1, 110, 200, 40);
+    pad.up(1, 50);
+    expect(events).toEqual([['move', 10, 0]]);
+  });
+
+  it('still right clicks a staggered two finger tap', () => {
+    twoFingers(0);
+    pad.up(2, 60);
+    pad.up(1, 150);
+    expect(events).toEqual([['button', Button.Right, ButtonState.Click]]);
+  });
+
+  it('never taps once a finger has passed the threshold', () => {
+    pad.down(1, 100, 200, 0);
+    pad.move(1, 110, 200, 10);
+    pad.down(2, 160, 200, 20);
+    pad.up(2, 30);
+    pad.up(1, 40);
+    expect(events).toEqual([['move', 10, 0]]);
+  });
+});
+
+describe('a touch that stops inertia', () => {
+  let t: number;
+
+  beforeEach(() => {
+    twoFingers(0);
+    t = flick(0);
+    pad.up(1, t);
+    pad.up(2, t);
+    pad.tick(t + 16);
+    events = [];
+  });
+
+  it('is not a tap, and the next one clicks', () => {
+    tap(t + 30, 3);
+    pad.tick(t + 1000);
+    expect(events).toEqual([]);
+    tap(t + 1100, 4);
+    expect(events).toEqual([down]);
+  });
+
+  it('is not a two finger tap either', () => {
+    pad.down(3, 100, 100, t + 30);
+    pad.down(4, 160, 100, t + 40);
+    pad.up(3, t + 90);
+    pad.up(4, t + 90);
+    expect(events).toEqual([]);
+  });
+
+  it('does not start a tap-drag', () => {
+    tap(t + 30, 3);
+    pad.down(4, 100, 100, t + 100);
+    pad.move(4, 120, 100, t + 110);
+    expect(events).toEqual([['move', 20, 0]]);
+  });
+
+  it('can still move and scroll', () => {
+    pad.down(3, 100, 100, t + 30);
+    pad.move(3, 100, 110, t + 40);
+    pad.down(4, 160, 100, t + 50);
+    pad.move(3, 100, 130, t + 60);
+    expect(events).toEqual([
+      ['move', 0, 10],
+      ['scroll', 0, 10],
+    ]);
+  });
+});
+
+describe('stopInertia', () => {
+  it('ends the scroll without touching a drag or later taps', () => {
+    twoFingers(0);
+    const t = flick(0);
+    pad.up(1, t);
+    pad.up(2, t);
+    events = [];
+    pad.stopInertia();
+    pad.tick(t + 16);
+    expect(events).toEqual([]);
+    expect(pad.needsTick()).toBe(false);
+    tap(t + 30, 3);
+    expect(events).toEqual([down]);
+  });
+});
+
 describe('scroll', () => {
   it('twoFingerScrollNoMove', () => {
     twoFingers(0);
