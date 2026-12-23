@@ -24,9 +24,11 @@ PC側の設定ウィンドウです（開発環境のLinuxで撮影。Windowsで
 
 必要なもの: Windows 10 / 11 のPC、ブラウザのあるスマホ、両方がつながる同じWi-Fi。
 
-1. **起動する。** `PocketPad.exe` を実行すると、QRコードの付いた設定ウィンドウが開きます。
+1. **起動する。** `PocketPad.exe`（[入手方法](#pocketpadexe-の入手)）を実行すると、QRコードの付いた設定ウィンドウが開きます。
 2. **読み取る。** スマホのカメラでQRコードを読み取り、表示されたページを開きます。
 3. **操作する。** スマホの画面全体がタッチパッドになります。
+
+**タブレットでも使えます。** iPad（iPadOS 16以降）とAndroidタブレットも同じ手順です。ただし実機では確認していません。画面に手のひらを置くと、複数の指の操作と判定されることがあります。
 
 ウィンドウを閉じてもPocketPadはタスクトレイで動き続けます。終了するには、トレイのアイコンを右クリックして「終了」を選びます。
 
@@ -78,7 +80,7 @@ GitHubのリリースはまだありません。今は次の手順で入手し�
 | ショートカット | 追加、編集、削除、並べ替え、初期値に戻す |
 | 接続 | 使うネットワーク、切断してQRを更新 |
 
-ウィンドウの左側には、接続中の往復遅延（中央値とp95）も表示します。
+ウィンドウの左側には、接続中の往復遅延（中央値とp95）も表示します。往復遅延は、PCが送った信号がスマホから返ってくるまでの時間です。p95は、計測した中の95%がこの時間以内に収まった、という値です。
 
 ## できないこと・注意点
 
@@ -113,14 +115,21 @@ GitHubのリリースはまだありません。今は次の手順で入手し�
 | 設定とショートカット | `%APPDATA%\app.pocketpad.desktop\settings.json` |
 | 通知を表示するための登録（レジストリ1件） | `HKEY_CURRENT_USER\Software\Classes\AppUserModelId\app.pocketpad.desktop` |
 
-このほか、設定ウィンドウの表示に使うWebView2のデータが `%LOCALAPPDATA%\app.pocketpad.desktop` に作られます。削除したいときは、PocketPadを終了してから `PocketPad.exe` と上の3か所を消してください。
+このほか、設定ウィンドウの表示に使うWebView2のデータが `%LOCALAPPDATA%\app.pocketpad.desktop` に作られます。
+
+削除したいときは、PocketPadを終了してから次のものを消してください。
+
+- `PocketPad.exe`
+- フォルダー `%APPDATA%\app.pocketpad.desktop`（`settings.json` のほか、壊れた設定を退避した `settings.json.bak` が残ることがあります）
+- フォルダー `%LOCALAPPDATA%\app.pocketpad.desktop`
+- 上の表のレジストリキー
 
 ## 開発
 
 ### 必要なもの
 
 - Node.js 22、pnpm 10.28.0
-- Rust（stable）
+- Rust 1.100.1（[rust-toolchain.toml](rust-toolchain.toml) で固定。rustupで `rustup toolchain install` を実行すると入ります）
 - OSごとの[Tauriの前提条件](https://v2.tauri.app/start/prerequisites/)（WindowsではVisual Studio C++ Build Tools）
 
 ### コマンド
@@ -146,7 +155,7 @@ cd src-tauri
 cargo run --example dev_server -- --show-buttons --show-bar
 ```
 
-Windows以外でWindows向けのコードを調べるには、`rustup target add x86_64-pc-windows-gnu` のあと、`src-tauri` で `cargo clippy --target x86_64-pc-windows-gnu -- -D warnings` を実行します（MinGWが必要です）。
+Windows以外でWindows向けのコードを調べるには、`rustup target add x86_64-pc-windows-gnu` のあと、`src-tauri` で `cargo clippy --target x86_64-pc-windows-gnu --all-targets -- -D warnings` を実行します（MinGWが必要です）。
 
 ### E2Eテスト
 
@@ -162,7 +171,7 @@ Windows以外でWindows向けのコードを調べるには、`rustup target add
 | --- | --- |
 | 通信の形式、ジェスチャーの判定、感度と加速度の計算、接続と解放の処理、設定の保存 | Windowsへの実際の入力、遅延と感触、iOS SafariとAndroid Chromeの挙動、SmartScreenとファイアウォールの画面 |
 
-GitHub Actionsは、プッシュとプルリクエストのたびにWindows上でテストとビルドを行い、`PocketPad.exe` を保存します（[ci.yml](.github/workflows/ci.yml)）。
+GitHub Actionsは、プッシュ（と、フォークからのプルリクエスト）のたびにWindows上でテストとビルドを行い、`PocketPad.exe` を保存します（[ci.yml](.github/workflows/ci.yml)）。
 
 ### 構成
 
