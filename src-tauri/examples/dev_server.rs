@@ -1,6 +1,6 @@
 //! Runs the server with a backend that prints instead of injecting input.
 //!
-//! cargo run --example dev_server -- [--show-buttons] [--show-bar] [--port N] [--host IP]
+//! cargo run --example dev_server -- [--show-buttons] [--show-bar] [--bar-top] [--port N] [--host IP]
 //!
 //! The first line of output is `URL http://...`, then one line per injected call.
 //! Typing `pause` or `resume` does what the hotkey of the app does.
@@ -9,7 +9,7 @@ use std::io::{self, BufRead, Write};
 use std::net::{IpAddr, Ipv4Addr};
 use std::thread;
 
-use pocketpad_lib::config::Settings;
+use pocketpad_lib::config::{BarPosition, Settings};
 use pocketpad_lib::input::{InputBackend, InputEngine, InputError, Key, MouseButton};
 use pocketpad_lib::network::candidates;
 use pocketpad_lib::server::{self, Hub};
@@ -75,6 +75,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         match arg.as_str() {
             "--show-buttons" => settings.show_buttons = true,
             "--show-bar" => settings.show_shortcut_bar = true,
+            "--bar-top" => settings.shortcut_bar_position = BarPosition::Top,
             "--port" => port = Some(args.next().ok_or("--port needs a number")?.parse()?),
             "--host" => host = Some(args.next().ok_or("--host needs an IP address")?.parse()?),
             _ => return Err(format!("unknown argument: {arg}").into()),
