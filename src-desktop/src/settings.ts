@@ -73,6 +73,8 @@ export function createStore(options: StoreOptions) {
 
   return {
     receive,
+    /** True while a change is on its way to the PC. */
+    unsaved: (): boolean => outstanding > 0,
     change(patch: Partial<Settings>): void {
       if (!current) return;
       current = { ...current, settings: { ...current.settings, ...patch } };

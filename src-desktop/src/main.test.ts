@@ -46,6 +46,10 @@ const state = {
 /** What the app would emit, and what it was asked. */
 const app = vi.hoisted(() => ({
   emit: (_: unknown) => {},
+  /** The PC asking the window to go. */
+  askToHide: () => {},
+  hidden: 0,
+  touched: 0,
   paused: [] as boolean[],
   recording: [] as boolean[],
 }));
@@ -64,6 +68,16 @@ vi.mock('./api', () => ({
     return { ...state, status: { ...state.status, paused } };
   },
   setHotkey: async () => state,
+  onAutoHide: async (handler: () => void) => {
+    app.askToHide = handler;
+    return () => {};
+  },
+  touched: async () => {
+    app.touched++;
+  },
+  autoHide: async () => {
+    app.hidden++;
+  },
   setRecording: async (recording: boolean) => {
     app.recording.push(recording);
   },
@@ -88,6 +102,36 @@ it('goes back to the chosen network when choosing another fails', async () => {
 
   expect(network.value).toBe('');
   expect(document.getElementById('notices')!.textContent).toContain('refused');
+});
+
+it('goes when asked, unless something is showing', async () => {
+  // A command that works takes away the failure of the test above.
+  app.emit(state);
+  document.getElementById('regenerate')!.click();
+  await settle();
+  const connected = { ...state, status: { ...state.status, connected: true } };
+  const asked = () => {
+    const before = app.hidden;
+    app.askToHide();
+    return app.hidden - before;
+  };
+  app.emit(connected);
+  expect(asked()).toBe(1);
+  app.emit({ ...connected, notices: ['設定を保存できませんでした。'] });
+  expect(asked()).toBe(0);
+  app.emit({ ...connected, problem: { title: 'x', detail: 'y' } });
+  expect(asked()).toBe(0);
+  app.emit({ ...connected, status: { ...connected.status, paused: true } });
+  expect(asked()).toBe(0);
+  app.emit({ ...connected, launch: { ...state.launch, temporary: true } });
+  expect(asked()).toBe(0);
+  app.emit(connected);
+  const dialog = document.getElementById('diagnosis') as HTMLDialogElement;
+  dialog.showModal();
+  expect(asked()).toBe(0);
+  dialog.close();
+  expect(asked()).toBe(1);
+  expect(app.touched).toBe(0);
 });
 
 it('mentions the firewall only while a phone could be waiting to get through', () => {

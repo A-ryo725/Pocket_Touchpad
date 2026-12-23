@@ -2,6 +2,7 @@
 
 mod alert;
 mod arrow;
+mod autohide;
 mod controller;
 mod hotkey;
 mod saver;
@@ -29,6 +30,7 @@ use tokio::sync::{watch, Notify};
 use tokio::time::sleep;
 
 use self::arrow::Arrow;
+use self::autohide::{ask_later, AutoHide, Opening};
 use self::controller::Controller;
 use self::hotkey::{PluginHotkeys, Role};
 use self::saver::Saver;
@@ -53,6 +55,7 @@ struct App {
     controller: Controller,
     /// Something the window shows has changed.
     changed: Notify,
+    autohide: Mutex<AutoHide>,
 }
 
 type Shared<'a> = tauri::State<'a, Arc<App>>;
@@ -171,13 +174,36 @@ fn select_ip(app: Shared, ip: Option<std::net::Ipv4Addr>) -> AppState {
     app.controller.state()
 }
 
+/// The window has been clicked, scrolled or typed in, so it stays.
+#[tauri::command]
+fn touched(app: Shared) {
+    autohide::lock(&app.autohide).keep();
+}
+
+/// The window's answer to `auto-hide`: nothing in it stands in the way.
+#[tauri::command]
+fn auto_hide(handle: AppHandle, app: Shared) {
+    if autohide::lock(&app.autohide).close() {
+        if let Some(window) = handle.get_webview_window(WINDOW) {
+            // As the close button does, so the app stays in the tray. A window
+            // that will not close is left to the user.
+            let _ = window.close();
+        }
+    }
+}
+
 const START_FAILED: &str = "PocketPadを起動できませんでした。";
 
 pub fn run() {
+    let launch =
+        Opening::of_launch(std::env::args_os().map(|arg| arg.to_string_lossy().into_owned()));
     let app = tauri::Builder::default()
         // First, so a second launch exits before it starts a server.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            reopen_window(app);
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            // Windows starting it again must not bring the window to the front.
+            if Opening::of_launch(&args) == Opening::ByHand {
+                reopen_window(app, Opening::ByHand);
+            }
         }))
         .plugin(tauri_plugin_notification::init())
         // Used from here only: the window has no permission for it.
@@ -201,11 +227,13 @@ pub fn run() {
             set_recording,
             set_autostart,
             set_start_menu,
-            answer_offer
+            answer_offer,
+            touched,
+            auto_hide
         ])
-        .setup(|app| {
+        .setup(move |app| {
             // A returned error would only make Tauri panic, with nothing shown.
-            if let Err(error) = start(app) {
+            if let Err(error) = start(app, launch) {
                 give_up(app.handle(), error.as_ref());
             }
             Ok(())
@@ -265,7 +293,7 @@ fn failure_message(what: &str, error: &(dyn Error + 'static)) -> Option<String> 
     (!no_runtime).then(|| format!("{what}\n\n{error}"))
 }
 
-fn start(app: &tauri::App) -> Result<(), Box<dyn Error>> {
+fn start(app: &tauri::App, launch: Opening) -> Result<(), Box<dyn Error>> {
     let (store, settings) = match app.path().app_config_dir() {
         Ok(dir) => {
             let (store, settings) = SettingsStore::load(dir.join("settings.json"));
@@ -293,6 +321,7 @@ fn start(app: &tauri::App) -> Result<(), Box<dyn Error>> {
     let shared = Arc::new(App {
         controller: Controller::new(hub.clone(), saver.clone(), port, startup),
         changed: Notify::new(),
+        autohide: Mutex::default(),
     });
     app.manage(shared.clone());
     let pause_item = build_tray(app)?;
@@ -328,12 +357,17 @@ fn start(app: &tauri::App) -> Result<(), Box<dyn Error>> {
         });
     }
 
-    open_window(&handle)?;
+    open_window(&handle, launch)?;
     Ok(())
 }
 
-fn open_window(app: &AppHandle) -> tauri::Result<()> {
-    if let Some(window) = app.get_webview_window(WINDOW) {
+fn open_window(app: &AppHandle, by: Opening) -> tauri::Result<()> {
+    let existing = app.get_webview_window(WINDOW);
+    if let Some(shared) = app.try_state::<Arc<App>>() {
+        let connected = shared.controller.hub.status().connected;
+        autohide::lock(&shared.autohide).opened(by, existing.is_some(), connected);
+    }
+    if let Some(window) = existing {
         window.unminimize()?;
         window.show()?;
         return window.set_focus();
@@ -365,7 +399,12 @@ fn open_window(app: &AppHandle) -> tauri::Result<()> {
             let _ = painted.set_background_color(Some(background(*theme)));
         }
         // Closed while recording.
-        WindowEvent::Destroyed => resume_hotkeys(painted.app_handle()),
+        WindowEvent::Destroyed => {
+            resume_hotkeys(painted.app_handle());
+            if let Some(shared) = painted.try_state::<Arc<App>>() {
+                autohide::lock(&shared.autohide).keep();
+            }
+        }
         // It may have been to Task Manager and back.
         WindowEvent::Focused(true) => look_at_launch(painted.app_handle()),
         _ => {}
@@ -405,13 +444,13 @@ fn hotkey_pressed(app: &AppHandle, pressed: &Shortcut) {
         .pressed(|combo| hotkey::global(combo).as_ref() == Some(pressed))
     {
         Some(Role::Pause) => shared.controller.hub.toggle_pause(),
-        Some(Role::Open) => reopen_window(app),
+        Some(Role::Open) => reopen_window(app, Opening::Hotkey),
         None => {}
     }
 }
 
 /// For event handlers: building a WebView inside one deadlocks on Windows.
-fn reopen_window(app: &AppHandle) {
+fn reopen_window(app: &AppHandle, by: Opening) {
     let app = app.clone();
     // A blocking thread, as both building the window and the box wait.
     spawn_blocking(move || {
@@ -422,7 +461,7 @@ fn reopen_window(app: &AppHandle) {
             Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
             Err(TryLockError::WouldBlock) => return,
         };
-        if let Err(error) = open_window(&app) {
+        if let Err(error) = open_window(&app, by) {
             report("設定画面を開けませんでした。", &error);
         }
     });
@@ -464,7 +503,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<CheckMenuItem<Wry>> {
         .show_menu_on_left_click(false)
         .tooltip(tooltip(Shown::default()))
         .on_menu_event(move |app, event| match event.id().as_ref() {
-            "open" => reopen_window(app),
+            "open" => reopen_window(app, Opening::ByHand),
             "pause" => toggle_from_tray(app, &checked),
             "regenerate" => {
                 let shared = app.state::<Arc<App>>();
@@ -481,7 +520,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<CheckMenuItem<Wry>> {
                 ..
             } = event
             {
-                reopen_window(tray.app_handle());
+                reopen_window(tray.app_handle(), Opening::ByHand);
             }
         });
     if let Some(icon) = app.default_window_icon() {
@@ -545,7 +584,25 @@ async fn follow_status(
     }
 }
 
+/// Asks a window that is to close by itself whether it can, shortly after the
+/// phone has arrived.
+fn hide_when_due(app: &AppHandle, connected: bool) {
+    let shared = app.state::<Arc<App>>().inner().clone();
+    let Some(ticket) = autohide::lock(&shared.autohide).phone(connected) else {
+        return;
+    };
+    let app = app.clone();
+    spawn(async move {
+        // One that does not hear this stays open.
+        ask_later(&shared.autohide, ticket, || {
+            let _ = app.emit("auto-hide", ());
+        })
+        .await;
+    });
+}
+
 fn announce(app: &AppHandle, pause: &CheckMenuItem<Wry>, shown: Shown) {
+    hide_when_due(app, shown.connected);
     // None is essential: a failure leaves the window correct.
     if let Some(tray) = app.tray_by_id(TRAY) {
         let _ = tray.set_tooltip(Some(tooltip(shown)));

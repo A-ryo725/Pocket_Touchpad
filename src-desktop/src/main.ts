@@ -1,5 +1,6 @@
 import * as api from './api';
 import type { AppState } from './api';
+import { watchAutoHide } from './autohide';
 import { createDiagnosis } from './diagnosis';
 import { createShortcutEditor } from './editor';
 import { createGestureSettings } from './gestures';
@@ -182,6 +183,20 @@ const startup = createStartup({
 
 const diagnosis = createDiagnosis();
 
+const autoHide = watchAutoHide({
+  // Left to close, the window is at worst one the user opens again.
+  touched: () => void api.touched().catch(() => {}),
+  hide: () => void api.autoHide().catch(() => {}),
+  keep: () =>
+    !latest ||
+    store.unsaved() ||
+    latest.status.paused ||
+    latest.launch.temporary ||
+    !$('problem').hidden ||
+    $('notices').childElementCount > 0 ||
+    document.querySelector('dialog[open]') !== null,
+});
+
 bindControls(form, store.change);
 network.addEventListener('change', () => {
   const ip = network.value || null;
@@ -195,6 +210,7 @@ pause.addEventListener('click', () => {
 });
 
 async function start() {
+  await api.onAutoHide(autoHide.ask);
   await api.onState(store.receive);
   // As a command, so that its settings are taken.
   store.run(api.getState);

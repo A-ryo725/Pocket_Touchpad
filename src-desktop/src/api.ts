@@ -121,5 +121,10 @@ export const setAutostart = (on: boolean) => invoke<AppState>('set_autostart', {
 export const setStartMenu = (on: boolean) => invoke<AppState>('set_start_menu', { on });
 export const answerOffer = (autostart: boolean, startMenu: boolean) =>
   invoke<AppState>('answer_offer', { autostart, startMenu });
+/** The window has been used, so it is not to close by itself. */
+export const touched = () => invoke<void>('touched');
+/** Nothing stands in the way of the window closing. */
+export const autoHide = () => invoke<void>('auto_hide');
+export const onAutoHide = (handler: () => void) => listen('auto-hide', () => handler());
 export const onState = (handler: (state: AppState) => void) =>
   listen<AppState>('state', (event) => handler(event.payload));
