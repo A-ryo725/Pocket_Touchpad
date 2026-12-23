@@ -1,0 +1,65 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:app
+      - name: Check the exe size (15 MB at most)
+        shell: bash
+        run: |
+          size=$(wc -c < src-tauri/target/release/PocketPad.exe)
+          echo "PocketPad.exe: $size bytes"
+          test "$size" -le $((15 * 1024 * 1024))
+      - uses: actions/upload-artifact@v7
+        with:
+          name: PocketPad
+          path: src-tauri/target/release/PocketPad.exe
+          if-no-files-found: error
+
+  # Apart from the build, so that no build script runs with write access.
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: PocketPad
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha=$(sha256sum PocketPad.exe | cut -d ' ' -f 1)
+          echo "SHA256 (PocketPad.exe): $sha"
+          gh release create "$GITHUB_REF_NAME" PocketPad.exe \
+            --verify-tag \
+            --title "PocketPad $GITHUB_REF_NAME" \
+            --notes "SHA256 (PocketPad.exe): $sha" \
+            --generate-notes

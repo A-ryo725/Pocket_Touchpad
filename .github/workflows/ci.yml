@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+# A branch with an open pull request gets both events for one commit; the later
+# run replaces the earlier one.
+concurrency:
+  group: ci-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm -r exec tsc --noEmit
+      - run: pnpm -r test
+      - run: pnpm build:web
+      - name: Check the phone page size (100 KB at most)
+        shell: bash
+        run: |
+          size=$(find src-mobile/dist -type f -exec cat {} + | wc -c)
+          echo "src-mobile/dist: $size bytes"
+          test "$size" -le $((100 * 1024))
+
+  rust:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: pnpm install --frozen-lockfile
+      # The crate embeds both pages, so they are built before any cargo command.
+      - run: pnpm build:web
+      - run: cargo test --locked
+        working-directory: src-tauri
+      - run: cargo clippy --locked --all-targets -- -D warnings
+        working-directory: src-tauri
+
+  app:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:app
+      - name: Check the exe size (15 MB at most)
+        shell: bash
+        run: |
+          size=$(wc -c < src-tauri/target/release/PocketPad.exe)
+          echo "PocketPad.exe: $size bytes"
+          test "$size" -le $((15 * 1024 * 1024))
+      - uses: actions/upload-artifact@v7
+        with:
+          name: PocketPad
+          path: src-tauri/target/release/PocketPad.exe
+          if-no-files-found: error
