@@ -324,8 +324,9 @@ async function main(browser, binary, host) {
     assert.deepEqual(others(printed, isScroll), []);
     const [dx, dy] = total(printed, 'scroll');
     assert.equal(dx, 0);
-    // Natural scrolling: fingers up is wheel down, 2 units per px.
-    assert.ok(dy >= -202 && dy <= -196, `dy ${dy}`);
+    // Natural scrolling: fingers up is wheel down. 100px at 2.5 units per px,
+    // up to 2.2x that with acceleration, which depends on how fast CDP ran.
+    assert.ok(dy >= -555 && dy <= -245, `dy ${dy}`);
   });
 
   await step('the left button holds while another finger moves and taps', async (from) => {

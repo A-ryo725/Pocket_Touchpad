@@ -253,9 +253,9 @@ async fn config_pushed_on_connect_and_change() {
     assert_eq!(config["shortcuts"][0]["label"], "x".repeat(20));
     assert_eq!(server.hub.settings().pointer_speed, 5.0);
 
-    // The engine follows the new settings too: 10 px down is no longer natural.
-    send(&mut socket, &[3, 0, 0, 160, 0]).await;
-    assert_eq!(server.call().await, Call::Scroll(0, -20));
+    // The engine follows the new settings too: 1 px down is no longer natural.
+    send(&mut socket, &[3, 0, 0, 16, 0]).await;
+    assert_eq!(server.call().await, Call::Scroll(0, -2));
 }
 
 #[tokio::test]

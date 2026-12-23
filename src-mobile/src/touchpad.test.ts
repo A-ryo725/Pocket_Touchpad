@@ -585,3 +585,64 @@ describe('scroll', () => {
     expect(pad.needsTick()).toBe(false);
   });
 });
+
+describe('glide', () => {
+  /** Two fingers move down at `speed` px/ms for 50ms; returns the time then. */
+  function swipe(speed: number) {
+    twoFingers(0);
+    for (let t = 10; t <= 50; t += 10) {
+      pad.move(1, 100, 200 + speed * t, t);
+      pad.move(2, 160, 200 + speed * t, t);
+    }
+    return 50;
+  }
+
+  function lift(t: number) {
+    pad.up(1, t);
+    pad.up(2, t);
+    events = [];
+  }
+
+  /** Runs the timers as the page does; returns the time at the end. */
+  function runOut(t: number) {
+    while (pad.needsTick() && t < 10_000) pad.tick((t += defaultTuning.tickMs));
+    return t;
+  }
+
+  const steps = () => events.map((e) => (e[0] === 'scroll' ? e[2] : NaN));
+
+  it('lasts about two seconds after a release at 1.5 px/ms, ever slower', () => {
+    const lifted = swipe(1.5);
+    lift(lifted);
+    const glide = runOut(lifted) - lifted;
+    expect(glide).toBeGreaterThanOrEqual(1700);
+    expect(glide).toBeLessThanOrEqual(2300);
+    const s = steps();
+    expect(s.every((step, i) => step > 0 && (i === 0 || step < s[i - 1]!))).toBe(true);
+    // Speed over -ln(friction) a ms.
+    expect(total('scroll')[1]).toBeGreaterThan(700);
+    expect(total('scroll')[1]).toBeLessThan(800);
+  });
+
+  it('stops on touch part way through', () => {
+    let t = swipe(1.5);
+    lift(t);
+    for (let i = 0; i < 60; i++) pad.tick((t += defaultTuning.tickMs));
+    pad.down(3, 100, 100, t + 1);
+    events = [];
+    pad.tick(t + 20);
+    expect(events).toEqual([]);
+    expect(pad.needsTick()).toBe(false);
+  });
+
+  it('follows a gentle release', () => {
+    lift(swipe(0.2));
+    expect(pad.needsTick()).toBe(true);
+  });
+
+  it('does not follow fingers that stopped before lifting', () => {
+    const t = swipe(1.5);
+    lift(t + 100);
+    expect(pad.needsTick()).toBe(false);
+  });
+});

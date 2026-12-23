@@ -26,8 +26,14 @@ pub struct Tuning {
     pub dt_first: Duration,
     /// A pause this long forgets the speed.
     pub speed_reset: Duration,
-    /// Wheel units (120 per notch) per finger px at scroll setting 1.0.
+    /// Wheel units (120 per notch) per finger px of a slow scroll at scroll
+    /// setting 1.0.
     pub scroll_units_per_px: f64,
+    /// Scroll gain multiplier: 1 up to `scroll_speed_slow`, rising smoothly to
+    /// `scroll_accel_fast` at `scroll_speed_fast`.
+    pub scroll_accel_fast: f64,
+    pub scroll_speed_slow: f64,
+    pub scroll_speed_fast: f64,
 }
 
 impl Default for Tuning {
@@ -43,7 +49,10 @@ impl Default for Tuning {
             dt_max: Duration::from_millis(50),
             dt_first: Duration::from_millis(16),
             speed_reset: Duration::from_millis(100),
-            scroll_units_per_px: 2.0,
+            scroll_units_per_px: 2.5,
+            scroll_accel_fast: 2.2,
+            scroll_speed_slow: 0.1,
+            scroll_speed_fast: 2.0,
         }
     }
 }
@@ -52,11 +61,23 @@ impl Tuning {
     /// Gain multiplier: a smooth step from `accel_slow` to `accel_fast`,
     /// flattened towards 1 as `acceleration` goes to 0.
     pub fn accel(&self, speed: f64, acceleration: f64) -> f64 {
-        let t = ((speed - self.speed_slow) / (self.speed_fast - self.speed_slow)).clamp(0.0, 1.0);
-        let step = t * t * (3.0 - 2.0 * t);
+        let step = smoothstep(speed, self.speed_slow, self.speed_fast);
         let curve = self.accel_slow + (self.accel_fast - self.accel_slow) * step;
         1.0 + acceleration * (curve - 1.0)
     }
+
+    /// Scroll gain multiplier, never below 1. The pointer's acceleration
+    /// setting does not apply.
+    pub fn scroll_accel(&self, speed: f64) -> f64 {
+        let step = smoothstep(speed, self.scroll_speed_slow, self.scroll_speed_fast);
+        1.0 + (self.scroll_accel_fast - 1.0) * step
+    }
+}
+
+/// 0 up to `low`, 1 from `high`, smooth between.
+fn smoothstep(value: f64, low: f64, high: f64) -> f64 {
+    let t = ((value - low) / (high - low)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// Wire motion is in 1/16 finger px.
@@ -140,9 +161,49 @@ struct Speed {
     interval: f64,
 }
 
+/// Averaged finger speed over the packets of one motion.
+#[derive(Default)]
+struct SpeedMeter(Option<Speed>);
+
+impl SpeedMeter {
+    /// Takes in a packet of `distance` finger px and returns the speed in px/ms.
+    fn measure(&mut self, distance: f64, now: Instant, t: &Tuning) -> f64 {
+        let millis = |d: Duration| d.as_secs_f64() * 1000.0;
+        let previous = self
+            .0
+            .filter(|p| now.saturating_duration_since(p.at) <= t.speed_reset);
+        let next = match previous {
+            Some(p) => {
+                let interval = millis(now.saturating_duration_since(p.at));
+                Speed {
+                    at: now,
+                    distance: p.distance + t.smoothing * (distance - p.distance),
+                    interval: p.interval + t.smoothing * (interval - p.interval),
+                    ..p
+                }
+            }
+            None => Speed {
+                since: now,
+                at: now,
+                distance,
+                interval: millis(t.dt_first),
+            },
+        };
+        self.0 = Some(next);
+        // Packets right behind the first are a burst, not a faster finger.
+        let floor = if now.saturating_duration_since(next.since) < t.dt_first {
+            t.dt_first
+        } else {
+            t.dt_min
+        };
+        next.distance / next.interval.clamp(millis(floor), millis(t.dt_max))
+    }
+}
+
 #[derive(Default)]
 struct Motion {
-    speed: Option<Speed>,
+    pointer: SpeedMeter,
+    scroll: SpeedMeter,
     move_rest: [f64; 2],
     scroll_rest: [f64; 2],
 }
@@ -238,7 +299,7 @@ impl InputEngine {
         }
         match *event {
             ClientEvent::Move { dx, dy } => self.move_by(dx, dy, now),
-            ClientEvent::Scroll { dx, dy } => self.scroll_by(dx, dy),
+            ClientEvent::Scroll { dx, dy } => self.scroll_by(dx, dy, now),
             ClientEvent::Button { button, state } => match state {
                 ButtonState::Down => self.device.press_button(button),
                 ButtonState::Up => self.device.release_button(button),
@@ -276,48 +337,19 @@ impl InputEngine {
 
     fn gain(&mut self, distance: f64, now: Instant) -> f64 {
         let t = &self.tuning;
-        let millis = |d: Duration| d.as_secs_f64() * 1000.0;
-        let previous = self
-            .motion
-            .speed
-            .filter(|p| now.saturating_duration_since(p.at) <= t.speed_reset);
-        let next = match previous {
-            Some(p) => {
-                let interval = millis(now.saturating_duration_since(p.at));
-                Speed {
-                    at: now,
-                    distance: p.distance + t.smoothing * (distance - p.distance),
-                    interval: p.interval + t.smoothing * (interval - p.interval),
-                    ..p
-                }
-            }
-            None => Speed {
-                since: now,
-                at: now,
-                distance,
-                interval: millis(t.dt_first),
-            },
-        };
-        self.motion.speed = Some(next);
-        // Packets right behind the first are a burst, not a faster finger.
-        let floor = if now.saturating_duration_since(next.since) < t.dt_first {
-            t.dt_first
-        } else {
-            t.dt_min
-        };
-        let speed = next.distance / next.interval.clamp(millis(floor), millis(t.dt_max));
+        let speed = self.motion.pointer.measure(distance, now, t);
         self.pointer_speed * t.base_gain * t.accel(speed, self.acceleration)
     }
 
-    fn scroll_by(&mut self, dx: i16, dy: i16) {
+    fn scroll_by(&mut self, dx: i16, dy: i16, now: Instant) {
+        let x = f64::from(dx) / WIRE_SCALE;
+        let y = f64::from(dy) / WIRE_SCALE;
+        let t = &self.tuning;
+        let speed = self.motion.scroll.measure(x.hypot(y), now, t);
         // Natural: the content follows the finger. +y is wheel up, +x is right.
         let direction = if self.natural_scroll { 1.0 } else { -1.0 };
-        let gain = direction * self.scroll_speed * self.tuning.scroll_units_per_px / WIRE_SCALE;
-        let (x, y) = whole(
-            &mut self.motion.scroll_rest,
-            -f64::from(dx) * gain,
-            f64::from(dy) * gain,
-        );
+        let gain = direction * self.scroll_speed * t.scroll_units_per_px * t.scroll_accel(speed);
+        let (x, y) = whole(&mut self.motion.scroll_rest, -x * gain, y * gain);
         if (x, y) != (0, 0) {
             let _ = self.device.backend.scroll(x, y);
         }
@@ -461,6 +493,14 @@ mod tests {
             self.send(ClientEvent::Button { button, state });
         }
 
+        /// Wheel units sent since the last call, summed per axis.
+        fn wheel(&self) -> (i32, i32) {
+            self.rec.take().into_iter().fold((0, 0), |sum, c| match c {
+                Call::Scroll(x, y) => (sum.0 + x, sum.1 + y),
+                _ => sum,
+            })
+        }
+
         fn moves(&self) -> Vec<(i32, i32)> {
             self.rec
                 .take()
@@ -471,6 +511,10 @@ mod tests {
                 })
                 .collect()
         }
+    }
+
+    fn scroll_y(dy: i16) -> ClientEvent {
+        ClientEvent::Scroll { dx: 0, dy }
     }
 
     fn settings(acceleration: f32) -> Settings {
@@ -702,12 +746,13 @@ mod tests {
                 natural_scroll,
                 ..settings(0.0)
             });
-            rig.send(ClientEvent::Scroll { dx: 160, dy: 320 });
+            // Slow enough for no acceleration.
+            rig.send(ClientEvent::Scroll { dx: 8, dy: 16 });
             rig.rec.take()
         };
-        // 2 wheel units per finger px
-        assert_eq!(run(true), [Call::Scroll(-20, 40)]);
-        assert_eq!(run(false), [Call::Scroll(20, -40)]);
+        // 2.5 wheel units per finger px, whole units only
+        assert_eq!(run(true), [Call::Scroll(-1, 2)]);
+        assert_eq!(run(false), [Call::Scroll(1, -2)]);
     }
 
     #[test]
@@ -716,7 +761,8 @@ mod tests {
             scroll_speed: 0.5,
             ..settings(0.0)
         });
-        for _ in 0..15 {
+        // 12/16 px at 1.25 units per px is just short of one unit.
+        for _ in 0..12 {
             rig.send(ClientEvent::Scroll { dx: 0, dy: 1 });
             rig.send(move_x(1));
         }
@@ -730,6 +776,144 @@ mod tests {
         );
         rig.send(ClientEvent::Scroll { dx: 0, dy: 1 });
         assert_eq!(rig.rec.take(), [Call::Scroll(0, 1)]);
+    }
+
+    #[test]
+    fn slow_scroll_is_2_5_units_per_px() {
+        // 1px per 60Hz frame is 0.06 px/ms.
+        let mut rig = Rig::new(settings(1.0));
+        for i in 0..100 {
+            rig.at_us(i * FRAME_US, scroll_y(16));
+        }
+        assert_eq!(rig.wheel(), (0, 250));
+    }
+
+    #[test]
+    fn scroll_accel_monotonic_and_bounded() {
+        let tuning = Tuning::default();
+        let mut previous = 1.0;
+        for step in 0..1000 {
+            let gain = tuning.scroll_accel(f64::from(step) * 0.01);
+            assert!(gain >= previous);
+            assert!(gain <= 2.2);
+            previous = gain;
+        }
+        assert_eq!(tuning.scroll_accel(0.0), 1.0);
+        assert_eq!(tuning.scroll_accel(0.1), 1.0);
+        assert!(tuning.scroll_accel(0.2) > 1.0);
+        assert!(tuning.scroll_accel(1.9) < 2.2);
+        assert_eq!(tuning.scroll_accel(2.0), 2.2);
+    }
+
+    #[test]
+    fn fast_swipe_scrolls_about_twice_the_old_flat_gain() {
+        // 300px in 300ms at 60Hz.
+        let mut rig = Rig::new(settings(0.0));
+        for i in 0..18 {
+            rig.at_us(i * FRAME_US, scroll_y(if i % 3 == 0 { 266 } else { 267 }));
+        }
+        let ratio = f64::from(rig.wheel().1) / (300.0 * 2.0);
+        assert!((1.8..=2.4).contains(&ratio), "{ratio}");
+    }
+
+    #[test]
+    fn bunched_scroll_packets_travel_like_even_ones() {
+        let total = |dy: i16, group: u64| {
+            let mut rig = Rig::new(settings(0.5));
+            for i in 0..120 {
+                let delivered = i / group * group + group - 1;
+                rig.at_us(delivered * FRAME_US, scroll_y(dy));
+            }
+            f64::from(rig.wheel().1)
+        };
+        for dy in [32, 80, 160, 224, 320, 480] {
+            let even = total(dy, 1);
+            for group in 2..=4 {
+                let off = total(dy, group) / even - 1.0;
+                assert!(off.abs() <= 0.12, "dy {dy} group {group}: {off:+.3}");
+            }
+        }
+    }
+
+    #[test]
+    fn pointer_acceleration_does_not_affect_scroll() {
+        let run = |acceleration: f32| {
+            let mut rig = Rig::new(settings(acceleration));
+            for i in 0..30 {
+                rig.at(i * 16, scroll_y(320));
+            }
+            rig.wheel()
+        };
+        assert_eq!(run(0.0), run(1.0));
+    }
+
+    #[test]
+    fn scroll_speed_multiplies_the_accelerated_gain() {
+        let run = |scroll_speed: f32| {
+            let mut rig = Rig::new(Settings {
+                scroll_speed,
+                ..settings(0.0)
+            });
+            for i in 0..30 {
+                rig.at(i * 16, scroll_y(320));
+            }
+            rig.wheel().1
+        };
+        assert!((run(2.0) - 2 * run(1.0)).abs() <= 1);
+    }
+
+    #[test]
+    fn both_scroll_axes_use_the_vector_speed() {
+        let y = |dx: i16| {
+            let mut rig = Rig::new(settings(0.0));
+            for i in 0..30 {
+                rig.at(i * 16, ClientEvent::Scroll { dx, dy: 16 });
+            }
+            rig.wheel().1
+        };
+        // A slow y component is accelerated by a fast x one.
+        assert_eq!(y(0), 75);
+        assert!(y(320) > 100, "{}", y(320));
+    }
+
+    #[test]
+    fn scroll_speed_is_measured_apart_from_the_pointer() {
+        // A fast pointer does not speed up the scroll right after it.
+        let mut rig = Rig::new(settings(1.0));
+        for i in 0..20 {
+            rig.at(i * 8, move_x(1600));
+        }
+        rig.rec.take();
+        for i in 0..40 {
+            rig.at(160 + i * 16, scroll_y(16));
+        }
+        assert_eq!(rig.wheel(), (0, 100));
+
+        // Nor does a fast scroll change the pointer.
+        let moves = |scrolling: bool| {
+            let mut rig = Rig::new(settings(1.0));
+            for i in 0..20 {
+                if scrolling {
+                    rig.at(i * 16, scroll_y(1600));
+                }
+                rig.at(i * 16, move_x(32));
+            }
+            rig.moves()
+        };
+        assert_eq!(moves(true), moves(false));
+    }
+
+    #[test]
+    fn gap_resets_scroll_speed() {
+        let mut rig = Rig::new(settings(0.0));
+        for i in 0..20 {
+            rig.at(i * 8, scroll_y(1600));
+        }
+        rig.wheel();
+        for i in 0..40 {
+            rig.at(500 + i * 16, scroll_y(16));
+        }
+        assert!((rig.wheel().1 - 100).abs() <= 1);
     }
 
     #[test]
@@ -1001,8 +1185,8 @@ mod tests {
             ..settings(0.0)
         });
         rig.send(move_x(160));
-        rig.send(ClientEvent::Scroll { dx: 0, dy: 160 });
-        assert_eq!(rig.rec.take(), [Call::Move(15, 0), Call::Scroll(0, 20)]);
+        rig.send(scroll_y(16));
+        assert_eq!(rig.rec.take(), [Call::Move(15, 0), Call::Scroll(0, 2)]);
     }
 
     #[test]
