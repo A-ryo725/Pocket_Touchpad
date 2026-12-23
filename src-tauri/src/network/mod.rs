@@ -1,6 +1,7 @@
 mod qr;
 
 use std::hint::black_box;
+use std::io;
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 
 use if_addrs::IfAddr;
@@ -41,15 +42,14 @@ pub fn is_virtual_name(name: &str) -> bool {
 }
 
 /// Non-loopback IPv4 interfaces as (name, address, netmask).
-fn ipv4_interfaces() -> impl Iterator<Item = (String, Ipv4Addr, Ipv4Addr)> {
-    if_addrs::get_if_addrs()
-        .unwrap_or_default()
+fn ipv4_interfaces() -> io::Result<impl Iterator<Item = (String, Ipv4Addr, Ipv4Addr)>> {
+    Ok(if_addrs::get_if_addrs()?
         .into_iter()
         .filter(|i| !i.is_loopback())
         .filter_map(|i| match i.addr {
             IfAddr::V4(v4) => Some((i.name, v4.ip, v4.netmask)),
             IfAddr::V6(_) => None,
-        })
+        }))
 }
 
 /// The source address the OS would use to leave the LAN. Sends no packet.
@@ -63,20 +63,24 @@ fn default_route() -> Option<Ipv4Addr> {
 }
 
 /// Addresses a phone might reach, best first.
-pub fn candidates() -> Vec<Candidate> {
-    let list = ipv4_interfaces()
+pub fn candidates() -> io::Result<Vec<Candidate>> {
+    let list = ipv4_interfaces()?
         .map(|(name, ip, _)| Candidate {
             is_virtual: is_virtual_name(&name),
             ip,
             name,
         })
         .collect();
-    rank(list, default_route())
+    Ok(rank(list, default_route()))
 }
 
 /// (address, netmask) of this PC's networks, for `is_local_peer`.
 pub fn local_nets() -> Vec<(Ipv4Addr, Ipv4Addr)> {
-    ipv4_interfaces().map(|(_, ip, mask)| (ip, mask)).collect()
+    ipv4_interfaces()
+        .into_iter()
+        .flatten()
+        .map(|(_, ip, mask)| (ip, mask))
+        .collect()
 }
 
 pub fn rank(mut list: Vec<Candidate>, default_route: Option<Ipv4Addr>) -> Vec<Candidate> {
@@ -252,7 +256,9 @@ mod tests {
 
     #[test]
     fn enumerated_candidates_are_never_loopback() {
-        assert!(candidates().iter().all(|c| !c.ip.is_loopback()));
+        // The lookup itself can fail, as it does under Wine.
+        let found = candidates().unwrap_or_default();
+        assert!(found.iter().all(|c| !c.ip.is_loopback()));
         assert!(local_nets().iter().all(|(ip, _)| !ip.is_loopback()));
     }
 

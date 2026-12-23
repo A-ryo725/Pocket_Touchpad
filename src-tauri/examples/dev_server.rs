@@ -77,7 +77,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => server::bind().await?,
     };
     let host = host.unwrap_or_else(|| {
-        let best = candidates().first().map(|c| c.ip);
+        let best = candidates()
+            .ok()
+            .and_then(|list| list.first().map(|c| c.ip));
         best.unwrap_or(Ipv4Addr::LOCALHOST).into()
     });
     let engine = InputEngine::new(Box::new(Printer), &settings);

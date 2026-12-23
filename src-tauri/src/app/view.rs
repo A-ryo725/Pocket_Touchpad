@@ -1,0 +1,192 @@
+//! What the settings window shows.
+
+use std::net::Ipv4Addr;
+
+use serde::Serialize;
+
+use crate::config::Settings;
+use crate::input::TargetOs;
+use crate::network::{qr_svg, Candidate};
+use crate::server::Status;
+
+/// Why there is no QR code to show.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Problem {
+    pub title: String,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Connection {
+    pub url: Option<String>,
+    pub qr_svg: Option<String>,
+    /// The address in the URL.
+    pub ip: Option<Ipv4Addr>,
+    pub candidates: Vec<Candidate>,
+    pub problem: Option<Problem>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct AppState {
+    #[serde(flatten)]
+    pub connection: Connection,
+    pub settings: Settings,
+    pub status: Status,
+    pub os: TargetOs,
+    /// Settings file trouble.
+    pub notices: Vec<String>,
+}
+
+/// `server` is the port being served and `network` the address lookup, each
+/// with the error text if it failed.
+pub fn connection(
+    server: &Result<u16, String>,
+    network: &Result<Vec<Candidate>, String>,
+    preferred: Option<Ipv4Addr>,
+    token: &str,
+) -> Connection {
+    let candidates = network.as_ref().map_or_else(|_| Vec::new(), Vec::clone);
+    let ip = candidates
+        .iter()
+        .find(|c| Some(c.ip) == preferred)
+        .or(candidates.first())
+        .map(|c| c.ip);
+    let problem = |title: &str, detail: String| {
+        Some(Problem {
+            title: title.into(),
+            detail,
+        })
+    };
+    let (url, problem) = match (server, network, ip) {
+        (Err(error), ..) => (
+            None,
+            problem(
+                "サーバーを起動できません",
+                format!("PocketPadを終了して、もう一度起動してください。({error})"),
+            ),
+        ),
+        (_, Err(error), _) => (
+            None,
+            problem(
+                "ネットワーク情報を取得できません",
+                format!("数秒ごとに再試行しています。({error})"),
+            ),
+        ),
+        (Ok(_), Ok(_), None) => (
+            None,
+            problem(
+                "ネットワークが見つかりません",
+                "PCをWi-Fiか有線LANに接続してください。".into(),
+            ),
+        ),
+        (Ok(port), Ok(_), Some(ip)) => (Some(format!("http://{ip}:{port}/?t={token}")), None),
+    };
+    Connection {
+        qr_svg: url.as_deref().map(qr_svg),
+        ip: url.as_ref().and(ip),
+        url,
+        candidates,
+        problem,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::Value;
+
+    use super::*;
+
+    fn candidate(last: u8) -> Candidate {
+        Candidate {
+            ip: Ipv4Addr::new(192, 168, 1, last),
+            name: format!("eth{last}"),
+            is_virtual: false,
+        }
+    }
+
+    fn found() -> Result<Vec<Candidate>, String> {
+        Ok(vec![candidate(2), candidate(3)])
+    }
+
+    #[test]
+    fn url_and_qr_use_the_best_address() {
+        let shown = connection(&Ok(47800), &found(), None, "abc");
+        let url = "http://192.168.1.2:47800/?t=abc";
+        assert_eq!(shown.url.as_deref(), Some(url));
+        assert_eq!(shown.qr_svg, Some(crate::network::qr_svg(url)));
+        assert_eq!(shown.ip, Some(candidate(2).ip));
+        assert_eq!(shown.candidates, [candidate(2), candidate(3)]);
+        assert_eq!(shown.problem, None);
+    }
+
+    #[test]
+    fn the_chosen_address_is_used_while_it_exists() {
+        let chosen = Some(candidate(3).ip);
+        let shown = connection(&Ok(5000), &found(), chosen, "abc");
+        assert_eq!(shown.url.as_deref(), Some("http://192.168.1.3:5000/?t=abc"));
+
+        let gone = Some(candidate(9).ip);
+        let shown = connection(&Ok(5000), &found(), gone, "abc");
+        assert_eq!(shown.ip, Some(candidate(2).ip));
+    }
+
+    fn without_qr(
+        server: Result<u16, String>,
+        network: Result<Vec<Candidate>, String>,
+    ) -> (Connection, Problem) {
+        let shown = connection(&server, &network, None, "abc");
+        assert_eq!((&shown.url, &shown.qr_svg, shown.ip), (&None, &None, None));
+        let problem = shown.problem.clone().expect("a problem");
+        (shown, problem)
+    }
+
+    #[test]
+    fn no_address_and_failed_lookup_are_told_apart() {
+        let (_, none) = without_qr(Ok(47800), Ok(Vec::new()));
+        assert_eq!(none.title, "ネットワークが見つかりません");
+
+        let (_, failed) = without_qr(Ok(47800), Err("denied".into()));
+        assert_eq!(failed.title, "ネットワーク情報を取得できません");
+        assert!(failed.detail.contains("denied"));
+    }
+
+    #[test]
+    fn a_server_that_cannot_start_shows_no_qr() {
+        let (shown, problem) = without_qr(Err("in use".into()), found());
+        assert_eq!(problem.title, "サーバーを起動できません");
+        assert!(problem.detail.contains("in use"));
+        assert_eq!(shown.candidates.len(), 2);
+    }
+
+    #[test]
+    fn serializes_with_the_names_the_window_reads() {
+        let state = AppState {
+            connection: connection(&Ok(47800), &found(), None, "abc"),
+            settings: Settings::default(),
+            status: Status::default(),
+            os: TargetOs::Windows,
+            notices: Vec::new(),
+        };
+        let value = serde_json::to_value(state).unwrap();
+        let mut names: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                "candidates",
+                "ip",
+                "notices",
+                "os",
+                "problem",
+                "qrSvg",
+                "settings",
+                "status",
+                "url"
+            ]
+        );
+        assert_eq!(value["os"], Value::from("windows"));
+        assert_eq!(value["candidates"][0]["isVirtual"], Value::from(false));
+        assert_eq!(value["status"]["rttMedianMs"], Value::Null);
+    }
+}

@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PocketPad</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <section id="connection">
+      <div id="code">
+        <img id="qr" alt="スマホで読み取る接続用QRコード" hidden />
+        <div id="problem" hidden>
+          <strong id="problem-title"></strong>
+          <p id="problem-detail"></p>
+        </div>
+      </div>
+      <h1 id="status" aria-live="polite">読み込んでいます</h1>
+      <p id="hint"></p>
+      <p id="url"></p>
+      <p id="rtt" hidden>
+        往復遅延　中央値 <b id="rtt-median"></b>　p95 <b id="rtt-p95"></b>
+      </p>
+      <label class="field">
+        使うネットワーク
+        <select id="network"></select>
+      </label>
+      <button type="button" id="regenerate">切断してQRを更新</button>
+      <p class="note">
+        このウィンドウは閉じてかまいません。<br />PocketPadはタスクトレイで動き続けます。
+      </p>
+    </section>
+
+    <main>
+      <div id="notices" role="alert"></div>
+
+      <form id="settings">
+        <fieldset>
+          <legend>操作感</legend>
+          <label class="slider">
+            <span>カーソル速度</span>
+            <input type="range" data-setting="pointerSpeed" min="0.2" max="5" step="0.1" />
+            <output></output>
+          </label>
+          <label class="slider">
+            <span>加速度</span>
+            <input type="range" data-setting="acceleration" min="0" max="1" step="0.05" />
+            <output></output>
+          </label>
+          <label class="slider">
+            <span>スクロール速度</span>
+            <input type="range" data-setting="scrollSpeed" min="0.2" max="5" step="0.1" />
+            <output></output>
+          </label>
+          <label class="check">
+            <input type="checkbox" data-setting="naturalScroll" />
+            <span>ナチュラルスクロール<small>指を動かした方向に画面の中身が動きます</small></span>
+          </label>
+          <label class="check">
+            <input type="checkbox" data-setting="tapClick" />
+            <span>タップでクリック</span>
+          </label>
+          <label class="check">
+            <input type="checkbox" data-setting="dragLock" />
+            <span>ドラッグロック<small>ドラッグ中に指を一瞬離しても続けます</small></span>
+          </label>
+        </fieldset>
+
+        <fieldset>
+          <legend>スマホの画面</legend>
+          <label class="check">
+            <input type="checkbox" data-setting="showButtons" />
+            <span>クリックボタンを表示</span>
+          </label>
+          <label class="check">
+            <input type="checkbox" data-setting="showShortcutBar" />
+            <span>ショートカットバーを表示</span>
+          </label>
+          <label class="check">
+            <input type="checkbox" data-setting="haptics" />
+            <span>タップ時に振動<small>対応しているスマホのみ</small></span>
+          </label>
+          <label class="choice">
+            <span>バーの位置</span>
+            <select data-setting="shortcutBarPosition">
+              <option value="top">上</option>
+              <option value="bottom">下</option>
+            </select>
+          </label>
+          <label class="choice">
+            <span>画面の向き</span>
+            <select data-setting="orientation">
+              <option value="auto">自動</option>
+              <option value="portrait">縦に固定</option>
+              <option value="landscape">横に固定</option>
+            </select>
+          </label>
+        </fieldset>
+      </form>
+
+      <section id="shortcuts">
+        <h2>ショートカット</h2>
+        <ul id="shortcut-list"></ul>
+        <p id="shortcut-empty" hidden>ショートカットはありません。</p>
+        <div class="actions">
+          <button type="button" id="add">追加</button>
+          <button type="button" id="reset">初期値に戻す</button>
+        </div>
+      </section>
+    </main>
+
+    <dialog id="editor" aria-labelledby="editor-title">
+      <form method="dialog">
+        <h2 id="editor-title"></h2>
+        <label class="field">
+          名前
+          <input id="editor-label" maxlength="20" autocomplete="off" spellcheck="false" />
+        </label>
+        <div class="field">
+          キー
+          <button type="button" id="record"></button>
+          <small id="record-hint" role="status"></small>
+        </div>
+        <label class="field">
+          押せないキーは一覧から選ぶ
+          <select id="preset"></select>
+        </label>
+        <div class="actions">
+          <!-- Not a submit button: Enter in the name field must save. -->
+          <button type="button" id="cancel">キャンセル</button>
+          <button value="save" id="save" class="primary">保存</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="confirm-reset" aria-labelledby="confirm-title">
+      <form method="dialog">
+        <h2 id="confirm-title">ショートカットを初期値に戻しますか？</h2>
+        <p>追加したものや変更した内容は失われます。</p>
+        <div class="actions">
+          <button value="cancel">キャンセル</button>
+          <button value="reset" class="primary">初期値に戻す</button>
+        </div>
+      </form>
+    </dialog>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

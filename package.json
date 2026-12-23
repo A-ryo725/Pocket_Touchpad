@@ -1,5 +1,12 @@
 {
   "name": "pocketpad",
   "private": true,
-  "packageManager": "pnpm@10.28.0"
+  "packageManager": "pnpm@10.28.0",
+  "scripts": {
+    "build:web": "pnpm -r build",
+    "build:app": "tauri build --no-bundle"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1"
+  }
 }

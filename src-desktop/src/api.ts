@@ -1,0 +1,56 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+
+export type Modifier = 'primary' | 'ctrl' | 'alt' | 'shift' | 'meta';
+export type Os = 'windows' | 'macos';
+
+export interface Shortcut {
+  id: number;
+  label: string;
+  modifiers: Modifier[];
+  /** A `KeyboardEvent.code` name. */
+  key: string;
+}
+
+export interface Settings {
+  pointerSpeed: number;
+  acceleration: number;
+  scrollSpeed: number;
+  naturalScroll: boolean;
+  tapClick: boolean;
+  dragLock: boolean;
+  showButtons: boolean;
+  showShortcutBar: boolean;
+  shortcutBarPosition: 'top' | 'bottom';
+  orientation: 'auto' | 'portrait' | 'landscape';
+  haptics: boolean;
+  shortcuts: Shortcut[];
+  preferredIp: string | null;
+}
+
+export interface Candidate {
+  ip: string;
+  name: string;
+  isVirtual: boolean;
+}
+
+export interface AppState {
+  url: string | null;
+  qrSvg: string | null;
+  ip: string | null;
+  candidates: Candidate[];
+  problem: { title: string; detail: string } | null;
+  settings: Settings;
+  status: { connected: boolean; rttMedianMs: number | null; rttP95Ms: number | null };
+  os: Os;
+  notices: string[];
+}
+
+export const getState = () => invoke<AppState>('get_state');
+export const updateSettings = (settings: Settings) =>
+  invoke<AppState>('update_settings', { settings });
+export const resetShortcuts = () => invoke<AppState>('reset_shortcuts');
+export const regenerate = () => invoke<AppState>('regenerate');
+export const selectIp = (ip: string | null) => invoke<AppState>('select_ip', { ip });
+export const onState = (handler: (state: AppState) => void) =>
+  listen<AppState>('state', (event) => handler(event.payload));

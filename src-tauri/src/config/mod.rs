@@ -159,18 +159,32 @@ struct ClientShortcut<'a> {
     label: &'a str,
 }
 
+/// Why `load` fell back to the defaults although there was a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoadProblem {
+    Unreadable,
+    Corrupt { backed_up: bool },
+}
+
 pub struct SettingsStore {
     path: PathBuf,
     /// The file on disk has neither been read nor copied to `.bak`.
     needs_backup: bool,
+    load_problem: Option<LoadProblem>,
 }
 
 impl SettingsStore {
+    /// What `load` could not do, for the window to say.
+    pub fn load_problem(&self) -> Option<LoadProblem> {
+        self.load_problem
+    }
+
     /// An unparsable file is set aside as `.bak`; an unreadable one is left in
     /// place until `save` can back it up. Both give defaults.
     pub fn load(path: impl Into<PathBuf>) -> (Self, Settings) {
         let path = path.into();
         let mut needs_backup = false;
+        let mut load_problem = None;
         let settings = match read_with_retry(&path) {
             Ok(bytes) => {
                 // Some Windows editors add a byte order mark.
@@ -179,16 +193,27 @@ impl SettingsStore {
                     Ok(settings) => settings.sanitized(),
                     Err(_) => {
                         needs_backup = back_up(&path).is_err();
+                        load_problem = Some(LoadProblem::Corrupt {
+                            backed_up: !needs_backup,
+                        });
                         Settings::default()
                     }
                 }
             }
             Err(error) => {
                 needs_backup = error.kind() != io::ErrorKind::NotFound;
+                load_problem = needs_backup.then_some(LoadProblem::Unreadable);
                 Settings::default()
             }
         };
-        (Self { path, needs_backup }, settings)
+        (
+            Self {
+                path,
+                needs_backup,
+                load_problem,
+            },
+            settings,
+        )
     }
 
     /// Replaces the file in one step, so a crash cannot leave half of it.
@@ -579,5 +604,37 @@ mod tests {
         let (_, loaded) = SettingsStore::load(&path);
         assert_eq!((loaded.pointer_speed, loaded.scroll_speed), (1.0, 5.0));
         assert_eq!(dir.files(), ["settings.json"]);
+    }
+
+    #[test]
+    fn load_tells_what_went_wrong() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        assert_eq!(SettingsStore::load(&path).0.load_problem(), None);
+
+        fs::write(&path, "{}").unwrap();
+        assert_eq!(SettingsStore::load(&path).0.load_problem(), None);
+
+        fs::write(&path, b"{oops").unwrap();
+        assert_eq!(
+            SettingsStore::load(&path).0.load_problem(),
+            Some(LoadProblem::Corrupt { backed_up: true })
+        );
+
+        fs::write(&path, b"{oops").unwrap();
+        fs::remove_file(dir.0.join("settings.json.bak")).unwrap();
+        block_backup(&dir);
+        assert_eq!(
+            SettingsStore::load(&path).0.load_problem(),
+            Some(LoadProblem::Corrupt { backed_up: false })
+        );
+
+        // Reading a directory fails with something other than NotFound.
+        fs::remove_file(&path).unwrap();
+        fs::create_dir_all(&path).unwrap();
+        assert_eq!(
+            SettingsStore::load(&path).0.load_problem(),
+            Some(LoadProblem::Unreadable)
+        );
     }
 }
