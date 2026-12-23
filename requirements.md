@@ -134,7 +134,7 @@ flowchart LR
 | F-23 | OS別デフォルトショートカット自動切替 | Must | 接続先PCのOS（Windows / macOS）に応じて、標準ショートカットプリセットを自動適用する（例：Windowsは `Ctrl+C/V`・`Alt+Tab`、macOSは `Cmd+C/V`・`Cmd+Tab`）。 |
 | F-24 | ジェスチャーへのショートカット割当 | Should | 3本指スワイプ（上下左右）や3本指タップ等のマルチタッチジェスチャーに、任意のショートカットを割り当て可能にする。 |
 | F-25 | ブラウザ内誤操作完全ロック | Must | `touch-action: none`、`overscroll-behavior: none`、`user-select: none`、長押しメニュー抑止により、Webページ内のスクロール・ピンチ拡大・引っ張って更新・テキスト選択を完全にロックする。画面端スワイプ誤爆を抑えるセーフマージンも設ける。 |
-| F-26 | フルスクリーン・画面回転ロック | Must (Android) / Should (iOS) | **Android Chrome**: Fullscreen APIによるアドレスバー等の完全非表示、および `screen.orientation.lock()` による縦/横の画面回転ロックに対応。<br>**iOS Safari**: PWA（ホーム画面に追加）によるアドレスバー非表示に対応。 |
+| F-26 | フルスクリーン・画面回転ロック | Must (Android) / Should (iOS) | **Android Chrome**: Fullscreen APIによるアドレスバー等の完全非表示、および `screen.orientation.lock()` による縦/横の画面回転ロックに対応。<br>**iOS Safari**: 対象外（PWAは起動ごとに変わるトークンと両立しないため見送り。アドレスバーが残る）。 |
 | F-27 | OSレベル完全画面ロックの案内 | Should | ブラウザから自動無効化できないOSシステムジェスチャー（ホーム戻り・通知センター等）まで完全にロックしたいユーザー向けに、iPhoneの「アクセスガイド」／Androidの「画面の固定」の簡単な手順をPC側ヘルプに表示する。 |
 | F-28 | 入力一時停止ロック（持ち替え対策） | Should | スマホを机に置く・持ち替える際の誤入力を防ぐため、①スマホの電源ボタン消灯で即座に入力停止（復帰時は自動再接続）、②PC側の任意ホットキー／タスクトレイから入力受付を一時ON/OFF切替できる。 |
 | F-29 | PC側設定ウィンドウ＆タスクトレイ常駐 | Must | PC側ソフトは「QRコード表示」「タッチ感度・スマホ表示レイアウト調整」「ショートカット管理」をシンプルに完結させる。スマホ接続後はウィンドウを最小化・タスクトレイ格納でき、設定変更したい時だけ即呼び出せる。 |
@@ -226,7 +226,7 @@ WebSocketのBinary Frame（`ArrayBuffer`）を使用し、パースコストと�
 | **ビルドツール** | **Vite** | TypeScriptのコンパイル・極小バンドル化を行い、PC側バイナリへ埋め込む。 |
 | **低遅延通信** | **WebSocket API** (`binaryType = "arraybuffer"`) | JSONを使わず、`ArrayBuffer` で数バイトのバイナリを直接送受信。 |
 | **高精度タッチ取得** | **Pointer Events API**（座標差分方式） | マルチタッチ（1〜3本指）と高リフレッシュレート端末の細かい動きを取りこぼさず取得。 |
-| **誤操作防止・画面ロック** | **Fullscreen API** / **Screen Orientation API**（Android全画面＋回転ロック）<br>**Web App Manifest**（PWA全画面対応） | アプリなしで可能な限りの画面固定・誤動作防止を実現。 |
+| **誤操作防止・画面ロック** | **Fullscreen API** / **Screen Orientation API**（Android全画面＋回転ロック） | アプリなしで可能な限りの画面固定・誤動作防止を実現。 |
 | **触覚フィードバック** | **Vibration API** | Androidでのクリック・ショートカット押下時の軽い振動（iOSは視覚フィードバックで代替）。 |
 
 ### 7.4 インフラ・開発環境
@@ -235,7 +235,7 @@ WebSocketのBinary Frame（`ArrayBuffer`）を使用し、パースコストと�
   - Rustツールチェーン（`rustup` / `cargo`）
   - Node.js + pnpm（または `npm`：TypeScript・Vite・Tauri CLI用）
   - Windowsビルド: Visual Studio C++ Build Tools（WebView2はWindows 10/11標準搭載）
-  - macOSビルド（Phase 2）: Xcode Command Line Tools
+  - macOSビルド（保留中）: Xcode Command Line Tools
 
 ---
 
@@ -245,7 +245,7 @@ WebSocketのBinary Frame（`ArrayBuffer`）を使用し、パースコストと�
 | :--- | :--- | :--- |
 | **公衆Wi-Fi・社内LANのAPアイソレーション** | 同じWi-FiでもPCとスマホ間が通信遮断される | 接続タイムアウト時に原因を案内し、「スマホのテザリング（ホットスポット）」や「USBテザリング」による直接接続手順を提示する。 |
 | **OSレベルのシステムジェスチャー（ホーム戻り・通知バー等）** | ブラウザ／通常アプリの権限ではOS自体の操作を完全無効化できない | ブラウザ内誤操作（スクロール・更新・拡大等）は完全ロックし、端スワイプ誤爆はセーフマージンで軽減。OSレベルで完全固定したいユーザー向けに、iOS「アクセスガイド」／Android「画面の固定」の利用ガイドをPC側ヘルプに提示する。 |
-| **iOS Safariのブラウザ制約** | Fullscreen API非対応（通常タブでは極小アドレスバーが残る）／Vibration API非対応 | PWA（ホーム画面に追加）による全画面化の案内、iOSでは視覚フィードバック（微細な波紋など）で触覚を代替。Android ChromeではFullscreen API＋画面回転ロックを標準活用する。 |
+| **iOS Safariのブラウザ制約** | Fullscreen API非対応（通常タブでは極小アドレスバーが残る）／Vibration API非対応 | 全画面化は行わず（PWAは見送り）、iOSでは視覚フィードバック（微細な波紋など）で触覚を代替。Android ChromeではFullscreen API＋画面回転ロックを標準活用する。 |
 | **Windows Defender / ファイアウォール警告** | 未署名バイナリやポート待受で警告が出て「接続が簡単」を損なう | 初回起動時の分かりやすい許可手順表示。正式配布時にはコードサイニング証明書の導入を検討。 |
 | **マルチモニター・高DPI設定** | 環境によってカーソル移動量が不自然になる | OSの絶対座標ではなく相対移動（`MOUSEEVENTF_MOVE`）を基本とし、感度調整スライダーで吸収する。 |
 | **Wi-Fi電波干渉（2.4GHz帯等）による遅延揺らぎ** | カーソルが一瞬引っかかる | 遅延モニターでRTT異常を検知した際、5GHz帯Wi-FiまたはUSBテザリングを推奨するヒントを表示。 |
@@ -266,12 +266,16 @@ WebSocketのBinary Frame（`ArrayBuffer`）を使用し、パースコストと�
 - 切断時ボタン／キー自動解放、自動再接続
 - **重点検証**: 実機（iPhone / Android ＋ Windows PC）でのRTT計測と遅延・加速度カーブの徹底チューニング
 
-### Phase 2: macOS対応・利便性強化
-- **macOS対応**（Apple Silicon / Intel 向けの単一 `.app`/`.dmg` 配布、`CGEvent` 入力実装、アクセシビリティ権限ガイド、macOS標準 `Cmd` プリセット自動切替）
-- ピンチズーム、3本指ジェスチャー（およびジェスチャーへの任意ショートカット割当）、慣性スクロールのブラッシュアップ
+### Phase 2: 利便性強化（Windows）
+- ピンチズーム、3本指ジェスチャー（およびジェスチャーへの任意ショートカット割当）
 - 入力一時停止ホットキー（PC側）、OS標準画面ロック（iOSアクセスガイド／Android画面の固定）ヘルプガイド
-- リアルタイム遅延モニター（RTT / Hz表示）
-- 横画面最適化、PWAフルスクリーン対応、接続トラブル診断ガイド
+- リアルタイム遅延モニターへの受信回数（Hz）の追加、接続トラブル診断ガイド
+- 横画面・タブレットの配置、手のひらの誤反応対策
+- **見送り**: PWAフルスクリーン（起動ごとにトークンが変わり、ホーム画面のアイコンが次回使えないため）
+
+### 保留: macOS対応
+検証用の実機が用意できるまで着手しない。
+- Apple Silicon / Intel 向けの単一 `.app`/`.dmg` 配布、`CGEvent` 入力実装、アクセシビリティ権限ガイド、macOS標準 `Cmd` プリセット自動切替
 
 ### Phase 3: 付加価値機能・さらなる低遅延研究
 - 簡易テキスト入力（スマホキーボード送信）
