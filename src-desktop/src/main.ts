@@ -1,6 +1,7 @@
 import * as api from './api';
 import type { AppState } from './api';
 import { createShortcutEditor } from './editor';
+import { createGestureSettings } from './gestures';
 import { icon } from './icon';
 import { bindControls, createStore, showSettings } from './settings';
 
@@ -102,6 +103,7 @@ function render(state: AppState) {
   showNetworks(state);
   showSettings(form, state.settings);
   shortcuts.show(state.settings.shortcuts, state.os);
+  gestures.show(state.settings.gestures, state.settings.shortcuts, state.os);
   showNotices();
 }
 
@@ -119,6 +121,8 @@ const shortcuts = createShortcutEditor({
   change: store.change,
   reset: () => store.run(api.resetShortcuts),
 });
+
+const gestures = createGestureSettings({ change: store.change, record: shortcuts.record });
 
 bindControls(form, store.change);
 network.addEventListener('change', () => {

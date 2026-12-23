@@ -13,6 +13,9 @@ import {
   type Combo,
 } from './shortcuts';
 
+/** A combination with the name the user gave it. */
+export type Named = Combo & { label: string };
+
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 export interface EditorOptions {
@@ -35,7 +38,8 @@ export function createShortcutEditor(options: EditorOptions) {
   let shortcuts: Shortcut[] = [];
   let os: Os = 'windows';
   let listed = '';
-  let editing = 0;
+  /** Takes what the open dialog saves. */
+  let done: (saved: Named) => void = () => {};
   let combo: Combo | null = null;
   let recording = false;
   /** The key whose press recording took, so its release is taken too. */
@@ -75,7 +79,7 @@ export function createShortcutEditor(options: EditorOptions) {
     actions.append(
       up,
       down,
-      button(`${id}:edit`, 'edit', `${name}を編集`, () => open(shortcut)),
+      button(`${id}:edit`, 'edit', `${name}を編集`, () => edit(shortcut)),
       button(`${id}:delete`, 'delete', `${name}を削除`, () =>
         options.change({ shortcuts: shortcuts.filter((s) => s.id !== id) }),
       ),
@@ -100,11 +104,11 @@ export function createShortcutEditor(options: EditorOptions) {
     showCombo();
   }
 
-  function open(shortcut: Shortcut | null) {
-    editing = shortcut?.id ?? nextId(shortcuts);
-    combo = shortcut && { modifiers: shortcut.modifiers, key: shortcut.key };
-    label.value = shortcut?.label ?? '';
-    $('editor-title').textContent = shortcut ? 'ショートカットを編集' : 'ショートカットを追加';
+  function open(title: string, initial: Named | null, save: (saved: Named) => void) {
+    done = save;
+    combo = initial && { modifiers: initial.modifiers, key: initial.key };
+    label.value = initial?.label ?? '';
+    $('editor-title').textContent = title;
     preset.replaceChildren(
       new Option('選んでください', ''),
       ...presets(os).map((p, i) => new Option(format(p, os), String(i))),
@@ -113,6 +117,20 @@ export function createShortcutEditor(options: EditorOptions) {
     stopRecording();
     dialog.showModal();
     label.focus();
+  }
+
+  /** Adds a shortcut to the list, or changes one in it. */
+  function edit(shortcut: Shortcut | null) {
+    const id = shortcut?.id ?? nextId(shortcuts);
+    open(shortcut ? 'ショートカットを編集' : 'ショートカットを追加', shortcut, (named) => {
+      const saved: Shortcut = { id, ...named };
+      const exists = shortcuts.some((s) => s.id === id);
+      options.change({
+        shortcuts: exists
+          ? shortcuts.map((s) => (s.id === id ? saved : s))
+          : [...shortcuts, saved],
+      });
+    });
   }
 
   record.addEventListener('click', () => {
@@ -173,17 +191,7 @@ export function createShortcutEditor(options: EditorOptions) {
   dialog.addEventListener('close', () => {
     recording = false;
     if (dialog.returnValue !== 'save' || !combo) return;
-    const saved: Shortcut = {
-      id: editing,
-      label: label.value.trim() || autoLabel(combo, os),
-      ...combo,
-    };
-    const exists = shortcuts.some((s) => s.id === editing);
-    options.change({
-      shortcuts: exists
-        ? shortcuts.map((s) => (s.id === editing ? saved : s))
-        : [...shortcuts, saved],
-    });
+    done({ label: label.value.trim() || autoLabel(combo, os), ...combo });
   });
 
   /**
@@ -203,7 +211,7 @@ export function createShortcutEditor(options: EditorOptions) {
   }
 
   $('cancel').addEventListener('click', () => dialog.close());
-  add.addEventListener('click', () => open(null));
+  add.addEventListener('click', () => edit(null));
   $('reset').addEventListener('click', () => {
     confirmReset.returnValue = '';
     confirmReset.showModal();
@@ -213,6 +221,8 @@ export function createShortcutEditor(options: EditorOptions) {
   });
 
   return {
+    /** The same dialog, for a combination kept outside the list. */
+    record: open,
     show(next: Shortcut[], target: Os) {
       shortcuts = next;
       os = target;

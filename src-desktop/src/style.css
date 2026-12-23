@@ -274,6 +274,7 @@ button {
   }
 }
 
+optgroup,
 option {
   background: var(--flyout);
   color: var(--text);
@@ -655,6 +656,11 @@ legend {
 .choice .combo {
   flex: none;
   width: 160px;
+}
+
+/* Wide enough for the name of an action and its keys. */
+.choice.gesture .combo {
+  width: 270px;
 }
 
 /* オン or オフ, to the left of its switch as in Windows. */

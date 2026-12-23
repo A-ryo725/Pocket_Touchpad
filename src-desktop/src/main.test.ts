@@ -12,7 +12,17 @@ const state = {
     { ip: '10.0.0.2', name: 'Ethernet', isVirtual: false },
   ],
   problem: null,
-  settings: { preferredIp: null, shortcuts: [] },
+  settings: {
+    preferredIp: null,
+    shortcuts: [],
+    gestures: {
+      swipeUp: { type: 'none' },
+      swipeDown: { type: 'none' },
+      swipeLeft: { type: 'none' },
+      swipeRight: { type: 'none' },
+      tap: { type: 'none' },
+    },
+  },
   status: { connected: false, rttMedianMs: null, rttP95Ms: null },
   os: 'windows',
   notices: [],

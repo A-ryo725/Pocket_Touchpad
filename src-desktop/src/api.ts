@@ -12,6 +12,15 @@ export interface Shortcut {
   key: string;
 }
 
+export type GestureAction =
+  | { type: 'none' }
+  | { type: 'middleClick' }
+  | { type: 'shortcut'; label: string; modifiers: Modifier[]; key: string };
+
+export type GestureName = 'swipeUp' | 'swipeDown' | 'swipeLeft' | 'swipeRight' | 'tap';
+/** What three fingers do. */
+export type Gestures = Record<GestureName, GestureAction>;
+
 export interface Settings {
   pointerSpeed: number;
   acceleration: number;
@@ -25,6 +34,8 @@ export interface Settings {
   orientation: 'auto' | 'portrait' | 'landscape';
   haptics: boolean;
   swipeNavigation: boolean;
+  pinchZoom: boolean;
+  gestures: Gestures;
   shortcuts: Shortcut[];
   preferredIp: string | null;
 }

@@ -37,3 +37,16 @@ it('keeps the filled part of a slider under its thumb', () => {
   speed.dispatchEvent(new Event('input'));
   expect(fill()).toBe(1);
 });
+
+it('switches pinch to zoom', () => {
+  const form = document.getElementById('settings') as HTMLFormElement;
+  const pinch = form.querySelector<HTMLInputElement>('[data-setting="pinchZoom"]')!;
+  const changes: Partial<Settings>[] = [];
+  bindControls(form, (patch) => changes.push(patch));
+
+  showSettings(form, { pinchZoom: true } as Settings);
+  expect(pinch.checked).toBe(true);
+  pinch.click();
+  pinch.dispatchEvent(new Event('input'));
+  expect(changes.at(-1)).toEqual({ pinchZoom: false });
+});
