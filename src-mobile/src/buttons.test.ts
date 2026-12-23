@@ -127,6 +127,15 @@ describe('ButtonArbiter', () => {
     ]);
   });
 
+  it('says whether a holder has any button down', () => {
+    expect(arbiter.holds('zone')).toBe(false);
+    arbiter.set('zone', Right, Down);
+    expect(arbiter.holds('zone')).toBe(true);
+    expect(arbiter.holds('pad')).toBe(false);
+    arbiter.set('zone', Right, Up);
+    expect(arbiter.holds('zone')).toBe(false);
+  });
+
   it('passes a double tap through as two pairs', () => {
     tap(0);
     tap(100);

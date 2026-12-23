@@ -43,6 +43,8 @@ pub struct Settings {
     pub shortcut_bar_position: BarPosition,
     pub orientation: Orientation,
     pub haptics: bool,
+    /// A quick sideways swipe of two fingers goes back or forward.
+    pub swipe_navigation: bool,
     pub shortcuts: Vec<Shortcut>,
     pub preferred_ip: Option<Ipv4Addr>,
 }
@@ -61,6 +63,7 @@ impl Default for Settings {
             shortcut_bar_position: BarPosition::Bottom,
             orientation: Orientation::Auto,
             haptics: true,
+            swipe_navigation: true,
             shortcuts: default_shortcuts(TargetOs::current()),
             preferred_ip: None,
         }
@@ -125,6 +128,7 @@ impl Settings {
             tap_click: self.tap_click,
             drag_lock: self.drag_lock,
             haptics: self.haptics,
+            swipe_navigation: self.swipe_navigation,
             shortcuts: self
                 .shortcuts
                 .iter()
@@ -150,6 +154,7 @@ struct ClientConfig<'a> {
     tap_click: bool,
     drag_lock: bool,
     haptics: bool,
+    swipe_navigation: bool,
     shortcuts: Vec<ClientShortcut<'a>>,
 }
 
@@ -282,6 +287,7 @@ mod tests {
             shortcut_bar_position: BarPosition::Top,
             orientation: Orientation::Landscape,
             haptics: false,
+            swipe_navigation: false,
             shortcuts: vec![shortcut(3, "閉じる", Key::KeyW)],
             preferred_ip: Some(Ipv4Addr::new(192, 168, 1, 20)),
         }
@@ -331,6 +337,21 @@ mod tests {
         let expected = Settings {
             pointer_speed: 2.0,
             ..Settings::default()
+        };
+        assert_eq!(SettingsStore::load(&path).1, expected);
+        assert_eq!(dir.files(), ["settings.json"]);
+    }
+
+    #[test]
+    fn a_file_from_before_swipe_navigation_turns_it_on() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        let mut older = serde_json::to_value(changed()).unwrap();
+        older.as_object_mut().unwrap().remove("swipeNavigation");
+        fs::write(&path, older.to_string()).unwrap();
+        let expected = Settings {
+            swipe_navigation: true,
+            ..changed()
         };
         assert_eq!(SettingsStore::load(&path).1, expected);
         assert_eq!(dir.files(), ["settings.json"]);
@@ -500,6 +521,7 @@ mod tests {
                 "tapClick": false,
                 "dragLock": false,
                 "haptics": false,
+                "swipeNavigation": false,
                 "shortcuts": [{"id": 3, "label": "閉じる"}],
             })
         );

@@ -1,6 +1,7 @@
 use std::mem::size_of;
 
 use ::windows::Win32::UI::Input::KeyboardAndMouse::*;
+use ::windows::Win32::UI::WindowsAndMessaging::{XBUTTON1, XBUTTON2};
 
 use super::{InputBackend, InputError, Key, MouseButton};
 
@@ -60,12 +61,15 @@ fn move_input(dx: i32, dy: i32) -> INPUT {
 }
 
 fn button_input(button: MouseButton, down: bool) -> INPUT {
-    let (press, release) = match button {
-        MouseButton::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
-        MouseButton::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
-        MouseButton::Middle => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+    // The two side buttons share their flags; the data says which is meant.
+    let (press, release, data) = match button {
+        MouseButton::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, 0),
+        MouseButton::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, 0),
+        MouseButton::Middle => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, 0),
+        MouseButton::Back => (MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, XBUTTON1),
+        MouseButton::Forward => (MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, XBUTTON2),
     };
-    mouse_input(0, 0, 0, if down { press } else { release })
+    mouse_input(0, 0, data.into(), if down { press } else { release })
 }
 
 /// Vertical then horizontal wheel, for the axes that move.
@@ -266,6 +270,18 @@ mod tests {
             (Middle, false, MOUSEEVENTF_MIDDLEUP),
         ] {
             assert_eq!(mouse(button_input(button, down)), (0, 0, 0, flags));
+        }
+    }
+
+    #[test]
+    fn back_and_forward_are_x_buttons() {
+        for (button, down, data, flags) in [
+            (MouseButton::Back, true, 1, MOUSEEVENTF_XDOWN),
+            (MouseButton::Back, false, 1, MOUSEEVENTF_XUP),
+            (MouseButton::Forward, true, 2, MOUSEEVENTF_XDOWN),
+            (MouseButton::Forward, false, 2, MOUSEEVENTF_XUP),
+        ] {
+            assert_eq!(mouse(button_input(button, down)), (0, 0, data, flags));
         }
     }
 

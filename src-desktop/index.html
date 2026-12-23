@@ -14,6 +14,7 @@
       <symbol id="i-gauge" viewBox="0 0 20 20"><path d="M3 15a7 7 0 1 1 14 0"/><path d="m10 15 3.5-4.5"/><path d="M3 15h2m10 0h2M10 8v1.5"/></symbol>
       <symbol id="i-wheel" viewBox="0 0 20 20"><rect x="5" y="2.5" width="10" height="15" rx="5"/><path d="M10 5.5v3.5"/></symbol>
       <symbol id="i-arrows" viewBox="0 0 20 20"><path d="M6.5 16V4m-3 3 3-3 3 3M13.5 4v12m-3-3 3 3 3-3"/></symbol>
+      <symbol id="i-swipe" viewBox="0 0 20 20"><path d="M3 10h14M6.5 6.5 3 10l3.5 3.5M13.5 6.5 17 10l-3.5 3.5"/></symbol>
       <symbol id="i-tap" viewBox="0 0 20 20"><circle cx="10" cy="10" r="2.5"/><circle cx="10" cy="10" r="7"/></symbol>
       <symbol id="i-lock" viewBox="0 0 20 20"><rect x="4.5" y="8.5" width="11" height="8.5" rx="1.5"/><path d="M7 8.5V6a3 3 0 0 1 6 0v2.5M10 11.5v2.5"/></symbol>
       <symbol id="i-buttons" viewBox="0 0 20 20"><rect x="4.5" y="2.5" width="11" height="15" rx="2"/><path d="M4.5 12.5h11M10 12.5v5"/></symbol>
@@ -99,6 +100,12 @@
             <svg class="icon" aria-hidden="true"><use href="#i-arrows" /></svg>
             <span class="text">ナチュラルスクロール<small>指を動かした方向に画面の中身が動きます</small></span>
             <input type="checkbox" role="switch" data-setting="naturalScroll" />
+            <span class="state" aria-hidden="true"></span>
+          </label>
+          <label class="card toggle">
+            <svg class="icon" aria-hidden="true"><use href="#i-swipe" /></svg>
+            <span class="text">2本指の横払いで戻る・進む<small>右に払うと戻り、左に払うと進みます</small></span>
+            <input type="checkbox" role="switch" data-setting="swipeNavigation" />
             <span class="state" aria-hidden="true"></span>
           </label>
           <label class="card toggle">

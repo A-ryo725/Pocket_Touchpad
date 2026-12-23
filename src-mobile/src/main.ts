@@ -52,6 +52,7 @@ const machine = new TouchpadMachine({
     if (arbiter.set('pad', button, state) && state !== ButtonState.Up) vibrate();
   },
   dragStart: vibrate,
+  buttonHeld: () => arbiter.holds('zone'),
 });
 
 const ui = createUi({

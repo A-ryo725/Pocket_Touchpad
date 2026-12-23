@@ -40,6 +40,8 @@ impl InputBackend for Printer {
             MouseButton::Left => "left",
             MouseButton::Right => "right",
             MouseButton::Middle => "middle",
+            MouseButton::Back => "back",
+            MouseButton::Forward => "forward",
         };
         line(format_args!("button {name} {}", direction(down)));
         Ok(())

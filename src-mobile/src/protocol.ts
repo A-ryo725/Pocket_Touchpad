@@ -2,6 +2,8 @@ export const enum Button {
   Left,
   Right,
   Middle,
+  Back,
+  Forward,
 }
 
 export const enum ButtonState {
@@ -60,6 +62,7 @@ export interface ClientConfig {
   tapClick: boolean;
   dragLock: boolean;
   haptics: boolean;
+  swipeNavigation: boolean;
   shortcuts: Shortcut[];
 }
 
@@ -72,7 +75,14 @@ export function parseConfig(text: string): ClientConfig | null {
   }
   if (raw?.type !== 'config') return null;
   const { type: _, ...config } = raw;
-  const flags = ['showButtons', 'showShortcutBar', 'tapClick', 'dragLock', 'haptics'];
+  const flags = [
+    'showButtons',
+    'showShortcutBar',
+    'tapClick',
+    'dragLock',
+    'haptics',
+    'swipeNavigation',
+  ];
   const valid =
     flags.every((key) => typeof config[key] === 'boolean') &&
     ['top', 'bottom'].includes(config.shortcutBarPosition) &&

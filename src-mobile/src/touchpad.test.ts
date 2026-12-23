@@ -9,6 +9,8 @@ type Event =
 
 let events: Event[];
 let pad: TouchpadMachine;
+/** A button outside the pad is down. */
+let held: boolean;
 
 const down: Event = ['button', Button.Left, ButtonState.Down];
 const up: Event = ['button', Button.Left, ButtonState.Up];
@@ -46,11 +48,13 @@ function flick(t: number, steps = 5) {
 
 beforeEach(() => {
   events = [];
+  held = false;
   pad = new TouchpadMachine({
     move: (dx, dy) => events.push(['move', dx, dy]),
     scroll: (dx, dy) => events.push(['scroll', dx, dy]),
     button: (b, s) => events.push(['button', b, s]),
     dragStart: () => events.push(['dragStart']),
+    buttonHeld: () => held,
   });
 });
 
@@ -100,7 +104,7 @@ describe('one finger', () => {
   });
 
   it('tapClickOffSendsNothing', () => {
-    pad.setOptions({ tapClick: false, dragLock: true });
+    pad.setOptions({ tapClick: false, dragLock: true, swipeNavigation: true });
     tap(0);
     pad.down(2, 100, 100, 100);
     pad.move(2, 130, 100, 110);
@@ -196,7 +200,7 @@ describe('tap and drag', () => {
   });
 
   it('dragLockOffReleasesImmediately', () => {
-    pad.setOptions({ tapClick: true, dragLock: false });
+    pad.setOptions({ tapClick: true, dragLock: false, swipeNavigation: true });
     startDrag(0);
     pad.up(2, 200);
     expect(buttons()).toEqual([down, up]);
@@ -881,5 +885,196 @@ describe('movement first reported by the lift', () => {
     pad.up(2, 30, 160, 200);
     pad.up(1, 60, 110, 200);
     expect(events).toEqual([]);
+  });
+});
+
+describe('swipe navigation', () => {
+  const back: Event = ['button', Button.Back, ButtonState.Click];
+  const forward: Event = ['button', Button.Forward, ButtonState.Click];
+
+  /** Both fingers travel to (dx, dy) evenly over `ms`; returns the time then. */
+  function travel(dx: number, dy: number, ms: number, t0 = 0, steps = 6) {
+    for (let i = 1; i <= steps; i++) {
+      const t = t0 + (ms * i) / steps;
+      pad.move(1, 100 + (dx * i) / steps, 200 + (dy * i) / steps, t);
+      pad.move(2, 160 + (dx * i) / steps, 200 + (dy * i) / steps, t);
+    }
+    return t0 + ms;
+  }
+
+  function liftAt(t: number, dx: number, dy: number) {
+    pad.up(1, t, 100 + dx, 200 + dy);
+    pad.up(2, t, 160 + dx, 200 + dy);
+  }
+
+  function swipe(dx: number, dy: number, ms: number, t0 = 0) {
+    twoFingers(t0);
+    const t = travel(dx, dy, ms, t0);
+    liftAt(t, dx, dy);
+    return t;
+  }
+
+  it.each([
+    ['right goes back', 120, back],
+    ['left goes forward', -120, forward],
+  ])('%s', (_, dx, click) => {
+    swipe(dx, 0, 100);
+    expect(buttons()).toEqual([click]);
+    // The scroll went out as the fingers moved, before the click.
+    expect(total('scroll')).toEqual([dx, 0]);
+    expect(events.at(-1)).toEqual(click);
+    expect(pad.needsTick()).toBe(false);
+  });
+
+  it.each([
+    ['slow', 120, 0, 600],
+    ['diagonal', 90, 60, 100],
+    ['vertical', 0, 120, 100],
+    ['longer than a swipe', 200, 0, 301],
+  ])('only scrolls and glides when %s', (_, dx, dy, ms) => {
+    swipe(dx, dy, ms);
+    expect(buttons()).toEqual([]);
+    const [x, y] = total('scroll');
+    expect(x).toBeCloseTo(dx);
+    expect(y).toBeCloseTo(dy);
+    expect(pad.needsTick()).toBe(true);
+  });
+
+  it.each([
+    [50, 0, 100, 1],
+    [49, 0, 100, 0],
+    [60, 30, 100, 1],
+    [60, 31, 100, 0],
+    [-60, -30, 100, 1],
+    [100, 0, 300, 1],
+    [100, 0, 301, 0],
+  ])('judges a travel of (%i, %i) in %ims', (dx, dy, ms, clicks) => {
+    swipe(dx, dy, ms);
+    expect(buttons()).toHaveLength(clicks);
+  });
+
+  it('needs the fingers still going that way at the lift', () => {
+    twoFingers(0);
+    const t = travel(120, 0, 100);
+    liftAt(t + 100, 120, 0);
+    expect(buttons()).toEqual([]);
+  });
+
+  it('is not fooled by a swipe that came back', () => {
+    twoFingers(0);
+    travel(150, 0, 80);
+    pad.move(1, 160, 200, 180);
+    pad.move(2, 220, 200, 180);
+    liftAt(181, 60, 0);
+    expect(buttons()).toEqual([]);
+  });
+
+  it('does nothing different when switched off', () => {
+    pad.setOptions({ tapClick: true, dragLock: true, swipeNavigation: false });
+    swipe(120, 0, 100);
+    expect(buttons()).toEqual([]);
+    expect(total('scroll')).toEqual([120, 0]);
+    expect(pad.needsTick()).toBe(true);
+  });
+
+  it('gives one click for each swipe', () => {
+    swipe(120, 0, 100);
+    swipe(120, 0, 100, 250);
+    expect(buttons()).toEqual([back, back]);
+  });
+
+  it('does not click for a brief touch right after', () => {
+    const t = swipe(120, 0, 100);
+    tap(t + 60, 3);
+    expect(buttons()).toEqual([back]);
+  });
+
+  describe('with moves held back by the browser', () => {
+    it('counts the rest of the way from the lifts', () => {
+      twoFingers(0);
+      travel(30, 0, 40);
+      liftAt(100, 120, 0);
+      expect(buttons()).toEqual([back]);
+      expect(pad.needsTick()).toBe(false);
+    });
+
+    it('waits for the second lift when the first is not enough', () => {
+      twoFingers(0);
+      liftAt(100, -60, 0);
+      expect(buttons()).toEqual([forward]);
+      expect(total('scroll')).toEqual([-60, 0]);
+      expect(pad.needsTick()).toBe(false);
+    });
+
+    it('clicks once when the first lift is enough', () => {
+      twoFingers(0);
+      liftAt(100, 200, 0);
+      expect(buttons()).toEqual([back]);
+    });
+  });
+
+  it('never comes from three fingers', () => {
+    twoFingers(0);
+    pad.down(3, 220, 200, 5);
+    travel(120, 0, 100);
+    pad.move(3, 340, 200, 100);
+    liftAt(100, 120, 0);
+    pad.up(3, 100, 340, 200);
+    expect(buttons()).toEqual([]);
+  });
+
+  it('never comes after a third finger that left early', () => {
+    twoFingers(0);
+    pad.down(3, 220, 200, 5);
+    pad.up(3, 10);
+    const t = travel(120, 0, 100, 10);
+    liftAt(t, 120, 0);
+    expect(buttons()).toEqual([]);
+  });
+
+  it('never comes from a cancelled touch', () => {
+    twoFingers(0);
+    const t = travel(120, 0, 100);
+    pad.cancel(1, t);
+    pad.up(2, t, 280, 200);
+    expect(buttons()).toEqual([]);
+
+    twoFingers(1000);
+    pad.cancel(2, 1005);
+    pad.down(3, 160, 200, 1010);
+    for (let i = 1; i <= 6; i++) {
+      pad.move(1, 100 + 20 * i, 200, 1010 + 16 * i);
+      pad.move(3, 160 + 20 * i, 200, 1010 + 16 * i);
+    }
+    pad.up(1, 1106, 220, 200);
+    pad.up(3, 1106, 280, 200);
+    expect(buttons()).toEqual([]);
+  });
+
+  it('never comes out of a tap-drag', () => {
+    tap(0);
+    twoFingers(100);
+    const t = travel(120, 0, 100, 100);
+    liftAt(t, 120, 0);
+    pad.tick(t + 1000);
+    expect(buttons()).toEqual([down, up]);
+  });
+
+  it('never comes during a drag lock', () => {
+    startDrag(0);
+    pad.up(2, 200);
+    events = [];
+    twoFingers(250);
+    const t = travel(120, 0, 100, 250);
+    liftAt(t, 120, 0);
+    pad.tick(t + 1000);
+    expect(buttons()).toEqual([up]);
+  });
+
+  it('scrolls and glides as usual while a button is held elsewhere', () => {
+    held = true;
+    swipe(120, 0, 100);
+    expect(buttons()).toEqual([]);
+    expect(pad.needsTick()).toBe(true);
   });
 });

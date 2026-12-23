@@ -28,6 +28,10 @@ export class ButtonArbiter {
     return sent;
   }
 
+  holds(holder: Holder): boolean {
+    return [...this.holders.values()].some((holders) => holders.has(holder));
+  }
+
   clear(): void {
     this.holders.clear();
   }

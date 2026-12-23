@@ -94,7 +94,7 @@ enum Hold {
 /// The OS side, with what is currently held down on it.
 struct Device {
     backend: Box<dyn InputBackend>,
-    buttons: [Hold; 3],
+    buttons: [Hold; BUTTONS.len()],
     /// In press order. Shortcuts release their keys at once, so any key left
     /// here between events is waiting for a release.
     keys: Vec<Key>,
@@ -149,7 +149,13 @@ impl Device {
     }
 }
 
-const BUTTONS: [MouseButton; 3] = [MouseButton::Left, MouseButton::Right, MouseButton::Middle];
+const BUTTONS: [MouseButton; 5] = [
+    MouseButton::Left,
+    MouseButton::Right,
+    MouseButton::Middle,
+    MouseButton::Back,
+    MouseButton::Forward,
+];
 
 #[derive(Clone, Copy)]
 struct Speed {
@@ -227,7 +233,7 @@ impl InputEngine {
         let mut engine = Self {
             device: Device {
                 backend,
-                buttons: [Hold::Up; 3],
+                buttons: [Hold::Up; BUTTONS.len()],
                 keys: Vec::with_capacity(8),
             },
             tuning: Tuning::default(),
@@ -938,6 +944,43 @@ mod tests {
         rig.button(MouseButton::Left, ButtonState::Up);
         rig.button(MouseButton::Right, ButtonState::Up);
         assert_eq!(rig.rec.take(), [LEFT_DOWN, LEFT_UP]);
+    }
+
+    #[test]
+    fn back_and_forward_ignore_the_scroll_direction() {
+        for natural_scroll in [true, false] {
+            let mut rig = Rig::new(Settings {
+                natural_scroll,
+                ..settings(0.0)
+            });
+            rig.button(MouseButton::Back, ButtonState::Click);
+            rig.button(MouseButton::Forward, ButtonState::Click);
+            assert_eq!(
+                rig.rec.take(),
+                [
+                    Call::Button(MouseButton::Back, true),
+                    Call::Button(MouseButton::Back, false),
+                    Call::Button(MouseButton::Forward, true),
+                    Call::Button(MouseButton::Forward, false),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn held_back_and_forward_are_released_on_disconnect() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.button(MouseButton::Back, ButtonState::Down);
+        rig.button(MouseButton::Forward, ButtonState::Down);
+        rig.rec.take();
+        rig.engine.end_session(rig.session);
+        assert_eq!(
+            rig.rec.take(),
+            [
+                Call::Button(MouseButton::Back, false),
+                Call::Button(MouseButton::Forward, false),
+            ]
+        );
     }
 
     #[test]

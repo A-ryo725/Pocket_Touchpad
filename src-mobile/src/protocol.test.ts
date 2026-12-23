@@ -25,6 +25,8 @@ describe('binary frames', () => {
   it('encodes buttons and shortcuts', () => {
     expect(bytes(encodeButton(Button.Right, ButtonState.Click))).toEqual([0x02, 1, 2]);
     expect(bytes(encodeButton(Button.Middle, ButtonState.Down))).toEqual([0x02, 2, 1]);
+    expect(bytes(encodeButton(Button.Back, ButtonState.Click))).toEqual([0x02, 3, 2]);
+    expect(bytes(encodeButton(Button.Forward, ButtonState.Click))).toEqual([0x02, 4, 2]);
     expect(bytes(encodeShortcut(0x1234))).toEqual([0x06, 0x34, 0x12]);
     expect(bytes(encodeShortcut(65535))).toEqual([0x06, 0xff, 0xff]);
   });
@@ -53,6 +55,7 @@ describe('parseConfig', () => {
     tapClick: true,
     dragLock: false,
     haptics: true,
+    swipeNavigation: false,
     shortcuts: [{ id: 3, label: 'コピー' }],
   };
   const frame = (patch: object = {}) => JSON.stringify({ type: 'config', ...config, ...patch });
@@ -69,6 +72,7 @@ describe('parseConfig', () => {
     expect(parseConfig(frame({ shortcuts: [{ id: '3', label: 'x' }] }))).toBeNull();
     expect(parseConfig(frame({ shortcuts: [null] }))).toBeNull();
     expect(parseConfig(frame({ tapClick: 'yes' }))).toBeNull();
+    expect(parseConfig(frame({ swipeNavigation: undefined }))).toBeNull();
     expect(parseConfig(frame({ orientation: 'sideways' }))).toBeNull();
     expect(parseConfig(frame({ shortcutBarPosition: 'left' }))).toBeNull();
   });

@@ -230,6 +230,7 @@ describe('Connection', () => {
         tapClick: true,
         dragLock: true,
         haptics: true,
+        swipeNavigation: true,
         shortcuts: [],
       }),
     );

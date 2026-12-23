@@ -6,6 +6,8 @@ pub enum MouseButton {
     Left,
     Right,
     Middle,
+    Back,
+    Forward,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +70,8 @@ pub fn decode(frame: &[u8]) -> Result<ClientEvent, DecodeError> {
                 0 => MouseButton::Left,
                 1 => MouseButton::Right,
                 2 => MouseButton::Middle,
+                3 => MouseButton::Back,
+                4 => MouseButton::Forward,
                 _ => return Err(DecodeError::Value),
             };
             let state = match state {
@@ -134,7 +138,13 @@ mod tests {
             all.push(ClientEvent::Move { dx, dy });
             all.push(ClientEvent::Scroll { dx, dy });
         }
-        for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+        for button in [
+            MouseButton::Left,
+            MouseButton::Right,
+            MouseButton::Middle,
+            MouseButton::Back,
+            MouseButton::Forward,
+        ] {
             for state in [ButtonState::Up, ButtonState::Down, ButtonState::Click] {
                 all.push(ClientEvent::Button { button, state });
             }
@@ -158,7 +168,7 @@ mod tests {
 
     #[test]
     fn exact_bytes_are_little_endian() {
-        let cases: [(&[u8], ClientEvent); 5] = [
+        let cases: [(&[u8], ClientEvent); 7] = [
             (
                 &[1, 0xff, 0xff, 0x2c, 0x01],
                 ClientEvent::Move { dx: -1, dy: 300 },
@@ -167,6 +177,20 @@ mod tests {
                 &[2, 1, 2],
                 ClientEvent::Button {
                     button: MouseButton::Right,
+                    state: ButtonState::Click,
+                },
+            ),
+            (
+                &[2, 3, 2],
+                ClientEvent::Button {
+                    button: MouseButton::Back,
+                    state: ButtonState::Click,
+                },
+            ),
+            (
+                &[2, 4, 2],
+                ClientEvent::Button {
+                    button: MouseButton::Forward,
                     state: ButtonState::Click,
                 },
             ),
@@ -209,7 +233,8 @@ mod tests {
         for kind in [0x00, 0x04, 0x07, 0xff] {
             assert_eq!(decode(&[kind, 0, 0]), Err(DecodeError::UnknownType));
         }
-        assert_eq!(decode(&[2, 3, 0]), Err(DecodeError::Value));
+        assert_eq!(decode(&[2, 5, 0]), Err(DecodeError::Value));
+        assert_eq!(decode(&[2, 0xff, 0]), Err(DecodeError::Value));
         assert_eq!(decode(&[2, 0, 3]), Err(DecodeError::Value));
     }
 }

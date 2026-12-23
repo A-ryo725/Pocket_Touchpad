@@ -24,6 +24,7 @@ export interface Settings {
   shortcutBarPosition: 'top' | 'bottom';
   orientation: 'auto' | 'portrait' | 'landscape';
   haptics: boolean;
+  swipeNavigation: boolean;
   shortcuts: Shortcut[];
   preferredIp: string | null;
 }

@@ -351,6 +351,43 @@ async function main(browser, binary, host) {
     assert.deepEqual(await settle(again), ['button left down', 'button left up']);
   });
 
+  const pair = (dx) => [
+    [x + dx, y, 1],
+    [x + 80 + dx, y, 2],
+  ];
+
+  for (const [name, start, end, button] of [
+    ['right goes back', 0, 96, 'back'],
+    ['left goes forward', 96, 0, 'forward'],
+  ]) {
+    await step(`a quick two-finger swipe ${name}`, async (from) => {
+      await phone.start(...pair(start));
+      const by = (end - start) / 8;
+      for (let i = 1; i <= 8; i++) await phone.move(...pair(start + by * i));
+      await phone.end();
+      await server.wait(from, `button ${button} up`);
+      const printed = await settle(from);
+      assert.deepEqual(others(printed, isScroll), [`button ${button} down`, `button ${button} up`]);
+      assert.ok(printed.some(isScroll), 'no scroll during the swipe');
+      // Past the guard after a scroll (300ms).
+      await sleep(350);
+    });
+  }
+
+  await step('a slow two-finger movement sideways only scrolls', async (from) => {
+    await phone.start(...pair(0));
+    for (let dx = 8; dx <= 96; dx += 8) {
+      await sleep(40);
+      await phone.move(...pair(dx));
+    }
+    await phone.end();
+    await server.wait(from, isScroll);
+    const printed = await settle(from);
+    assert.deepEqual(others(printed, isScroll), []);
+    assert.notEqual(total(printed, 'scroll')[0], 0);
+    await sleep(350);
+  });
+
   await step('the left button holds while another finger moves and taps', async (from) => {
     const buzzes = () => phone.page.evaluate(() => window.vibrations);
     const before = await buzzes();

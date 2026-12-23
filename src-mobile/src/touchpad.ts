@@ -6,6 +6,8 @@ export interface Output {
   button(b: Button, s: ButtonState): void;
   /** A tap has just turned into a drag. */
   dragStart?(): void;
+  /** Whether a button outside the pad is down, which rules out a swipe. */
+  buttonHeld?(): boolean;
 }
 
 export interface GestureTuning {
@@ -17,6 +19,14 @@ export interface GestureTuning {
   scrollTapGuardMs: number;
   /** Mean travel of two fingers at which they are no longer a tap. */
   twoFingerTapSlopPx: number;
+  /** A two finger swipe goes back or forward if it travels this far sideways, */
+  swipeMinPx: number;
+  /** this many times further than it does up or down, */
+  swipeAxisRatio: number;
+  /** takes no longer than this from the second finger landing, */
+  swipeMaxMs: number;
+  /** and is still this fast in px/ms at the lift. */
+  swipeMinSpeed: number;
   /** Speed in px/ms a scroll needs at lift to keep going. */
   inertiaStart: number;
   /** Share of the speed left after 1ms. */
@@ -42,6 +52,10 @@ export const defaultTuning: GestureTuning = {
   dragLockMs: 400,
   scrollTapGuardMs: 300,
   twoFingerTapSlopPx: 2.5,
+  swipeMinPx: 50,
+  swipeAxisRatio: 2,
+  swipeMaxMs: 300,
+  swipeMinSpeed: 0.3,
   inertiaStart: 0.15,
   inertiaFriction: 0.998,
   inertiaStop: 0.03,
@@ -76,7 +90,7 @@ interface Sample {
 export class TouchpadMachine {
   private fingers = new Map<number, Finger>();
   private mode: Mode = 'none';
-  private options = { tapClick: true, dragLock: true };
+  private options = { tapClick: true, dragLock: true, swipeNavigation: true };
 
   private startT = 0;
   private maxFingers = 0;
@@ -91,7 +105,11 @@ export class TouchpadMachine {
   private scrolled = false;
   /** When a scroll, its lift or its glide was last seen. */
   private lastScrollT = -Infinity;
-  /** How far the first of a pair had travelled, when it left before scrolling. */
+  /** When the pair now scrolling was formed. */
+  private pairT = 0;
+  /** Cancelled, or begun as a tap-drag: no swipe until every finger has lifted. */
+  private noSwipe = false;
+  /** How far the first of a pair to leave had travelled. */
   private gone: { x: number; y: number } | null = null;
   /** The other finger of a pair whose first finger has ended its scroll. */
   private partner: Finger | null = null;
@@ -107,8 +125,12 @@ export class TouchpadMachine {
     private tuning: GestureTuning = defaultTuning,
   ) {}
 
-  setOptions(o: { tapClick: boolean; dragLock: boolean }): void {
-    this.options = { tapClick: o.tapClick, dragLock: o.dragLock };
+  setOptions(o: { tapClick: boolean; dragLock: boolean; swipeNavigation: boolean }): void {
+    this.options = {
+      tapClick: o.tapClick,
+      dragLock: o.dragLock,
+      swipeNavigation: o.swipeNavigation,
+    };
   }
 
   down(id: number, x: number, y: number, t: number): void {
@@ -126,6 +148,7 @@ export class TouchpadMachine {
       this.active = false;
       this.undoable = false;
       this.scrolled = false;
+      this.noSwipe = false;
       this.gone = null;
       this.partner = null;
       this.mode = 'single';
@@ -137,11 +160,12 @@ export class TouchpadMachine {
       // Only a tap or a drag leaves a release behind: this touch may continue it.
       this.mode = this.release.kind === 'tap' ? 'tapDrag' : 'drag';
       this.noTap ||= this.mode === 'drag';
+      this.noSwipe = true;
       this.release = null;
       this.dragId = id;
       this.active = false;
     } else if (!first) {
-      this.join();
+      this.join(t);
     }
     this.maxFingers = Math.max(this.maxFingers, this.fingers.size);
   }
@@ -210,29 +234,33 @@ export class TouchpadMachine {
     } else if (this.mode === 'drag') {
       if (id === this.dragId) this.liftDrag(t);
     } else if (this.mode === 'two') {
+      this.gone = { x: finger.x - finger.anchorX, y: finger.y - finger.anchorY };
       if (this.active) {
-        this.startInertia(t);
+        const other = [...this.fingers.values()][0];
+        if (!other || !this.swipe(other.x - other.anchorX, other.y - other.anchorY, t)) {
+          this.startInertia(t);
+          this.partner = other ?? null;
+        }
         this.mode = 'none';
-        this.partner = [...this.fingers.values()][0] ?? null;
       } else {
-        this.gone = { x: finger.x - finger.anchorX, y: finger.y - finger.anchorY };
         this.leaveTwo();
       }
     } else if (this.undoable) {
-      this.startTwo();
+      this.startTwo(t);
     }
 
     if (this.fingers.size === 0) this.endSession(t);
   }
 
-  cancel(id: number, _t: number): void {
+  cancel(id: number, t: number): void {
     if (!this.fingers.delete(id)) return;
     this.noTap = true;
+    this.noSwipe = true;
     const holding = this.mode === 'tapDrag' || (this.mode === 'drag' && id === this.dragId);
     if (holding) this.button(ButtonState.Up);
     if (holding || (this.mode === 'two' && this.active)) this.mode = 'none';
     else if (this.mode === 'two') this.leaveTwo();
-    else if (this.undoable) this.startTwo();
+    else if (this.undoable) this.startTwo(t);
     if (this.fingers.size === 0) this.mode = 'none';
   }
 
@@ -288,12 +316,38 @@ export class TouchpadMachine {
       if (dx !== 0 || dy !== 0) this.move(id, x, y, t);
       return;
     }
-    // The rest of a scroll whose other finger left first.
-    if (finger === this.partner && (dx !== 0 || dy !== 0)) this.out.scroll(dx / 2, dy / 2);
     const travelX = x - finger.anchorX;
     const travelY = y - finger.anchorY;
     this.moved ||= Math.hypot(travelX, travelY) >= this.tuning.moveThresholdPx;
     if (this.gone) this.judgePair(this.gone.x + travelX, this.gone.y + travelY);
+    // The rest of a scroll whose other finger left first. Only now are both ends
+    // of the pair known, so a swipe the browser held back shows here.
+    if (finger === this.partner && (dx !== 0 || dy !== 0)) {
+      this.scrollBy(dx / 2, dy / 2, t);
+      if (this.swipe(travelX, travelY, t)) this.inertia = null;
+    }
+  }
+
+  /**
+   * Sends Back or Forward if the pair made a swipe. `x` and `y` are the travel
+   * of the finger still to be added to that of the first to leave.
+   */
+  private swipe(x: number, y: number, t: number): boolean {
+    const { gone, tuning } = this;
+    const allowed =
+      this.options.swipeNavigation &&
+      !this.noSwipe &&
+      this.maxFingers === 2 &&
+      !this.out.buttonHeld?.();
+    if (!allowed || !gone || t - this.pairT > tuning.swipeMaxMs) return false;
+    const dx = (gone.x + x) / 2;
+    const dy = (gone.y + y) / 2;
+    if (Math.abs(dx) < tuning.swipeMinPx) return false;
+    if (Math.abs(dx) < tuning.swipeAxisRatio * Math.abs(dy)) return false;
+    const speed = (this.liftVelocity(t)?.vx ?? 0) * Math.sign(dx);
+    if (speed < tuning.swipeMinSpeed) return false;
+    this.out.button(dx > 0 ? Button.Back : Button.Forward, ButtonState.Click);
+    return true;
   }
 
   /** `x` and `y` are the summed travel of two fingers. */
@@ -337,7 +391,7 @@ export class TouchpadMachine {
   }
 
   /** Another finger has landed during a gesture. */
-  private join(): void {
+  private join(t: number): void {
     if (this.mode === 'drag') return;
     if (this.mode === 'none') {
       this.undoable = false;
@@ -348,13 +402,15 @@ export class TouchpadMachine {
       this.undoable = !this.active;
       this.mode = 'none';
     } else {
-      this.startTwo();
+      this.startTwo(t);
     }
   }
 
-  private startTwo(): void {
+  private startTwo(t: number): void {
     this.undoable = false;
+    this.pairT = t;
     this.gone = null;
+    this.partner = null;
     this.mode = 'two';
     this.active = false;
     this.samples = [];
@@ -389,16 +445,20 @@ export class TouchpadMachine {
   }
 
   private startInertia(t: number): void {
+    const v = this.liftVelocity(t);
+    if (v && Math.hypot(v.vx, v.vy) >= this.tuning.inertiaStart) this.inertia = { ...v, t };
+  }
+
+  /** The speed of the scroll over the last moments before `t`. */
+  private liftVelocity(t: number): { vx: number; vy: number } | null {
     const since = t - this.tuning.velocityWindowMs;
     // The position held as the window opened: resting before lift means no speed.
     const from = this.samples.findLast((s) => s.t <= since) ?? this.samples[0];
     const to = this.samples.at(-1);
-    if (!from || !to) return;
+    if (!from || !to) return null;
     const span = t - Math.max(from.t, since);
-    if (span <= 0) return;
-    const vx = (to.x - from.x) / span;
-    const vy = (to.y - from.y) / span;
-    if (Math.hypot(vx, vy) >= this.tuning.inertiaStart) this.inertia = { vx, vy, t };
+    if (span <= 0) return null;
+    return { vx: (to.x - from.x) / span, vy: (to.y - from.y) / span };
   }
 
   private endSession(t: number): void {
