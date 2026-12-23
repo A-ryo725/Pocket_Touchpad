@@ -231,7 +231,7 @@ async function openPhone(context, url) {
 }
 
 async function main(browser, binary, host) {
-  const server = await startServer(binary, host, ['--show-buttons', '--show-bar']);
+  const server = await startServer(binary, host, ['--show-buttons', '--show-bar', '--ignore-palms']);
   const phone = await openPhone(await newContext(browser), server.url);
   const pad = [80, 300, 1];
   const [x, y] = pad;
@@ -806,12 +806,12 @@ async function main(browser, binary, host) {
   const tablet = { width: 820, height: 1180 };
   const finger = [200, 400, 1];
   const [fx, fy] = finger;
-  /** 80px across, where a palm begins at 60. */
-  const palm = [600, 800, 2, 40];
+  /** 150px across, where a palm begins at 135. */
+  const palm = [600, 800, 2, 75];
 
   await step('on a tablet a resting palm is ignored while a finger works', async (from) => {
     const slate = await screenOf(tablet);
-    const resting = (dx) => [palm[0] + dx, palm[1], 2, 40];
+    const resting = (dx) => [palm[0] + dx, palm[1], 2, 75];
     await slate.start(palm);
     await slate.start(palm, finger);
     for (let i = 1; i <= 5; i++) await slate.move(resting(i * 10), [fx + i * 10, fy, 1]);
@@ -824,8 +824,8 @@ async function main(browser, binary, host) {
     // Nor does it press a button or a shortcut.
     for (const selector of ['#zone [data-button=right]', '#bar button >> nth=1']) {
       const [x, y] = await slate.center(selector);
-      await slate.start(resting(50), [x, y, 9, 40]);
-      await slate.end([x, y, 9, 40]);
+      await slate.start(resting(50), [x, y, 9, 75]);
+      await slate.end([x, y, 9, 75]);
     }
     await slate.end();
     const printed = await settle(from, slate);
@@ -840,7 +840,7 @@ async function main(browser, binary, host) {
     await slate.slide(finger, 3);
     const moved = [fx + 30, fy, 1];
     await slate.start(moved, [600, 800, 2, 10]);
-    await slate.move(moved, [601, 800, 2, 45]);
+    await slate.move(moved, [601, 800, 2, 75]);
     await slate.slide(moved, 3);
     await slate.end(moved.with(0, fx + 60));
     await slate.end();
@@ -882,7 +882,7 @@ async function main(browser, binary, host) {
     // Known only after the press, a click button lets go at once.
     const again = server.mark();
     const [x, y] = await slate.center('#zone [data-button=left]');
-    await slate.start([x, y, 9, 40]);
+    await slate.start([x, y, 9, 75]);
     await server.wait(again, 'button left up', 'the release of a palm', RELEASE_AT_ONCE_MS);
     await slate.end();
     assert.deepEqual(await settle(again, slate), ['button left down', 'button left up']);
@@ -891,9 +891,9 @@ async function main(browser, binary, host) {
 
   await step('on a phone the same broad contact works as a finger', async (from) => {
     const small = await screenOf({ width: 390, height: 760 });
-    const broad = [80, 300, 1, 40];
+    const broad = [80, 300, 1, 75];
     await small.start(broad);
-    for (let i = 1; i <= 5; i++) await small.move([80 + i * 10, 300, 1, 40]);
+    for (let i = 1; i <= 5; i++) await small.move([80 + i * 10, 300, 1, 75]);
     await small.end();
     await server.wait(from, isMove);
     const printed = await settle(from, small);

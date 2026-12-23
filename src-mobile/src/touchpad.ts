@@ -61,7 +61,11 @@ export interface GestureTuning {
   lostLiftMs: number;
   /** Length of the haptic pulse. */
   vibrateMs: number;
-  /** A touch whose longer side is this many px or more is a resting palm. */
+  /**
+   * A touch whose longer side is this many px or more is a resting palm. On an
+   * iPad Air 4, in its steps of 20.8: a fingertip 62 to 83, a flat thumb up to
+   * 125, a palm mostly 146 and more, with smaller parts that pass as fingers.
+   */
   palmContactPx: number;
   /** Left to itself, the page looks for palms on screens this wide both ways. */
   palmMinScreenPx: number;
@@ -95,7 +99,7 @@ export const defaultTuning: GestureTuning = {
   tickMs: 8,
   lostLiftMs: 50,
   vibrateMs: 10,
-  palmContactPx: 60,
+  palmContactPx: 135,
   palmMinScreenPx: 600,
   palmMatchPx: 10,
 };

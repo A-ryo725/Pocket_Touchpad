@@ -15,6 +15,7 @@ beforeEach(() => {
   cancelled = [];
   screen = { ...tablet };
   filter = createPalmFilter((id) => cancelled.push(id), screen);
+  filter.setMode('auto');
 });
 
 /** A pointer event of a finger whose contact is `width` by `height`. */
@@ -38,11 +39,25 @@ const touch = (identifier: number, radiusX: number, radiusY = radiusX, x = 100, 
 
 describe('which touches are palms', () => {
   it('is one whose longer side reaches the limit as it lands', () => {
-    expect(LIMIT).toBe(60);
+    expect(LIMIT).toBe(135);
     expect(filter.down(pointer(1, LIMIT - 1))).toBe(true);
     expect(filter.down(pointer(2, LIMIT, 20))).toBe(false);
     expect(filter.down(pointer(3, 20, LIMIT))).toBe(false);
     expect(cancelled).toEqual([]);
+  });
+
+  it('is no finger as an iPad Air 4 measures them', () => {
+    // Moving, tapping, and a thumb laid flat as it lands and at its broadest.
+    for (const size of [62.4, 83.2, 104, 124.8]) {
+      expect(filter.down(pointer(1, size)), `${size}`).toBe(true);
+      filter.move(pointer(1, size));
+    }
+    filter.down(pointer(1, 104));
+    filter.move(pointer(1, 124.8));
+    expect(cancelled).toEqual([]);
+    for (const size of [145.6, 187.1]) {
+      expect(filter.down(pointer(2, size)), `${size}`).toBe(false);
+    }
   });
 
   it('is never a mouse or a pen', () => {
@@ -66,13 +81,14 @@ describe('which touches are palms', () => {
     ] as const) {
       filter.setMode(mode);
       Object.assign(screen, size);
-      expect(filter.down(pointer(1, 100)), `${mode} ${size.width}x${size.height}`).toBe(!ignored);
+      expect(filter.down(pointer(1, 150)), `${mode} ${size.width}x${size.height}`).toBe(!ignored);
       filter.up(pointer(1));
     }
   });
 
-  it('is left to the phone until the PC says otherwise', () => {
-    expect(filter.down(pointer(1, 100))).toBe(false);
+  it('is none until the PC says that palms are to be judged', () => {
+    filter = createPalmFilter((id) => cancelled.push(id), screen);
+    expect(filter.down(pointer(1, 150))).toBe(true);
   });
 
   it('is cancelled once if it grows past the limit later', () => {
@@ -80,12 +96,12 @@ describe('which touches are palms', () => {
     filter.move(pointer(1, 40));
     expect(cancelled).toEqual([]);
     filter.move(pointer(1, LIMIT));
-    filter.move(pointer(1, 90));
+    filter.move(pointer(1, 150));
     expect(cancelled).toEqual([1]);
   });
 
   it('stays one however small it gets', () => {
-    expect(filter.down(pointer(1, 90))).toBe(false);
+    expect(filter.down(pointer(1, 150))).toBe(false);
     filter.move(pointer(1, 10));
     expect(cancelled).toEqual([]);
     expect(filter.touchesEnded([], [touch(7, 5)])).toBe(false);
@@ -95,10 +111,10 @@ describe('which touches are palms', () => {
   });
 
   it('is judged anew when an id comes again', () => {
-    filter.down(pointer(1, 90));
+    filter.down(pointer(1, 150));
     filter.up(pointer(1));
     expect(filter.down(pointer(1, 30))).toBe(true);
-    filter.move(pointer(1, 90));
+    filter.move(pointer(1, 150));
     expect(cancelled).toEqual([1]);
   });
 });
@@ -121,12 +137,12 @@ describe('a size that only the touch events report', () => {
     filter.touch([touch(1, 10, 10, 400, 500)]);
     // Found again by their identifiers, wherever they have moved to.
     filter.move(pointer(5, 1, 1, 300, 300));
-    filter.touch([touch(1, 40, 20, 420, 520), touch(0, 12, 12, 300, 300)]);
+    filter.touch([touch(1, 70, 20, 420, 520), touch(0, 12, 12, 300, 300)]);
     expect(cancelled).toEqual([6]);
   });
 
   it('is used when the touch event comes first', () => {
-    filter.touch([touch(0, 40)]);
+    filter.touch([touch(0, 70)]);
     expect(filter.down(pointer(5, 1))).toBe(false);
     expect(cancelled).toEqual([]);
   });
@@ -163,7 +179,7 @@ describe('a size that only the touch events report', () => {
     Object.assign(screen, phone);
     filter.down(pointer(5, 1));
     filter.touch([touch(0, 80)]);
-    filter.move(pointer(5, 90));
+    filter.move(pointer(5, 150));
     expect(cancelled).toEqual([]);
   });
 });
@@ -171,11 +187,11 @@ describe('a size that only the touch events report', () => {
 /** Lost lifts are looked for once no finger is left, and a palm is no finger. */
 describe('whether any finger is left', () => {
   it('is not while only palms remain', () => {
-    filter.down(pointer(1, 90, 90, 100, 200));
-    filter.touch([touch(10, 45, 45, 100, 200)]);
+    filter.down(pointer(1, 150, 150, 100, 200));
+    filter.touch([touch(10, 75, 75, 100, 200)]);
     filter.down(pointer(2, 20, 20, 400, 500));
     filter.touch([touch(11, 10, 10, 400, 500)]);
-    const palm = touch(10, 45);
+    const palm = touch(10, 75);
     const finger = touch(11, 10);
     filter.up(pointer(2));
     expect(filter.touchesEnded([finger], [palm])).toBe(true);
@@ -184,21 +200,21 @@ describe('whether any finger is left', () => {
 
   it('counts a palm known by either size', () => {
     filter.down(pointer(1, 1));
-    filter.touch([touch(10, 45)]);
-    expect(filter.touchesEnded([touch(11, 10)], [touch(10, 45)])).toBe(true);
+    filter.touch([touch(10, 75)]);
+    expect(filter.touchesEnded([touch(11, 10)], [touch(10, 75)])).toBe(true);
   });
 
   it('is when nothing is down, judged or not', () => {
-    expect(filter.touchesEnded([touch(10, 45)], [])).toBe(true);
+    expect(filter.touchesEnded([touch(10, 75)], [])).toBe(true);
     filter.setMode('off');
-    expect(filter.touchesEnded([touch(10, 45)], [])).toBe(true);
+    expect(filter.touchesEnded([touch(10, 75)], [])).toBe(true);
   });
 
   it('is while palms are not judged, however broad the rest is', () => {
     Object.assign(screen, phone);
-    filter.down(pointer(1, 90));
-    filter.touch([touch(10, 45)]);
-    expect(filter.touchesEnded([], [touch(10, 45)])).toBe(false);
+    filter.down(pointer(1, 150));
+    filter.touch([touch(10, 75)]);
+    expect(filter.touchesEnded([], [touch(10, 75)])).toBe(false);
   });
 });
 
@@ -220,6 +236,7 @@ describe('a palm and the pad', () => {
         ),
     });
     filter = createPalmFilter((id) => pad.cancel(id, t), screen);
+    filter.setMode('auto');
   });
 
   const down = (id: number, x: number, size = 20) => {
@@ -236,10 +253,10 @@ describe('a palm and the pad', () => {
   };
 
   it('is as if it were not there when it lands broad', () => {
-    down(9, 500, 90);
+    down(9, 500, 150);
     down(1, 100);
     move(1, 110);
-    move(9, 560, 90);
+    move(9, 560, 150);
     up(1);
     down(2, 100);
     up(2);
@@ -254,9 +271,9 @@ describe('a palm and the pad', () => {
     down(1, 100);
     move(1, 110);
     down(9, 500, 30);
-    move(9, 501, 90);
+    move(9, 501, 150);
     move(1, 130);
-    move(9, 560, 90);
+    move(9, 560, 150);
     up(1);
     up(9);
     pad.tick(t + 1000);
@@ -265,7 +282,7 @@ describe('a palm and the pad', () => {
 
   it('that grows alone clicks nothing, and the next finger works', () => {
     down(9, 500, 30);
-    move(9, 501, 90);
+    move(9, 501, 150);
     up(9);
     pad.tick((t += 1000));
     expect(events).toEqual([]);
@@ -279,7 +296,7 @@ describe('a palm and the pad', () => {
     down(1, 100);
     move(1, 120);
     expect(events).toEqual(['scroll 10 0']);
-    move(9, 500, 90);
+    move(9, 500, 150);
     move(1, 140);
     up(1);
     expect(events).toEqual(['scroll 10 0']);

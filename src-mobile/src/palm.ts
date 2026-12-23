@@ -45,7 +45,7 @@ export function createPalmFilter(
   /** Both stay empty while palms are not judged. */
   const pointers = new Map<number, Tracked>();
   const touches = new Map<number, Seen>();
-  let mode: PalmRejection = 'auto';
+  let mode: PalmRejection = 'off';
 
   // By the screen, not the window, which split view and toolbars make smaller.
   const active = () =>

@@ -92,7 +92,7 @@ impl Default for Settings {
             haptics: true,
             swipe_navigation: true,
             pinch_zoom: true,
-            palm_rejection: PalmRejection::Auto,
+            palm_rejection: PalmRejection::Off,
             gestures: Gestures::default(),
             shortcuts: default_shortcuts(TargetOs::current()),
             preferred_ip: None,
@@ -343,7 +343,7 @@ mod tests {
             haptics: false,
             swipe_navigation: false,
             pinch_zoom: false,
-            palm_rejection: PalmRejection::Off,
+            palm_rejection: PalmRejection::Auto,
             gestures: Gestures {
                 swipe_up: Action::Nothing,
                 swipe_down: Action::MiddleClick,
@@ -410,7 +410,7 @@ mod tests {
         assert_eq!(value["shortcutBarPosition"], json!("top"));
         assert_eq!(value["orientation"], json!("landscape"));
         assert_eq!(value["preferredIp"], json!("192.168.1.20"));
-        assert_eq!(value["palmRejection"], json!("off"));
+        assert_eq!(value["palmRejection"], json!("auto"));
         assert_eq!(
             value["shortcuts"][0],
             json!({"id": 3, "label": "閉じる", "modifiers": ["primary"], "key": "KeyW"})
@@ -464,14 +464,14 @@ mod tests {
     }
 
     #[test]
-    fn a_file_from_before_palm_rejection_takes_auto() {
+    fn a_file_from_before_palm_rejection_takes_off() {
         let dir = TempDir::new();
         let path = dir.0.join("settings.json");
         let mut older = serde_json::to_value(changed()).unwrap();
         older.as_object_mut().unwrap().remove("palmRejection");
         fs::write(&path, older.to_string()).unwrap();
         let expected = Settings {
-            palm_rejection: PalmRejection::Auto,
+            palm_rejection: PalmRejection::Off,
             ..changed()
         };
         assert_eq!(SettingsStore::load(&path).1, expected);
@@ -479,8 +479,8 @@ mod tests {
     }
 
     #[test]
-    fn palm_rejection_is_auto_by_default_and_named_in_lower_case() {
-        assert_eq!(Settings::default().palm_rejection, PalmRejection::Auto);
+    fn palm_rejection_is_off_by_default_and_named_in_lower_case() {
+        assert_eq!(Settings::default().palm_rejection, PalmRejection::Off);
         for (value, name) in [
             (PalmRejection::Auto, "auto"),
             (PalmRejection::On, "on"),
@@ -757,7 +757,7 @@ mod tests {
                 "haptics": false,
                 "swipeNavigation": false,
                 "pinchZoom": false,
-                "palmRejection": "off",
+                "palmRejection": "auto",
                 "gestures": [2, 3],
                 "shortcuts": [{"id": 3, "label": "閉じる"}],
                 "paused": false,
