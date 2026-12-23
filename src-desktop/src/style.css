@@ -219,6 +219,7 @@ button {
     &:active:enabled {
       border-bottom-color: transparent;
       background: var(--accent-pressed);
+      color: var(--on-accent);
     }
 
     &:disabled {
@@ -405,6 +406,7 @@ input[role='switch'] {
   border: 1px solid var(--stroke);
   border-radius: 8px;
   background: var(--card);
+  scrollbar-color: var(--scrollbar) transparent;
   scrollbar-width: thin;
 
   & > * {
@@ -518,6 +520,11 @@ input[role='switch'] {
   gap: 4px;
 }
 
+#controls {
+  display: grid;
+  gap: 10px;
+}
+
 #regenerate {
   width: 100%;
 }
@@ -531,10 +538,22 @@ input[role='switch'] {
 
 /* Settings */
 
+/*
+ * A gap between the scrollbar and the pane. The notices reserve the room the
+ * scrollbar takes too, so that they line up with the cards.
+ */
+#notices,
+main {
+  margin-right: 8px;
+  padding-inline: 24px 16px;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+}
+
 /* Outside the scrolling part: a failed save must not be missed. */
 #notices {
   grid-area: notices;
-  padding: 0 24px;
+  overflow: hidden;
 
   & p {
     display: flex;
@@ -567,9 +586,8 @@ input[role='switch'] {
 main {
   grid-area: main;
   overflow-y: auto;
-  padding: 12px 24px 32px;
+  padding-block: 12px 32px;
   scrollbar-color: var(--scrollbar) transparent;
-  scrollbar-width: thin;
 
   & > * {
     max-width: 720px;
@@ -780,6 +798,13 @@ dialog {
     height: auto;
   }
 
+  #notices,
+  main {
+    margin-right: 0;
+    padding-inline: 24px;
+    scrollbar-gutter: auto;
+  }
+
   #notices {
     position: sticky;
     z-index: 1;
@@ -806,21 +831,22 @@ dialog {
   }
 }
 
-/* Room for the whole pane in the smallest window. */
-@media (height < 640px) {
+/* The default height and below: the whole pane, with less space in it. */
+@media (height < 728px) {
   #connection {
     gap: 8px;
     margin-block: 8px;
     padding-block: 12px;
   }
 
-  /* 4.5px a module; still whole pixels at 200%. */
-  #code {
-    min-height: 221px;
+  #controls {
+    gap: 8px;
   }
 
-  #qr {
-    width: 221px;
+  #hint {
+    font-size: 12px;
+    line-height: 16px;
+    margin-top: -4px;
   }
 
   #rtt {
@@ -832,9 +858,49 @@ dialog {
     }
   }
 
+  .note span {
+    display: none;
+  }
+}
+
+/* Near the smallest window, where the pane no longer fits. */
+@media (height < 620px) {
+  /* 4.5px a module; still whole pixels at 200%. */
+  #code {
+    min-height: 221px;
+  }
+
+  #qr {
+    width: 221px;
+  }
+
   /* The phone is already there, so the pane has more to show. */
   #status.connected ~ .note {
     display: none;
+  }
+}
+
+/* The network and the button stay in sight while the rest scrolls. */
+@media (height < 620px) and (width >= 740px) {
+  #connection {
+    padding-bottom: 0;
+  }
+
+  /* A footer, so that what passes under it does not look cut off. */
+  #controls {
+    position: sticky;
+    bottom: 0;
+    padding-block: 4px 12px;
+    border-top: 1px solid var(--divider);
+    background: var(--card);
+  }
+
+  #rtt {
+    border-bottom: 0;
+  }
+
+  .note {
+    padding-bottom: 12px;
   }
 }
 

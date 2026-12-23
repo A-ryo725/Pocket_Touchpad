@@ -31,6 +31,8 @@
       <symbol id="i-error" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.5"/><path d="M10 6v5M10 13.8h.01"/></symbol>
     </svg>
 
+    <div id="notices" role="alert"></div>
+
     <section id="connection" aria-label="スマホの接続">
       <div id="code">
         <img id="qr" alt="スマホで読み取る接続用QRコード" hidden />
@@ -40,7 +42,7 @@
           <p id="problem-detail"></p>
         </div>
       </div>
-      <h2 id="status" aria-live="polite">読み込んでいます</h2>
+      <p id="status" role="status">読み込んでいます</p>
       <p id="hint"></p>
       <p id="url"></p>
       <dl id="rtt" hidden>
@@ -53,20 +55,20 @@
           <dd id="rtt-p95"></dd>
         </div>
       </dl>
-      <label class="field">
-        使うネットワーク
-        <span class="combo">
-          <select id="network"></select>
-          <svg class="icon chevron" aria-hidden="true"><use href="#i-down" /></svg>
-        </span>
-      </label>
-      <button type="button" id="regenerate"><svg class="icon" aria-hidden="true"><use href="#i-refresh" /></svg>切断してQRを更新</button>
+      <div id="controls">
+        <label class="field">
+          使うネットワーク
+          <span class="combo">
+            <select id="network"></select>
+            <svg class="icon chevron" aria-hidden="true"><use href="#i-down" /></svg>
+          </span>
+        </label>
+        <button type="button" id="regenerate"><svg class="icon" aria-hidden="true"><use href="#i-refresh" /></svg>切断してQRを更新</button>
+      </div>
       <p class="note">
-        このウィンドウは閉じてかまいません。<br />PocketPadはタスクトレイで動き続けます。
+        このウィンドウは閉じてかまいません。<span><br />PocketPadはタスクトレイで動き続けます。</span>
       </p>
     </section>
-
-    <div id="notices" role="alert"></div>
 
     <main>
       <h1>設定</h1>

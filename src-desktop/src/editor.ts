@@ -128,8 +128,12 @@ export function createShortcutEditor(options: EditorOptions) {
   });
   record.addEventListener('keydown', (event) => {
     if (!recording) {
-      // Its release never came, or this press would not be here.
-      if (event.code === taken) taken = null;
+      if (event.code === taken) {
+        // Still held since it was recorded: a repeat must not press the button.
+        if (event.repeat) event.preventDefault();
+        // A new press: the release never came.
+        else taken = null;
+      }
       return;
     }
     // Otherwise the WebView would act on Ctrl+F, F5, Tab and the like.

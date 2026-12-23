@@ -60,8 +60,8 @@ describe('focus in the list', () => {
 });
 
 describe('recording', () => {
-  const key = (type: 'keydown' | 'keyup', code: string) => {
-    const event = new KeyboardEvent(type, { code, bubbles: true, cancelable: true });
+  const key = (type: 'keydown' | 'keyup', code: string, repeat = false) => {
+    const event = new KeyboardEvent(type, { code, repeat, bubbles: true, cancelable: true });
     $('record').dispatchEvent(event);
     return event.defaultPrevented;
   };
@@ -84,6 +84,18 @@ describe('recording', () => {
     // The next press is an ordinary one again.
     expect(key('keydown', 'Space')).toBe(false);
     expect(key('keyup', 'Space')).toBe(false);
+  });
+
+  it('takes the repeats and the release of a key held after it was recorded', () => {
+    for (const code of ['Space', 'Enter']) {
+      $('record').click();
+      expect(key('keydown', code)).toBe(true);
+      // A repeat left alone would press the button and record again.
+      expect(key('keydown', code, true)).toBe(true);
+      expect(key('keydown', code, true)).toBe(true);
+      expect(key('keyup', code)).toBe(true);
+      expect($('record').textContent).toBe(code);
+    }
   });
 
   it('forgets a release that never came', () => {
