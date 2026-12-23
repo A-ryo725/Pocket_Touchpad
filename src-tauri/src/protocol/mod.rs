@@ -1,0 +1,215 @@
+//! Binary frames between the phone and the PC. All integers are Little Endian.
+//! Must match `src-mobile/src/protocol.ts`.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MouseButton {
+    Left,
+    Right,
+    Middle,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ButtonState {
+    Up,
+    Down,
+    Click,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClientEvent {
+    Move {
+        dx: i16,
+        dy: i16,
+    },
+    Button {
+        button: MouseButton,
+        state: ButtonState,
+    },
+    Scroll {
+        dx: i16,
+        dy: i16,
+    },
+    Pong {
+        timestamp: u32,
+    },
+    Shortcut {
+        id: u16,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecodeError {
+    Empty,
+    UnknownType,
+    Length,
+    Value,
+}
+
+const MOVE: u8 = 0x01;
+const BUTTON: u8 = 0x02;
+const SCROLL: u8 = 0x03;
+const PING: u8 = 0x05;
+const SHORTCUT: u8 = 0x06;
+
+pub fn decode(frame: &[u8]) -> Result<ClientEvent, DecodeError> {
+    let (&kind, payload) = frame.split_first().ok_or(DecodeError::Empty)?;
+    match kind {
+        MOVE => {
+            let (dx, dy) = motion(payload)?;
+            Ok(ClientEvent::Move { dx, dy })
+        }
+        SCROLL => {
+            let (dx, dy) = motion(payload)?;
+            Ok(ClientEvent::Scroll { dx, dy })
+        }
+        BUTTON => {
+            let [button, state] = exact(payload)?;
+            let button = match button {
+                0 => MouseButton::Left,
+                1 => MouseButton::Right,
+                2 => MouseButton::Middle,
+                _ => return Err(DecodeError::Value),
+            };
+            let state = match state {
+                0 => ButtonState::Up,
+                1 => ButtonState::Down,
+                2 => ButtonState::Click,
+                _ => return Err(DecodeError::Value),
+            };
+            Ok(ClientEvent::Button { button, state })
+        }
+        PING => Ok(ClientEvent::Pong {
+            timestamp: u32::from_le_bytes(exact(payload)?),
+        }),
+        SHORTCUT => Ok(ClientEvent::Shortcut {
+            id: u16::from_le_bytes(exact(payload)?),
+        }),
+        _ => Err(DecodeError::UnknownType),
+    }
+}
+
+/// The frame is the first `len` bytes of the returned buffer.
+pub fn encode(ev: &ClientEvent) -> ([u8; 5], usize) {
+    let (kind, payload, len) = match *ev {
+        ClientEvent::Move { dx, dy } => (MOVE, pair(dx, dy), 5),
+        ClientEvent::Scroll { dx, dy } => (SCROLL, pair(dx, dy), 5),
+        ClientEvent::Button { button, state } => (BUTTON, [button as u8, state as u8, 0, 0], 3),
+        ClientEvent::Pong { timestamp } => (PING, timestamp.to_le_bytes(), 5),
+        ClientEvent::Shortcut { id } => {
+            let [lo, hi] = id.to_le_bytes();
+            (SHORTCUT, [lo, hi, 0, 0], 3)
+        }
+    };
+    let [a, b, c, d] = payload;
+    ([kind, a, b, c, d], len)
+}
+
+fn exact<const N: usize>(payload: &[u8]) -> Result<[u8; N], DecodeError> {
+    payload.try_into().map_err(|_| DecodeError::Length)
+}
+
+fn motion(payload: &[u8]) -> Result<(i16, i16), DecodeError> {
+    let [a, b, c, d] = exact(payload)?;
+    Ok((i16::from_le_bytes([a, b]), i16::from_le_bytes([c, d])))
+}
+
+fn pair(dx: i16, dy: i16) -> [u8; 4] {
+    let [a, b] = dx.to_le_bytes();
+    let [c, d] = dy.to_le_bytes();
+    [a, b, c, d]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn every_event() -> Vec<ClientEvent> {
+        let mut all = Vec::new();
+        for (dx, dy) in [
+            (0, 0),
+            (i16::MIN, i16::MAX),
+            (i16::MAX, i16::MIN),
+            (-1, 300),
+        ] {
+            all.push(ClientEvent::Move { dx, dy });
+            all.push(ClientEvent::Scroll { dx, dy });
+        }
+        for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+            for state in [ButtonState::Up, ButtonState::Down, ButtonState::Click] {
+                all.push(ClientEvent::Button { button, state });
+            }
+        }
+        for timestamp in [0, 1, u32::MAX] {
+            all.push(ClientEvent::Pong { timestamp });
+        }
+        for id in [0, 258, u16::MAX] {
+            all.push(ClientEvent::Shortcut { id });
+        }
+        all
+    }
+
+    #[test]
+    fn round_trips_every_type() {
+        for ev in every_event() {
+            let (buf, len) = encode(&ev);
+            assert_eq!(decode(&buf[..len]), Ok(ev), "{ev:?}");
+        }
+    }
+
+    #[test]
+    fn exact_bytes_are_little_endian() {
+        let cases: [(&[u8], ClientEvent); 5] = [
+            (
+                &[1, 0xff, 0xff, 0x2c, 0x01],
+                ClientEvent::Move { dx: -1, dy: 300 },
+            ),
+            (
+                &[2, 1, 2],
+                ClientEvent::Button {
+                    button: MouseButton::Right,
+                    state: ButtonState::Click,
+                },
+            ),
+            (
+                &[3, 0x00, 0x80, 0xff, 0x7f],
+                ClientEvent::Scroll {
+                    dx: i16::MIN,
+                    dy: i16::MAX,
+                },
+            ),
+            (
+                &[5, 0x04, 0x03, 0x02, 0x01],
+                ClientEvent::Pong {
+                    timestamp: 0x0102_0304,
+                },
+            ),
+            (&[6, 0x02, 0x01], ClientEvent::Shortcut { id: 0x0102 }),
+        ];
+        for (bytes, ev) in cases {
+            assert_eq!(decode(bytes), Ok(ev));
+            let (buf, len) = encode(&ev);
+            assert_eq!(&buf[..len], bytes);
+        }
+    }
+
+    #[test]
+    fn rejects_empty_and_wrong_lengths() {
+        assert_eq!(decode(&[]), Err(DecodeError::Empty));
+        for ev in every_event() {
+            let (buf, len) = encode(&ev);
+            assert_eq!(decode(&buf[..len - 1]), Err(DecodeError::Length), "{ev:?}");
+            let mut long = buf[..len].to_vec();
+            long.push(0);
+            assert_eq!(decode(&long), Err(DecodeError::Length), "{ev:?}");
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_types_and_bad_values() {
+        for kind in [0x00, 0x04, 0x07, 0xff] {
+            assert_eq!(decode(&[kind, 0, 0]), Err(DecodeError::UnknownType));
+        }
+        assert_eq!(decode(&[2, 3, 0]), Err(DecodeError::Value));
+        assert_eq!(decode(&[2, 0, 3]), Err(DecodeError::Value));
+    }
+}

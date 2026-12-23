@@ -1,0 +1,757 @@
+use std::time::{Duration, Instant};
+
+use super::{InputBackend, Key, MouseButton, TargetOs};
+use crate::config::{Settings, Shortcut};
+use crate::protocol::{ButtonState, ClientEvent};
+
+/// Feel of the pointer and scroll. Speeds are finger CSS px per ms.
+#[derive(Clone, Copy, Debug)]
+pub struct Tuning {
+    /// PC pixels per finger px at speed setting 1.0.
+    pub base_gain: f64,
+    /// Curve multipliers at acceleration setting 1.0.
+    pub accel_slow: f64,
+    pub accel_fast: f64,
+    pub speed_slow: f64,
+    pub speed_fast: f64,
+    /// Weight of the newest sample in the smoothed speed.
+    pub smoothing: f64,
+    /// Bounds on the packet interval, so Wi-Fi bursts do not read as flicks.
+    pub dt_min: Duration,
+    pub dt_max: Duration,
+    /// Interval assumed for the first packet of a motion.
+    pub dt_first: Duration,
+    /// A pause this long forgets the speed.
+    pub speed_reset: Duration,
+    /// Wheel units (120 per notch) per finger px at scroll setting 1.0.
+    pub scroll_units_per_px: f64,
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        Self {
+            base_gain: 1.5,
+            accel_slow: 0.6,
+            accel_fast: 2.4,
+            speed_slow: 0.05,
+            speed_fast: 1.5,
+            smoothing: 0.5,
+            dt_min: Duration::from_millis(6),
+            dt_max: Duration::from_millis(50),
+            dt_first: Duration::from_millis(16),
+            speed_reset: Duration::from_millis(100),
+            scroll_units_per_px: 2.0,
+        }
+    }
+}
+
+impl Tuning {
+    /// Gain multiplier: a smooth step from `accel_slow` to `accel_fast`,
+    /// flattened towards 1 as `acceleration` goes to 0.
+    pub fn accel(&self, speed: f64, acceleration: f64) -> f64 {
+        let t = ((speed - self.speed_slow) / (self.speed_fast - self.speed_slow)).clamp(0.0, 1.0);
+        let step = t * t * (3.0 - 2.0 * t);
+        let curve = self.accel_slow + (self.accel_fast - self.accel_slow) * step;
+        1.0 + acceleration * (curve - 1.0)
+    }
+}
+
+/// Wire motion is in 1/16 finger px.
+const WIRE_SCALE: f64 = 16.0;
+
+/// The OS side, with what is currently held down on it.
+struct Device {
+    backend: Box<dyn InputBackend>,
+    buttons: [bool; 3],
+    /// In press order.
+    keys: Vec<Key>,
+}
+
+impl Device {
+    fn press_button(&mut self, button: MouseButton) {
+        if !self.buttons[button as usize] && self.backend.button(button, true).is_ok() {
+            self.buttons[button as usize] = true;
+        }
+    }
+
+    /// Stays held if the OS call fails, so a later release retries it.
+    fn release_button(&mut self, button: MouseButton) {
+        if self.buttons[button as usize] && self.backend.button(button, false).is_ok() {
+            self.buttons[button as usize] = false;
+        }
+    }
+
+    fn press_key(&mut self, key: Key) -> bool {
+        if self.keys.contains(&key) {
+            return true;
+        }
+        let pressed = self.backend.key(key, true).is_ok();
+        if pressed {
+            self.keys.push(key);
+        }
+        pressed
+    }
+
+    fn release_keys(&mut self) {
+        for i in (0..self.keys.len()).rev() {
+            if self.backend.key(self.keys[i], false).is_ok() {
+                self.keys.remove(i);
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct Motion {
+    /// Time and smoothed speed of the last move.
+    speed: Option<(Instant, f64)>,
+    move_rest: [f64; 2],
+    scroll_rest: [f64; 2],
+}
+
+/// Turns client events into OS input. Only the current session is obeyed.
+pub struct InputEngine {
+    device: Device,
+    tuning: Tuning,
+    pointer_speed: f64,
+    acceleration: f64,
+    scroll_speed: f64,
+    natural_scroll: bool,
+    shortcuts: Vec<Shortcut>,
+    motion: Motion,
+    session: Option<u64>,
+    last_session: u64,
+}
+
+impl InputEngine {
+    pub fn new(backend: Box<dyn InputBackend>, settings: &Settings) -> Self {
+        let mut engine = Self {
+            device: Device {
+                backend,
+                buttons: [false; 3],
+                keys: Vec::with_capacity(8),
+            },
+            tuning: Tuning::default(),
+            pointer_speed: 1.0,
+            acceleration: 0.0,
+            scroll_speed: 1.0,
+            natural_scroll: true,
+            shortcuts: Vec::new(),
+            motion: Motion::default(),
+            session: None,
+            last_session: 0,
+        };
+        engine.apply_settings(settings);
+        engine
+    }
+
+    /// `settings` must already be sanitized.
+    pub fn apply_settings(&mut self, settings: &Settings) {
+        self.pointer_speed = settings.pointer_speed.into();
+        self.acceleration = settings.acceleration.into();
+        self.scroll_speed = settings.scroll_speed.into();
+        self.natural_scroll = settings.natural_scroll;
+        self.shortcuts.clone_from(&settings.shortcuts);
+    }
+
+    /// Releases everything and makes any earlier session stale.
+    pub fn begin_session(&mut self) -> u64 {
+        self.release_all();
+        self.motion = Motion::default();
+        self.last_session += 1;
+        self.session = Some(self.last_session);
+        self.last_session
+    }
+
+    pub fn end_session(&mut self, session: u64) {
+        if self.session == Some(session) {
+            self.release_all();
+            self.session = None;
+        }
+    }
+
+    pub fn handle(&mut self, session: u64, event: &ClientEvent, now: Instant) {
+        if self.session != Some(session) {
+            return;
+        }
+        match *event {
+            ClientEvent::Move { dx, dy } => self.move_by(dx, dy, now),
+            ClientEvent::Scroll { dx, dy } => self.scroll_by(dx, dy),
+            ClientEvent::Button { button, state } => match state {
+                ButtonState::Down => self.device.press_button(button),
+                ButtonState::Up => self.device.release_button(button),
+                ButtonState::Click => {
+                    if !self.device.buttons[button as usize] {
+                        self.device.press_button(button);
+                        self.device.release_button(button);
+                    }
+                }
+            },
+            ClientEvent::Shortcut { id } => self.shortcut(id),
+            ClientEvent::Pong { .. } => {}
+        }
+    }
+
+    pub fn release_all(&mut self) {
+        for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+            self.device.release_button(button);
+        }
+        self.device.release_keys();
+    }
+
+    fn move_by(&mut self, dx: i16, dy: i16, now: Instant) {
+        let x = f64::from(dx) / WIRE_SCALE;
+        let y = f64::from(dy) / WIRE_SCALE;
+        let gain = self.gain(x.hypot(y), now);
+        let (x, y) = whole(&mut self.motion.move_rest, x * gain, y * gain);
+        if (x, y) != (0, 0) {
+            // A lost movement is not worth retrying.
+            let _ = self.device.backend.move_rel(x, y);
+        }
+    }
+
+    fn gain(&mut self, distance: f64, now: Instant) -> f64 {
+        let t = &self.tuning;
+        let millis = |d: Duration| d.as_secs_f64() * 1000.0;
+        let previous = self
+            .motion
+            .speed
+            .map(|(at, speed)| (now.saturating_duration_since(at), speed))
+            .filter(|&(since, _)| since <= t.speed_reset);
+        let speed = match previous {
+            Some((since, smoothed)) => {
+                let raw = distance / millis(since.clamp(t.dt_min, t.dt_max));
+                smoothed + t.smoothing * (raw - smoothed)
+            }
+            None => distance / millis(t.dt_first),
+        };
+        self.motion.speed = Some((now, speed));
+        self.pointer_speed * t.base_gain * t.accel(speed, self.acceleration)
+    }
+
+    fn scroll_by(&mut self, dx: i16, dy: i16) {
+        // Natural: the content follows the finger. +y is wheel up, +x is right.
+        let direction = if self.natural_scroll { 1.0 } else { -1.0 };
+        let gain = direction * self.scroll_speed * self.tuning.scroll_units_per_px / WIRE_SCALE;
+        let (x, y) = whole(
+            &mut self.motion.scroll_rest,
+            -f64::from(dx) * gain,
+            f64::from(dy) * gain,
+        );
+        if (x, y) != (0, 0) {
+            let _ = self.device.backend.scroll(x, y);
+        }
+    }
+
+    fn shortcut(&mut self, id: u16) {
+        let Some(shortcut) = self.shortcuts.iter().find(|s| s.id == id) else {
+            return;
+        };
+        let device = &mut self.device;
+        // A key left stuck by an earlier failure would change this combination.
+        device.release_keys();
+        let os = TargetOs::current();
+        if shortcut
+            .modifiers
+            .iter()
+            .all(|m| device.press_key(m.key(os)))
+        {
+            device.press_key(shortcut.key);
+        }
+        device.release_keys();
+    }
+}
+
+/// Adds to the carried fraction and takes out the whole part.
+fn whole(rest: &mut [f64; 2], x: f64, y: f64) -> (i32, i32) {
+    rest[0] += x;
+    rest[1] += y;
+    let out = [rest[0].trunc(), rest[1].trunc()];
+    rest[0] -= out[0];
+    rest[1] -= out[1];
+    (out[0] as i32, out[1] as i32)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use super::*;
+    use crate::config::Shortcut;
+    use crate::input::{InputError, Key, Modifier, MouseButton, TargetOs};
+    use crate::protocol::ButtonState;
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Call {
+        Move(i32, i32),
+        Button(MouseButton, bool),
+        Scroll(i32, i32),
+        Key(Key, bool),
+    }
+
+    #[derive(Default)]
+    struct Shared {
+        /// Every attempted call, including failed ones.
+        calls: Vec<Call>,
+        failing: Vec<Call>,
+    }
+
+    #[derive(Clone, Default)]
+    struct Recorder(Arc<Mutex<Shared>>);
+
+    impl Recorder {
+        fn take(&self) -> Vec<Call> {
+            std::mem::take(&mut self.0.lock().unwrap().calls)
+        }
+
+        fn fail(&self, calls: &[Call]) {
+            self.0.lock().unwrap().failing = calls.to_vec();
+        }
+
+        fn record(&self, call: Call) -> Result<(), InputError> {
+            let mut shared = self.0.lock().unwrap();
+            shared.calls.push(call);
+            if shared.failing.contains(&call) {
+                Err(InputError::Rejected)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    impl InputBackend for Recorder {
+        fn move_rel(&mut self, dx: i32, dy: i32) -> Result<(), InputError> {
+            self.record(Call::Move(dx, dy))
+        }
+        fn button(&mut self, b: MouseButton, down: bool) -> Result<(), InputError> {
+            self.record(Call::Button(b, down))
+        }
+        fn scroll(&mut self, dx: i32, dy: i32) -> Result<(), InputError> {
+            self.record(Call::Scroll(dx, dy))
+        }
+        fn key(&mut self, k: Key, down: bool) -> Result<(), InputError> {
+            self.record(Call::Key(k, down))
+        }
+    }
+
+    struct Rig {
+        engine: InputEngine,
+        rec: Recorder,
+        session: u64,
+        start: Instant,
+    }
+
+    impl Rig {
+        fn new(settings: Settings) -> Self {
+            let rec = Recorder::default();
+            let mut engine = InputEngine::new(Box::new(rec.clone()), &settings);
+            let session = engine.begin_session();
+            Self {
+                engine,
+                rec,
+                session,
+                start: Instant::now(),
+            }
+        }
+
+        fn at(&mut self, ms: u64, event: ClientEvent) {
+            let now = self.start + Duration::from_millis(ms);
+            self.engine.handle(self.session, &event, now);
+        }
+
+        fn send(&mut self, event: ClientEvent) {
+            self.at(0, event);
+        }
+
+        fn button(&mut self, button: MouseButton, state: ButtonState) {
+            self.send(ClientEvent::Button { button, state });
+        }
+
+        fn moves(&self) -> Vec<(i32, i32)> {
+            self.rec
+                .take()
+                .into_iter()
+                .filter_map(|c| match c {
+                    Call::Move(x, y) => Some((x, y)),
+                    _ => None,
+                })
+                .collect()
+        }
+    }
+
+    fn settings(acceleration: f32) -> Settings {
+        Settings {
+            acceleration,
+            shortcuts: vec![
+                Shortcut {
+                    id: 7,
+                    label: "t".into(),
+                    modifiers: vec![Modifier::Ctrl, Modifier::Shift],
+                    key: Key::KeyT,
+                },
+                Shortcut {
+                    id: 8,
+                    label: "c".into(),
+                    modifiers: vec![Modifier::Primary, Modifier::Primary],
+                    key: Key::KeyC,
+                },
+            ],
+            ..Settings::default()
+        }
+    }
+
+    fn move_x(dx: i16) -> ClientEvent {
+        ClientEvent::Move { dx, dy: 0 }
+    }
+
+    fn total_x(moves: &[(i32, i32)]) -> i32 {
+        moves.iter().map(|m| m.0).sum()
+    }
+
+    const CTRL_DOWN: Call = Call::Key(Key::ControlLeft, true);
+    const CTRL_UP: Call = Call::Key(Key::ControlLeft, false);
+    const SHIFT_DOWN: Call = Call::Key(Key::ShiftLeft, true);
+    const SHIFT_UP: Call = Call::Key(Key::ShiftLeft, false);
+    const T_DOWN: Call = Call::Key(Key::KeyT, true);
+    const T_UP: Call = Call::Key(Key::KeyT, false);
+    const LEFT_DOWN: Call = Call::Button(MouseButton::Left, true);
+    const LEFT_UP: Call = Call::Button(MouseButton::Left, false);
+    const RIGHT_DOWN: Call = Call::Button(MouseButton::Right, true);
+    const RIGHT_UP: Call = Call::Button(MouseButton::Right, false);
+
+    #[test]
+    fn subpixel_accumulates() {
+        let mut rig = Rig::new(settings(0.0));
+        for i in 0..32 {
+            rig.at(i * 16, move_x(1));
+        }
+        let moves = rig.moves();
+        // 32/16 finger px at gain 1.5
+        assert_eq!(total_x(&moves), 3);
+        assert!(moves.iter().all(|&m| m != (0, 0)));
+    }
+
+    #[test]
+    fn slow_negative_motion_is_symmetric() {
+        let run = |dx: i16| {
+            let mut rig = Rig::new(settings(1.0));
+            for i in 0..100 {
+                rig.at(i * 16, ClientEvent::Move { dx, dy: dx });
+            }
+            rig.moves()
+        };
+        let forward = run(3);
+        let back = run(-3);
+        assert!(!forward.is_empty());
+        let mirrored: Vec<_> = back.iter().map(|&(x, y)| (-x, -y)).collect();
+        assert_eq!(forward, mirrored);
+    }
+
+    #[test]
+    fn accel_zero_is_linear() {
+        for interval in [6, 16, 50] {
+            let mut rig = Rig::new(settings(0.0));
+            for i in 0..10 {
+                rig.at(i * interval, move_x(160));
+                rig.at(i * interval, move_x(1600));
+            }
+            assert_eq!(total_x(&rig.moves()), 10 * (15 + 150));
+        }
+    }
+
+    #[test]
+    fn pointer_speed_scales_movement() {
+        let mut rig = Rig::new(Settings {
+            pointer_speed: 2.0,
+            ..settings(0.0)
+        });
+        rig.send(ClientEvent::Move { dx: 160, dy: -320 });
+        assert_eq!(rig.moves(), [(30, -60)]);
+    }
+
+    #[test]
+    fn accel_monotonic_and_bounded() {
+        let tuning = Tuning::default();
+        for acceleration in [0.0, 0.3, 1.0] {
+            let mut previous = 0.0;
+            for step in 0..2000 {
+                let gain = tuning.accel(f64::from(step) * 0.01, acceleration);
+                assert!(gain >= previous);
+                assert!(gain <= tuning.accel_fast);
+                previous = gain;
+            }
+        }
+        assert_eq!(tuning.accel(0.0, 0.0), 1.0);
+        assert_eq!(tuning.accel(100.0, 0.0), 1.0);
+        assert!((tuning.accel(0.0, 1.0) - 0.6).abs() < 1e-9);
+        assert!((tuning.accel(100.0, 1.0) - tuning.accel_fast).abs() < 1e-9);
+    }
+
+    #[test]
+    fn fast_motion_gets_more_gain_than_slow() {
+        let run = |dx: i16| {
+            let mut rig = Rig::new(settings(1.0));
+            for i in 0..50 {
+                rig.at(i * 16, move_x(dx));
+            }
+            f64::from(total_x(&rig.moves())) / (50.0 * f64::from(dx) / 16.0)
+        };
+        assert!(run(8) < 1.0, "slow gain {}", run(8));
+        assert!(run(640) > 3.0, "fast gain {}", run(640));
+    }
+
+    #[test]
+    fn burst_does_not_spike() {
+        // Packets delivered all at once count as 6ms apart, not as infinitely fast.
+        let run = |interval: u64| {
+            let mut rig = Rig::new(settings(1.0));
+            for i in 0..20 {
+                rig.at(i * interval, move_x(64));
+            }
+            rig.moves()
+        };
+        assert_eq!(run(0), run(6));
+    }
+
+    #[test]
+    fn long_intervals_are_capped() {
+        let run = |interval: u64| {
+            let mut rig = Rig::new(settings(1.0));
+            for i in 0..20 {
+                rig.at(i * interval, move_x(640));
+            }
+            rig.moves()
+        };
+        assert_eq!(run(90), run(50));
+    }
+
+    #[test]
+    fn gap_resets_speed() {
+        let mut fresh = Rig::new(settings(1.0));
+        fresh.send(move_x(160));
+        let expected = fresh.moves();
+
+        let mut rig = Rig::new(settings(1.0));
+        for i in 0..20 {
+            rig.at(i * 8, move_x(1600));
+        }
+        rig.moves();
+        rig.at(500, move_x(160));
+        let got = rig.moves();
+        // The leftover fraction from before the gap may add one pixel.
+        assert!(
+            (total_x(&got) - total_x(&expected)).abs() <= 1,
+            "{got:?} {expected:?}"
+        );
+    }
+
+    #[test]
+    fn natural_scroll_flips_sign() {
+        let run = |natural_scroll: bool| {
+            let mut rig = Rig::new(Settings {
+                natural_scroll,
+                ..settings(0.0)
+            });
+            rig.send(ClientEvent::Scroll { dx: 160, dy: 320 });
+            rig.rec.take()
+        };
+        // 2 wheel units per finger px
+        assert_eq!(run(true), [Call::Scroll(-20, 40)]);
+        assert_eq!(run(false), [Call::Scroll(20, -40)]);
+    }
+
+    #[test]
+    fn scroll_accumulates_apart_from_movement() {
+        let mut rig = Rig::new(Settings {
+            scroll_speed: 0.5,
+            ..settings(0.0)
+        });
+        for _ in 0..15 {
+            rig.send(ClientEvent::Scroll { dx: 0, dy: 1 });
+            rig.send(move_x(1));
+        }
+        assert_eq!(
+            rig.rec
+                .take()
+                .iter()
+                .filter(|c| matches!(c, Call::Scroll(..)))
+                .count(),
+            0
+        );
+        rig.send(ClientEvent::Scroll { dx: 0, dy: 1 });
+        assert_eq!(rig.rec.take(), [Call::Scroll(0, 1)]);
+    }
+
+    #[test]
+    fn applied_settings_take_effect() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.engine.apply_settings(&Settings {
+            pointer_speed: 3.0,
+            shortcuts: Vec::new(),
+            ..settings(0.0)
+        });
+        rig.send(move_x(160));
+        rig.send(ClientEvent::Shortcut { id: 7 });
+        assert_eq!(rig.rec.take(), [Call::Move(45, 0)]);
+    }
+
+    #[test]
+    fn duplicate_down_sent_once() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.button(MouseButton::Left, ButtonState::Down);
+        rig.button(MouseButton::Left, ButtonState::Down);
+        rig.button(MouseButton::Left, ButtonState::Up);
+        rig.button(MouseButton::Left, ButtonState::Up);
+        rig.button(MouseButton::Right, ButtonState::Up);
+        assert_eq!(rig.rec.take(), [LEFT_DOWN, LEFT_UP]);
+    }
+
+    #[test]
+    fn click_is_down_up_and_ignored_while_held() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.button(MouseButton::Right, ButtonState::Click);
+        assert_eq!(rig.rec.take(), [RIGHT_DOWN, RIGHT_UP]);
+        rig.button(MouseButton::Left, ButtonState::Down);
+        rig.button(MouseButton::Left, ButtonState::Click);
+        assert_eq!(rig.rec.take(), [LEFT_DOWN]);
+    }
+
+    #[test]
+    fn shortcut_order() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.send(ClientEvent::Shortcut { id: 7 });
+        assert_eq!(
+            rig.rec.take(),
+            [CTRL_DOWN, SHIFT_DOWN, T_DOWN, T_UP, SHIFT_UP, CTRL_UP]
+        );
+        rig.engine.release_all();
+        assert_eq!(rig.rec.take(), []);
+    }
+
+    #[test]
+    fn repeated_modifier_is_pressed_once() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.send(ClientEvent::Shortcut { id: 8 });
+        let primary = Modifier::Primary.key(TargetOs::current());
+        assert_eq!(
+            rig.rec.take(),
+            [
+                Call::Key(primary, true),
+                Call::Key(Key::KeyC, true),
+                Call::Key(Key::KeyC, false),
+                Call::Key(primary, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn unknown_shortcut_and_pong_do_nothing() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.send(ClientEvent::Shortcut { id: 999 });
+        rig.send(ClientEvent::Pong { timestamp: 1 });
+        rig.send(ClientEvent::Move { dx: 0, dy: 0 });
+        assert_eq!(rig.rec.take(), []);
+    }
+
+    #[test]
+    fn failed_shortcut_releases_modifiers() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.rec.fail(&[T_DOWN]);
+        rig.send(ClientEvent::Shortcut { id: 7 });
+        assert_eq!(
+            rig.rec.take(),
+            [CTRL_DOWN, SHIFT_DOWN, T_DOWN, SHIFT_UP, CTRL_UP]
+        );
+
+        rig.rec.fail(&[SHIFT_DOWN]);
+        rig.send(ClientEvent::Shortcut { id: 7 });
+        assert_eq!(rig.rec.take(), [CTRL_DOWN, SHIFT_DOWN, CTRL_UP]);
+
+        rig.engine.release_all();
+        assert_eq!(rig.rec.take(), []);
+    }
+
+    #[test]
+    fn stuck_modifier_is_retried_before_the_next_shortcut() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.rec.fail(&[CTRL_UP]);
+        rig.send(ClientEvent::Shortcut { id: 7 });
+        rig.rec.take();
+        rig.rec.fail(&[]);
+        rig.send(ClientEvent::Shortcut { id: 7 });
+        assert_eq!(
+            rig.rec.take(),
+            [CTRL_UP, CTRL_DOWN, SHIFT_DOWN, T_DOWN, T_UP, SHIFT_UP, CTRL_UP]
+        );
+    }
+
+    #[test]
+    fn release_all_releases_buttons_and_modifiers() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.button(MouseButton::Left, ButtonState::Down);
+        rig.button(MouseButton::Right, ButtonState::Down);
+        rig.rec.fail(&[SHIFT_UP, CTRL_UP]);
+        rig.send(ClientEvent::Shortcut { id: 7 });
+        rig.rec.take();
+
+        // One failure must not stop the others.
+        rig.rec.fail(&[LEFT_UP, SHIFT_UP]);
+        rig.engine.release_all();
+        assert_eq!(rig.rec.take(), [LEFT_UP, RIGHT_UP, SHIFT_UP, CTRL_UP]);
+
+        rig.rec.fail(&[]);
+        rig.engine.release_all();
+        assert_eq!(rig.rec.take(), [LEFT_UP, SHIFT_UP]);
+        rig.engine.release_all();
+        assert_eq!(rig.rec.take(), []);
+    }
+
+    #[test]
+    fn failed_up_stays_held_and_failed_down_does_not() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.rec.fail(&[LEFT_UP]);
+        rig.button(MouseButton::Left, ButtonState::Click);
+        assert_eq!(rig.rec.take(), [LEFT_DOWN, LEFT_UP]);
+        rig.rec.fail(&[]);
+        rig.engine.release_all();
+        assert_eq!(rig.rec.take(), [LEFT_UP]);
+
+        rig.rec.fail(&[LEFT_DOWN]);
+        rig.button(MouseButton::Left, ButtonState::Click);
+        rig.button(MouseButton::Left, ButtonState::Down);
+        rig.engine.release_all();
+        assert_eq!(rig.rec.take(), [LEFT_DOWN, LEFT_DOWN]);
+    }
+
+    #[test]
+    fn stale_session_ignored() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.button(MouseButton::Left, ButtonState::Down);
+        let old = rig.session;
+        rig.session = rig.engine.begin_session();
+        assert_ne!(old, rig.session);
+        assert_eq!(rig.rec.take(), [LEFT_DOWN, LEFT_UP]);
+
+        rig.button(MouseButton::Right, ButtonState::Down);
+        rig.rec.take();
+        rig.engine.handle(old, &move_x(160), rig.start);
+        rig.engine.end_session(old);
+        assert_eq!(rig.rec.take(), []);
+
+        rig.engine.end_session(rig.session);
+        assert_eq!(rig.rec.take(), [RIGHT_UP]);
+        rig.send(move_x(160));
+        rig.button(MouseButton::Left, ButtonState::Down);
+        assert_eq!(rig.rec.take(), []);
+    }
+
+    #[test]
+    fn new_session_starts_without_leftover_fraction() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.send(move_x(10));
+        rig.session = rig.engine.begin_session();
+        rig.send(move_x(1));
+        assert_eq!(rig.rec.take(), []);
+    }
+}

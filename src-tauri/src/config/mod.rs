@@ -1,0 +1,471 @@
+mod shortcuts;
+
+use std::collections::HashSet;
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::net::Ipv4Addr;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+pub use shortcuts::{default_shortcuts, Shortcut};
+
+use crate::input::TargetOs;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BarPosition {
+    Top,
+    Bottom,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Orientation {
+    Auto,
+    Portrait,
+    Landscape,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Settings {
+    pub pointer_speed: f32,
+    pub acceleration: f32,
+    pub scroll_speed: f32,
+    pub natural_scroll: bool,
+    pub tap_click: bool,
+    pub drag_lock: bool,
+    pub show_buttons: bool,
+    pub show_shortcut_bar: bool,
+    pub shortcut_bar_position: BarPosition,
+    pub orientation: Orientation,
+    pub haptics: bool,
+    pub shortcuts: Vec<Shortcut>,
+    pub preferred_ip: Option<Ipv4Addr>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            pointer_speed: 1.0,
+            acceleration: 0.5,
+            scroll_speed: 1.0,
+            natural_scroll: true,
+            tap_click: true,
+            drag_lock: true,
+            show_buttons: false,
+            show_shortcut_bar: false,
+            shortcut_bar_position: BarPosition::Bottom,
+            orientation: Orientation::Auto,
+            haptics: true,
+            shortcuts: default_shortcuts(TargetOs::current()),
+            preferred_ip: None,
+        }
+    }
+}
+
+const MAX_SHORTCUTS: usize = 24;
+const MAX_LABEL_CHARS: usize = 20;
+const SPEED_RANGE: (f32, f32) = (0.2, 5.0);
+const ACCELERATION_RANGE: (f32, f32) = (0.0, 1.0);
+
+impl Settings {
+    /// Brings values from a file or the UI into range.
+    pub fn sanitized(mut self) -> Self {
+        let default = Self::default();
+        let clamp = |value: f32, (low, high): (f32, f32), fallback: f32| {
+            if value.is_nan() {
+                fallback
+            } else {
+                value.clamp(low, high)
+            }
+        };
+        self.pointer_speed = clamp(self.pointer_speed, SPEED_RANGE, default.pointer_speed);
+        self.scroll_speed = clamp(self.scroll_speed, SPEED_RANGE, default.scroll_speed);
+        self.acceleration = clamp(self.acceleration, ACCELERATION_RANGE, default.acceleration);
+
+        self.shortcuts.truncate(MAX_SHORTCUTS);
+        let given: HashSet<u16> = self.shortcuts.iter().map(|s| s.id).collect();
+        let mut used = HashSet::new();
+        let mut spare = (1..=u16::MAX).filter(|id| !given.contains(id));
+        for shortcut in &mut self.shortcuts {
+            if !used.insert(shortcut.id) {
+                // Far fewer shortcuts than ids, so there is always a spare one.
+                shortcut.id = spare.next().expect("spare shortcut id");
+            }
+            let label: String = shortcut
+                .label
+                .trim()
+                .chars()
+                .take(MAX_LABEL_CHARS)
+                .collect();
+            shortcut.label = match label.trim_end() {
+                "" => format!("{:?}", shortcut.key),
+                label => label.to_string(),
+            };
+        }
+        self
+    }
+
+    /// The config text frame sent to the phone.
+    pub fn client_config_json(&self) -> String {
+        let config = ClientConfig {
+            kind: "config",
+            show_buttons: self.show_buttons,
+            show_shortcut_bar: self.show_shortcut_bar,
+            shortcut_bar_position: self.shortcut_bar_position,
+            orientation: self.orientation,
+            tap_click: self.tap_click,
+            drag_lock: self.drag_lock,
+            haptics: self.haptics,
+            shortcuts: self
+                .shortcuts
+                .iter()
+                .map(|s| ClientShortcut {
+                    id: s.id,
+                    label: &s.label,
+                })
+                .collect(),
+        };
+        serde_json::to_string(&config).expect("plain data serializes")
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClientConfig<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    show_buttons: bool,
+    show_shortcut_bar: bool,
+    shortcut_bar_position: BarPosition,
+    orientation: Orientation,
+    tap_click: bool,
+    drag_lock: bool,
+    haptics: bool,
+    shortcuts: Vec<ClientShortcut<'a>>,
+}
+
+#[derive(Serialize)]
+struct ClientShortcut<'a> {
+    id: u16,
+    label: &'a str,
+}
+
+pub struct SettingsStore {
+    path: PathBuf,
+}
+
+impl SettingsStore {
+    /// An unreadable file is set aside as `.bak` and defaults are used.
+    pub fn load(path: impl Into<PathBuf>) -> (Self, Settings) {
+        let path = path.into();
+        let settings = match fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<Settings>(&bytes) {
+                Ok(settings) => settings.sanitized(),
+                Err(_) => {
+                    // Defaults are still usable if the copy cannot be kept.
+                    let _ = fs::rename(&path, with_suffix(&path, ".bak"));
+                    Settings::default()
+                }
+            },
+            Err(_) => Settings::default(),
+        };
+        (Self { path }, settings)
+    }
+
+    /// Replaces the file in one step, so a crash cannot leave half of it.
+    pub fn save(&self, settings: &Settings) -> io::Result<()> {
+        if let Some(dir) = self.path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let temp = with_suffix(&self.path, ".tmp");
+        let mut file = File::create(&temp)?;
+        file.write_all(&serde_json::to_vec_pretty(settings)?)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temp, &self.path)
+    }
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use serde_json::{json, Value};
+
+    use super::*;
+    use crate::input::{Key, Modifier};
+
+    /// A fresh directory removed on drop.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            static COUNT: AtomicU32 = AtomicU32::new(0);
+            let n = COUNT.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!("pocketpad-{}-{n}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn files(&self) -> Vec<String> {
+            let mut names: Vec<String> = fs::read_dir(&self.0)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn changed() -> Settings {
+        Settings {
+            pointer_speed: 2.5,
+            acceleration: 0.25,
+            scroll_speed: 0.4,
+            natural_scroll: false,
+            tap_click: false,
+            drag_lock: false,
+            show_buttons: true,
+            show_shortcut_bar: true,
+            shortcut_bar_position: BarPosition::Top,
+            orientation: Orientation::Landscape,
+            haptics: false,
+            shortcuts: vec![shortcut(3, "閉じる", Key::KeyW)],
+            preferred_ip: Some(Ipv4Addr::new(192, 168, 1, 20)),
+        }
+    }
+
+    fn shortcut(id: u16, label: &str, key: Key) -> Shortcut {
+        Shortcut {
+            id,
+            label: label.into(),
+            modifiers: vec![Modifier::Primary],
+            key,
+        }
+    }
+
+    #[test]
+    fn saves_and_loads_the_same_settings() {
+        let dir = TempDir::new();
+        let path = dir.0.join("sub").join("settings.json");
+        let (store, first) = SettingsStore::load(&path);
+        assert_eq!(first, Settings::default());
+        store.save(&Settings::default()).unwrap();
+        store.save(&changed()).unwrap();
+        assert_eq!(SettingsStore::load(&path).1, changed());
+        let names: Vec<_> = fs::read_dir(dir.0.join("sub")).unwrap().collect();
+        assert_eq!(names.len(), 1, "temp file left behind");
+    }
+
+    #[test]
+    fn file_uses_camel_case_and_code_names() {
+        let value = serde_json::to_value(changed()).unwrap();
+        assert_eq!(value["pointerSpeed"], json!(2.5));
+        assert_eq!(value["showShortcutBar"], json!(true));
+        assert_eq!(value["shortcutBarPosition"], json!("top"));
+        assert_eq!(value["orientation"], json!("landscape"));
+        assert_eq!(value["preferredIp"], json!("192.168.1.20"));
+        assert_eq!(
+            value["shortcuts"][0],
+            json!({"id": 3, "label": "閉じる", "modifiers": ["primary"], "key": "KeyW"})
+        );
+    }
+
+    #[test]
+    fn missing_fields_take_defaults() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        fs::write(&path, r#"{"pointerSpeed": 2}"#).unwrap();
+        let expected = Settings {
+            pointer_speed: 2.0,
+            ..Settings::default()
+        };
+        assert_eq!(SettingsStore::load(&path).1, expected);
+        assert_eq!(dir.files(), ["settings.json"]);
+    }
+
+    #[test]
+    fn corrupt_file_gives_defaults_and_is_kept() {
+        for broken in [
+            &b"{\"pointerSpeed\": "[..],
+            b"\xff\xfe",
+            br#"{"shortcuts":[{"id":1,"label":"x","modifiers":[],"key":"Nope"}]}"#,
+        ] {
+            let dir = TempDir::new();
+            let path = dir.0.join("settings.json");
+            fs::write(&path, broken).unwrap();
+            assert_eq!(SettingsStore::load(&path).1, Settings::default());
+            assert_eq!(dir.files(), ["settings.json.bak"]);
+            assert_eq!(fs::read(dir.0.join("settings.json.bak")).unwrap(), broken);
+        }
+    }
+
+    #[test]
+    fn loaded_values_are_clamped() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        fs::write(&path, r#"{"pointerSpeed": 100, "scrollSpeed": -1}"#).unwrap();
+        let (_, settings) = SettingsStore::load(&path);
+        assert_eq!((settings.pointer_speed, settings.scroll_speed), (5.0, 0.2));
+    }
+
+    #[test]
+    fn clamps_speeds_and_acceleration() {
+        let run = |v: f32| {
+            let s = Settings {
+                pointer_speed: v,
+                scroll_speed: v,
+                acceleration: v,
+                ..Settings::default()
+            }
+            .sanitized();
+            (s.pointer_speed, s.scroll_speed, s.acceleration)
+        };
+        assert_eq!(run(-3.0), (0.2, 0.2, 0.0));
+        assert_eq!(run(9.0), (5.0, 5.0, 1.0));
+        assert_eq!(run(f32::INFINITY), (5.0, 5.0, 1.0));
+        assert_eq!(run(0.5), (0.5, 0.5, 0.5));
+    }
+
+    #[test]
+    fn nan_becomes_default() {
+        let s = Settings {
+            pointer_speed: f32::NAN,
+            scroll_speed: f32::NAN,
+            acceleration: f32::NAN,
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(s, Settings::default());
+    }
+
+    #[test]
+    fn labels_are_trimmed_and_never_empty() {
+        let s = Settings {
+            shortcuts: vec![
+                shortcut(1, &"あ".repeat(30), Key::KeyA),
+                shortcut(2, "  ", Key::KeyB),
+                shortcut(3, " 保存 ", Key::KeyS),
+            ],
+            ..Settings::default()
+        }
+        .sanitized();
+        let labels: Vec<_> = s.shortcuts.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(labels, ["あ".repeat(20).as_str(), "KeyB", "保存"]);
+    }
+
+    #[test]
+    fn duplicate_ids_are_reassigned() {
+        let s = Settings {
+            shortcuts: [2, 2, 1, 2].map(|id| shortcut(id, "x", Key::KeyA)).to_vec(),
+            ..Settings::default()
+        }
+        .sanitized();
+        let ids: Vec<_> = s.shortcuts.iter().map(|s| s.id).collect();
+        // The first owner of an id keeps it, so a later unique one is not taken.
+        assert_eq!(ids, [2, 3, 1, 4]);
+    }
+
+    #[test]
+    fn keeps_at_most_24_shortcuts() {
+        let s = Settings {
+            shortcuts: (0..40).map(|id| shortcut(id, "x", Key::KeyA)).collect(),
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(s.shortcuts.len(), 24);
+        assert_eq!(s.shortcuts[23].id, 23);
+    }
+
+    fn summary(os: TargetOs) -> Vec<(u16, String, Vec<Modifier>, Key)> {
+        default_shortcuts(os)
+            .into_iter()
+            .map(|s| (s.id, s.label, s.modifiers, s.key))
+            .collect()
+    }
+
+    fn expected(rows: [(&str, &[Modifier], Key); 11]) -> Vec<(u16, String, Vec<Modifier>, Key)> {
+        (1..)
+            .zip(rows)
+            .map(|(id, (label, m, key))| (id, label.to_string(), m.to_vec(), key))
+            .collect()
+    }
+
+    #[test]
+    fn windows_presets() {
+        use Modifier::{Alt, Ctrl, Meta, Primary};
+        assert_eq!(
+            summary(TargetOs::Windows),
+            expected([
+                ("コピー", &[Primary], Key::KeyC),
+                ("貼り付け", &[Primary], Key::KeyV),
+                ("元に戻す", &[Primary], Key::KeyZ),
+                ("戻る", &[Alt], Key::ArrowLeft),
+                ("進む", &[Alt], Key::ArrowRight),
+                ("次のタブ", &[Ctrl], Key::Tab),
+                ("アプリ切替", &[Alt], Key::Tab),
+                ("デスクトップ", &[Meta], Key::KeyD),
+                ("音量＋", &[], Key::AudioVolumeUp),
+                ("音量−", &[], Key::AudioVolumeDown),
+                ("再生/停止", &[], Key::MediaPlayPause),
+            ])
+        );
+    }
+
+    #[test]
+    fn mac_presets() {
+        use Modifier::{Ctrl, Primary};
+        assert_eq!(
+            summary(TargetOs::MacOs),
+            expected([
+                ("コピー", &[Primary], Key::KeyC),
+                ("貼り付け", &[Primary], Key::KeyV),
+                ("元に戻す", &[Primary], Key::KeyZ),
+                ("戻る", &[Primary], Key::BracketLeft),
+                ("進む", &[Primary], Key::BracketRight),
+                ("次のタブ", &[Ctrl], Key::Tab),
+                ("アプリ切替", &[Primary], Key::Tab),
+                ("デスクトップ", &[], Key::F11),
+                ("音量＋", &[], Key::AudioVolumeUp),
+                ("音量−", &[], Key::AudioVolumeDown),
+                ("再生/停止", &[], Key::MediaPlayPause),
+            ])
+        );
+    }
+
+    #[test]
+    fn client_config_has_only_what_the_phone_needs() {
+        let text = changed().client_config_json();
+        let value: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            value,
+            json!({
+                "type": "config",
+                "showButtons": true,
+                "showShortcutBar": true,
+                "shortcutBarPosition": "top",
+                "orientation": "landscape",
+                "tapClick": false,
+                "dragLock": false,
+                "haptics": false,
+                "shortcuts": [{"id": 3, "label": "閉じる"}],
+            })
+        );
+    }
+}
