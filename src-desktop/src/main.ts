@@ -1,7 +1,9 @@
 import * as api from './api';
 import type { AppState } from './api';
+import { createDiagnosis } from './diagnosis';
 import { createShortcutEditor } from './editor';
 import { createGestureSettings } from './gestures';
+import { createHotkeySettings, hotkeyWarning } from './hotkey';
 import { icon } from './icon';
 import { bindControls, createStore, showSettings } from './settings';
 
@@ -10,6 +12,7 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 const form = $<HTMLFormElement>('settings');
 const qr = $<HTMLImageElement>('qr');
 const network = $<HTMLSelectElement>('network');
+const pause = $<HTMLButtonElement>('pause');
 
 let latest: AppState | null = null;
 let failure: string | null = null;
@@ -22,7 +25,10 @@ function setText(id: string, text: string) {
 }
 
 function showNotices() {
-  const messages = (latest?.notices ?? []).map((text) => ({ text, kind: 'warning' }));
+  const warnings = [...(latest?.notices ?? [])];
+  const refused = latest && hotkeyWarning(latest);
+  if (refused) warnings.push(refused);
+  const messages = warnings.map((text) => ({ text, kind: 'warning' }));
   if (failure) messages.push({ text: failure, kind: 'error' });
   // Unchanged text must stay, or a screen reader announces it again.
   const signature = JSON.stringify(messages);
@@ -49,15 +55,34 @@ function showConnection(state: AppState) {
   setText('problem-title', problem?.title ?? '');
   setText('problem-detail', problem?.detail ?? '');
 
-  $('status').classList.toggle('connected', status.connected);
-  $('status').classList.toggle('failed', !status.connected && !!problem);
-  setText('status', status.connected ? 'スマホ接続中' : problem ? '接続できません' : '接続待ち');
+  const { connected, paused } = status;
+  $('status').classList.toggle('connected', connected && !paused);
+  $('status').classList.toggle('failed', !connected && !!problem);
+  $('status').classList.toggle('paused', paused && (connected || !problem));
+  setText(
+    'status',
+    !connected && problem
+      ? '接続できません'
+      : paused
+        ? '一時停止中'
+        : connected
+          ? 'スマホ接続中'
+          : '接続待ち',
+  );
+  pause.disabled = false;
+  pause.classList.toggle('primary', paused);
+  const action = paused ? '再開' : '一時停止';
+  if (pause.textContent !== action) pause.textContent = action;
   setText(
     'hint',
-    status.connected
-      ? '別のスマホをつなぐには、\n「切断してQRを更新」を押します。'
+    connected
+      ? paused
+        ? 'スマホの操作はPCに届きません。\n「再開」で元に戻ります。'
+        : '別のスマホをつなぐには、\n「切断してQRを更新」を押します。'
       : url
-        ? 'PCと同じWi-Fiのスマホで\nQRコードを読み取ってください。'
+        ? paused
+          ? 'QRコードで接続できますが、\n「再開」まで操作は届きません。'
+          : 'PCと同じWi-Fiのスマホで\nQRコードを読み取ってください。'
         : '',
   );
   setText('url', url ?? '');
@@ -67,6 +92,7 @@ function showConnection(state: AppState) {
   $('rtt').hidden = !status.connected;
   setText('rtt-median', ms(status.rttMedianMs));
   setText('rtt-p95', ms(status.rttP95Ms));
+  setText('rate', `${status.receiveRate} 回/秒`);
 }
 
 function showNetworks(state: AppState) {
@@ -101,7 +127,9 @@ function render(state: AppState) {
   latest = state;
   showConnection(state);
   showNetworks(state);
+  diagnosis.show(state);
   showSettings(form, state.settings);
+  hotkey.show(state);
   shortcuts.show(state.settings.shortcuts, state.os);
   gestures.show(state.settings.gestures, state.settings.shortcuts, state.os);
   showNotices();
@@ -124,6 +152,13 @@ const shortcuts = createShortcutEditor({
 
 const gestures = createGestureSettings({ change: store.change, record: shortcuts.record });
 
+const hotkey = createHotkeySettings({
+  set: (chosen) => store.run(() => api.setPauseHotkey(chosen)),
+  record: shortcuts.record,
+});
+
+const diagnosis = createDiagnosis();
+
 bindControls(form, store.change);
 network.addEventListener('change', () => {
   const ip = network.value || null;
@@ -131,6 +166,10 @@ network.addEventListener('change', () => {
 });
 network.addEventListener('blur', () => latest && showNetworks(latest));
 $('regenerate').addEventListener('click', () => store.run(api.regenerate));
+pause.addEventListener('click', () => {
+  const paused = !latest?.status.paused;
+  store.run(() => api.setPaused(paused));
+});
 
 async function start() {
   await api.onState(store.receive);

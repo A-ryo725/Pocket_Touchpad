@@ -31,6 +31,7 @@
       <symbol id="i-down" viewBox="0 0 20 20"><path d="m5 7.5 5 5 5-5"/></symbol>
       <symbol id="i-edit" viewBox="0 0 20 20"><path d="m3.5 16.5 1-3.8 8.7-8.7a1.9 1.9 0 0 1 2.8 2.8l-8.7 8.7zM11.8 5.4l2.8 2.8"/></symbol>
       <symbol id="i-delete" viewBox="0 0 20 20"><path d="M3.5 5.5h13M7.5 5.5V4A1.5 1.5 0 0 1 9 2.5h2A1.5 1.5 0 0 1 12.5 4v1.5M5 5.5l.9 10.5a1.5 1.5 0 0 0 1.5 1.4h5.2a1.5 1.5 0 0 0 1.5-1.4L15 5.5M8.5 8.5v5.5m3-5.5v5.5"/></symbol>
+      <symbol id="i-pause" viewBox="0 0 20 20"><path d="M7 4v12M13 4v12"/></symbol>
       <symbol id="i-warning" viewBox="0 0 20 20"><path d="M10 3l7.8 13.5H2.2zM10 8v4M10 14.3h.01"/></symbol>
       <symbol id="i-error" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.5"/><path d="M10 6v5M10 13.8h.01"/></symbol>
     </svg>
@@ -46,7 +47,10 @@
           <p id="problem-detail"></p>
         </div>
       </div>
-      <p id="status" role="status">読み込んでいます</p>
+      <div id="status-row">
+        <p id="status" role="status">読み込んでいます</p>
+        <button type="button" id="pause" disabled>一時停止</button>
+      </div>
       <p id="hint"></p>
       <p id="url"></p>
       <small id="firewall" hidden>ページが開かないときは、ファイアウォールの許可を確認してください。</small>
@@ -59,20 +63,28 @@
           <dt>往復遅延（p95）</dt>
           <dd id="rtt-p95"></dd>
         </div>
+        <div class="wide">
+          <dt>受信回数</dt>
+          <dd id="rate"></dd>
+        </div>
       </dl>
       <div id="controls">
-        <label class="field">
-          使うネットワーク
+        <div class="field">
+          <div class="head">
+            <label for="network">使うネットワーク</label>
+            <button type="button" id="diagnose" aria-haspopup="dialog">つながらないとき</button>
+          </div>
           <span class="combo">
             <select id="network"></select>
             <svg class="icon chevron" aria-hidden="true"><use href="#i-down" /></svg>
           </span>
-        </label>
+        </div>
         <button type="button" id="regenerate"><svg class="icon" aria-hidden="true"><use href="#i-refresh" /></svg>切断してQRを更新</button>
       </div>
       <p class="note">
         このウィンドウは閉じてかまいません。<span><br />PocketPadはタスクトレイで動き続けます。</span>
       </p>
+      <span id="diagnose-note" class="spoken" role="status"></span>
     </section>
 
     <main>
@@ -219,6 +231,22 @@
             </span>
           </label>
         </fieldset>
+
+        <fieldset>
+          <legend>一時停止</legend>
+          <div class="card toggle">
+            <svg class="icon" aria-hidden="true"><use href="#i-pause" /></svg>
+            <span class="text">ホットキー<small id="hotkey-state"></small></span>
+            <button type="button" id="hotkey-key" aria-describedby="hotkey-state"></button>
+            <input
+              type="checkbox"
+              role="switch"
+              id="hotkey-enabled"
+              aria-label="一時停止のホットキーを使う"
+            />
+            <span class="state" aria-hidden="true"></span>
+          </div>
+        </fieldset>
       </form>
 
       <section id="shortcuts">
@@ -230,13 +258,37 @@
           <button type="button" id="reset">初期値に戻す</button>
         </div>
       </section>
+
+      <section id="help" aria-labelledby="help-title">
+        <h2 id="help-title">スマホの誤操作を防ぐ</h2>
+        <p>ホームに戻るなど、ページからは止められない操作は、スマホの機能で固定できます。</p>
+        <details class="card">
+          <summary>iPhone・iPad（アクセスガイド）</summary>
+          <ol>
+            <li>「設定」→「アクセシビリティ」→「アクセスガイド」をオンにします。</li>
+            <li>SafariでPocketPadのページを開き、サイドボタン（機種によりホームボタンかトップボタン）を3回押します。</li>
+            <li>「開始」を押します。</li>
+            <li>終わるときは、もう一度3回押して「終了」を押します。パスコードを聞かれたら入力します。</li>
+          </ol>
+        </details>
+        <details class="card">
+          <summary>Android（画面の固定）</summary>
+          <ol>
+            <li>「設定」の「セキュリティ」で、「画面の固定」（アプリ固定）をオンにします。</li>
+            <li>PocketPadのページを開いてから、最近使ったアプリの一覧を開きます。</li>
+            <li>ブラウザのアプリのアイコンを押します。</li>
+            <li>「固定」を選びます。外し方は、固定したときに画面に表示されます。</li>
+          </ol>
+          <small>名前と場所は、機種により異なります。</small>
+        </details>
+      </section>
     </main>
 
     <dialog id="editor" aria-labelledby="editor-title">
       <form method="dialog">
         <div class="content">
           <h2 id="editor-title"></h2>
-          <label class="field">
+          <label class="field" id="editor-label-field">
             名前
             <input id="editor-label" maxlength="20" autocomplete="off" spellcheck="false" />
           </label>
@@ -245,7 +297,7 @@
             <button type="button" id="record" aria-labelledby="record-caption record"></button>
             <small id="record-hint" role="status"></small>
           </div>
-          <label class="field">
+          <label class="field" id="preset-field">
             押せないキーは一覧から選ぶ
             <span class="combo">
               <select id="preset"></select>
@@ -271,6 +323,34 @@
           <button value="reset" class="primary">初期値に戻す</button>
           <!-- Focused on opening, so that Enter keeps the shortcuts. -->
           <button value="cancel" autofocus>キャンセル</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="diagnosis" aria-labelledby="diagnosis-title">
+      <form method="dialog">
+        <div class="content">
+          <h2 id="diagnosis-title">つながらないとき</h2>
+          <div id="diagnosis-unreached">
+            <p>スマホからのアクセスは、まだ届いていません。順に確認してください。</p>
+            <ol>
+              <li>PCとスマホが、同じWi-Fiにつながっているか確認します。</li>
+              <li>ファイアウォールで、PocketPadを「プライベート ネットワーク」に許可します（「Windows セキュリティ」→「ファイアウォールとネットワーク保護」→「ファイアウォールによるアプリケーションの許可」）。</li>
+              <li>「使うネットワーク」で、Wi-Fiか有線LANを選びます。VPNを使っているときは切ります。変えたら、QRコードを読み直します。</li>
+              <li>公衆Wi-Fiや社内LANは、端末どうしの通信を禁じていることがあります。そのときは、スマホのテザリングにPCをつなぎます。</li>
+            </ol>
+          </div>
+          <div id="diagnosis-reached" hidden>
+            <p>スマホからのアクセスは、PCに届いています。順に試してください。</p>
+            <ol>
+              <li>スマホで、ページを再読み込みします。</li>
+              <li>スマホのカメラで、QRコードをもう一度読み取ります。</li>
+              <li>別のスマホが接続中でないか確認します。「切断してQRを更新」で切り離せます。</li>
+            </ol>
+          </div>
+        </div>
+        <div class="actions">
+          <button value="close" autofocus>閉じる</button>
         </div>
       </form>
     </dialog>

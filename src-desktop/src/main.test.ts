@@ -22,14 +22,24 @@ const state = {
       swipeRight: { type: 'none' },
       tap: { type: 'none' },
     },
+    pauseHotkey: { enabled: true, modifiers: ['ctrl', 'alt'], key: 'KeyP' },
   },
-  status: { connected: false, rttMedianMs: null, rttP95Ms: null },
+  status: {
+    connected: false,
+    paused: false,
+    rttMedianMs: null,
+    rttP95Ms: null,
+    receiveRate: 0,
+    pageReached: false,
+    phoneSeen: false,
+  },
   os: 'windows',
   notices: [],
+  hotkey: { active: true, refused: null },
 } as unknown as AppState;
 
-/** What the app would emit. */
-const app = vi.hoisted(() => ({ emit: (_: unknown) => {} }));
+/** What the app would emit, and what it was asked. */
+const app = vi.hoisted(() => ({ emit: (_: unknown) => {}, paused: [] as boolean[] }));
 
 vi.mock('./api', () => ({
   getState: async () => state,
@@ -40,6 +50,11 @@ vi.mock('./api', () => ({
   updateSettings: async () => state,
   resetShortcuts: async () => state,
   regenerate: async () => state,
+  setPaused: async (paused: boolean) => {
+    app.paused.push(paused);
+    return { ...state, status: { ...state.status, paused } };
+  },
+  setPauseHotkey: async () => state,
   selectIp: async () => {
     throw 'refused';
   },
@@ -72,4 +87,58 @@ it('mentions the firewall only while a phone could be waiting to get through', (
   expect(hint().hidden).toBe(true);
   app.emit(state); // No address, so there is no page to open.
   expect(hint().hidden).toBe(true);
+});
+
+const $ = (id: string) => document.getElementById(id)!;
+const connected = (status: object = {}) => ({
+  ...state,
+  url: 'http://192.168.1.2:47800/?t=abc',
+  status: { ...state.status, connected: true, ...status },
+});
+
+it('pauses and resumes, and shows which it is', async () => {
+  app.emit(connected());
+  const button = $('pause') as HTMLButtonElement;
+  expect(button.textContent).toBe('一時停止');
+
+  button.click();
+  await settle();
+  expect(app.paused).toEqual([true]);
+  app.emit(connected({ paused: true }));
+  expect($('status').textContent).toBe('一時停止中');
+  expect($('status').classList.contains('paused')).toBe(true);
+  expect($('hint').textContent).toContain('届きません');
+  expect(button.textContent).toBe('再開');
+
+  button.click();
+  await settle();
+  expect(app.paused).toEqual([true, false]);
+  app.emit(connected());
+  expect($('status').textContent).toBe('スマホ接続中');
+});
+
+it('says it is paused with no phone there too', () => {
+  app.emit({ ...state, status: { ...state.status, paused: true } });
+  expect($('status').textContent).toBe('一時停止中');
+  expect($('pause').textContent).toBe('再開');
+  app.emit(state);
+  expect($('status').textContent).toBe('接続待ち');
+});
+
+it('shows how much comes from the phone', () => {
+  app.emit(connected({ receiveRate: 118 }));
+  expect($('rate').textContent).toBe('118 回/秒');
+  expect($('rtt').textContent).toContain('受信回数');
+  app.emit(connected());
+  expect($('rate').textContent).toBe('0 回/秒');
+});
+
+it('says at the top that the hotkey was refused', () => {
+  app.emit({
+    ...state,
+    hotkey: { active: false, refused: { modifiers: ['ctrl', 'alt'], key: 'KeyP' } },
+  });
+  expect($('notices').textContent).toContain('Ctrl + Alt + P は登録できませんでした');
+  app.emit(state);
+  expect($('notices').textContent).not.toContain('登録できません');
 });

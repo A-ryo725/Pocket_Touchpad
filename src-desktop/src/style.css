@@ -126,6 +126,7 @@ dialog h2 {
 }
 
 #shortcuts h2,
+#help h2,
 legend {
   padding: 0;
   font-size: 14px;
@@ -451,11 +452,22 @@ input[role='switch'] {
   }
 }
 
+#status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+
+  & button {
+    flex: none;
+  }
+}
+
 #status {
   display: flex;
   align-items: center;
   gap: 10px;
-  margin-top: 4px;
 
   &::before {
     flex: none;
@@ -474,6 +486,18 @@ input[role='switch'] {
   &.failed::before {
     border-color: var(--error);
     background: var(--error);
+  }
+
+  /* The two bars of a pause, so that colour is not all that tells. */
+  &.paused::before {
+    border: 0;
+    border-radius: 0;
+    background: linear-gradient(
+      to right,
+      var(--warning) 3.5px,
+      transparent 0 6.5px,
+      var(--warning) 0
+    );
   }
 }
 
@@ -514,6 +538,19 @@ input[role='switch'] {
     font-weight: 600;
     line-height: 28px;
   }
+
+  /* The receive rate, on one line under the two delays. */
+  & .wide {
+    grid-column: 1 / -1;
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+
+    & dd {
+      font-size: 14px;
+      line-height: 20px;
+    }
+  }
 }
 
 .field {
@@ -526,8 +563,57 @@ input[role='switch'] {
   gap: 10px;
 }
 
+.field .head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+/*
+ * A link until a phone has been kept waiting, then a filled button. Beside a
+ * label, to take no line.
+ */
+#diagnose {
+  min-height: 24px;
+  margin-block: -2px;
+  padding: 0 6px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+
+  &:hover {
+    background: var(--subtle-hover);
+  }
+
+  &:active {
+    background: var(--subtle-pressed);
+  }
+
+  &.attention {
+    background: var(--accent);
+    color: var(--on-accent);
+
+    &:hover {
+      background: var(--accent-hover);
+    }
+  }
+}
+
 #regenerate {
   width: 100%;
+}
+
+/* Read aloud, not shown. */
+.spoken {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .note {
@@ -744,6 +830,48 @@ kbd {
   margin-top: 8px;
 }
 
+/* Help */
+
+#help h2 {
+  margin-block: 24px 8px;
+}
+
+#help p {
+  margin-bottom: 8px;
+  color: var(--text-2);
+}
+
+/* Over `.card`, which lays its parts out in a row. */
+#help details {
+  display: block;
+  min-height: 0;
+  padding: 0 16px;
+
+  & + details {
+    margin-top: 2px;
+  }
+
+  & summary {
+    padding-block: 14px;
+    cursor: default;
+  }
+
+  & ol {
+    margin-bottom: 12px;
+  }
+
+  & small {
+    margin: -4px 0 12px;
+  }
+}
+
+ol {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding-left: 20px;
+}
+
 /* Dialogs */
 
 dialog {
@@ -779,6 +907,46 @@ dialog {
 
 #confirm-reset .content {
   gap: 12px;
+}
+
+/*
+ * Wide, so that the steps fit the smallest window. If they ever do not, they
+ * scroll and the button stays, so that focusing it hides nothing above.
+ */
+#diagnosis {
+  width: min(560px, calc(100vw - 32px));
+
+  &[open] {
+    display: flex;
+    flex-direction: column;
+  }
+
+  & form {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  & .content {
+    overflow-y: auto;
+    padding-block: 20px;
+
+    & > div {
+      display: grid;
+      gap: 12px;
+    }
+  }
+
+  & .actions {
+    flex: none;
+    padding-block: 16px;
+  }
+}
+
+/* One button, at the width each of two has. */
+#diagnosis .actions {
+  grid-auto-columns: calc(50% - 4px);
+  justify-content: end;
 }
 
 /* Kept open so the dialog does not move when a hint appears. */
@@ -972,6 +1140,19 @@ dialog {
       border-color: CanvasText;
       background: CanvasText;
     }
+
+    &.paused::before {
+      background: linear-gradient(
+        to right,
+        CanvasText 3.5px,
+        transparent 0 6.5px,
+        CanvasText 0
+      );
+    }
+  }
+
+  #diagnose.attention {
+    border: 2px solid Highlight;
   }
 
   :focus-visible,

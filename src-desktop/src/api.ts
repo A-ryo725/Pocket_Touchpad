@@ -21,6 +21,16 @@ export type GestureName = 'swipeUp' | 'swipeDown' | 'swipeLeft' | 'swipeRight' |
 /** What three fingers do. */
 export type Gestures = Record<GestureName, GestureAction>;
 
+export interface KeyCombo {
+  modifiers: Modifier[];
+  /** A `KeyboardEvent.code` name. */
+  key: string;
+}
+
+export interface PauseHotkey extends KeyCombo {
+  enabled: boolean;
+}
+
 export interface Settings {
   pointerSpeed: number;
   acceleration: number;
@@ -38,6 +48,7 @@ export interface Settings {
   gestures: Gestures;
   shortcuts: Shortcut[];
   preferredIp: string | null;
+  pauseHotkey: PauseHotkey;
 }
 
 export interface Candidate {
@@ -53,9 +64,19 @@ export interface AppState {
   candidates: Candidate[];
   problem: { title: string; detail: string } | null;
   settings: Settings;
-  status: { connected: boolean; rttMedianMs: number | null; rttP95Ms: number | null };
+  status: {
+    connected: boolean;
+    paused: boolean;
+    rttMedianMs: number | null;
+    rttP95Ms: number | null;
+    /** Input frames a second. */
+    receiveRate: number;
+    pageReached: boolean;
+    phoneSeen: boolean;
+  };
   os: Os;
   notices: string[];
+  hotkey: { active: boolean; refused: KeyCombo | null };
 }
 
 export const getState = () => invoke<AppState>('get_state');
@@ -64,5 +85,8 @@ export const updateSettings = (settings: Settings) =>
 export const resetShortcuts = () => invoke<AppState>('reset_shortcuts');
 export const regenerate = () => invoke<AppState>('regenerate');
 export const selectIp = (ip: string | null) => invoke<AppState>('select_ip', { ip });
+export const setPaused = (paused: boolean) => invoke<AppState>('set_paused', { paused });
+export const setPauseHotkey = (hotkey: PauseHotkey) =>
+  invoke<AppState>('set_pause_hotkey', { hotkey });
 export const onState = (handler: (state: AppState) => void) =>
   listen<AppState>('state', (event) => handler(event.payload));

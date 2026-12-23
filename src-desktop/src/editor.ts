@@ -16,6 +16,14 @@ import {
 /** A combination with the name the user gave it. */
 export type Named = Combo & { label: string };
 
+/** What the dialog asks for, if not a named combination. */
+export interface RecordOptions {
+  /** Only the keys: no name, and no list of combinations to send. */
+  keysOnly?: boolean;
+  /** Why a pressed combination will not do, or null. */
+  reject?(combo: Combo): string | null;
+}
+
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 export interface EditorOptions {
@@ -41,6 +49,7 @@ export function createShortcutEditor(options: EditorOptions) {
   /** Takes what the open dialog saves. */
   let done: (saved: Named) => void = () => {};
   let combo: Combo | null = null;
+  let reject: RecordOptions['reject'];
   let recording = false;
   /** The key whose press recording took, so its release is taken too. */
   let taken: string | null = null;
@@ -104,8 +113,16 @@ export function createShortcutEditor(options: EditorOptions) {
     showCombo();
   }
 
-  function open(title: string, initial: Named | null, save: (saved: Named) => void) {
+  function open(
+    title: string,
+    initial: Named | null,
+    save: (saved: Named) => void,
+    { keysOnly = false, reject: refuse }: RecordOptions = {},
+  ) {
     done = save;
+    reject = refuse;
+    $('editor-label-field').hidden = keysOnly;
+    $('preset-field').hidden = keysOnly;
     combo = initial && { modifiers: initial.modifiers, key: initial.key };
     label.value = initial?.label ?? '';
     $('editor-title').textContent = title;
@@ -116,7 +133,7 @@ export function createShortcutEditor(options: EditorOptions) {
     dialog.returnValue = '';
     stopRecording();
     dialog.showModal();
-    label.focus();
+    (keysOnly ? record : label).focus();
   }
 
   /** Adds a shortcut to the list, or changes one in it. */
@@ -163,6 +180,11 @@ export function createShortcutEditor(options: EditorOptions) {
     if (event.code === 'Escape' && held.length === 0) return stopRecording();
     const pressed = fromKeyboardEvent(event);
     if (pressed) {
+      const refusal = reject?.(pressed);
+      if (refusal) {
+        hint.textContent = refusal;
+        return;
+      }
       combo = pressed;
       return stopRecording();
     }
