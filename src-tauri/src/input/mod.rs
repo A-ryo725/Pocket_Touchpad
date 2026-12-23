@@ -17,6 +17,8 @@ pub enum InputError {
     Unsupported,
     /// The OS refused the event.
     Rejected,
+    /// The OS took only the start of a batch, so a key may be left down.
+    Partial,
 }
 
 impl fmt::Display for InputError {
@@ -24,6 +26,7 @@ impl fmt::Display for InputError {
         f.write_str(match self {
             Self::Unsupported => "このOSの入力操作には対応していません",
             Self::Rejected => "OSが入力操作を受け付けませんでした",
+            Self::Partial => "OSが入力操作の一部しか受け付けませんでした",
         })
     }
 }
@@ -36,6 +39,10 @@ pub trait InputBackend: Send {
     /// 120 is one notch, +y is wheel up, +x is right.
     fn scroll(&mut self, dx: i32, dy: i32) -> Result<(), InputError>;
     fn key(&mut self, k: Key, down: bool) -> Result<(), InputError>;
+    /// One step of zooming, 120 to a wheel notch and + to zoom in. The primary
+    /// modifier is pressed and released within the call, with nothing able to
+    /// come between; after `Partial` it may still be down.
+    fn zoom(&mut self, delta: i32) -> Result<(), InputError>;
 }
 
 /// The real input backend of this OS.

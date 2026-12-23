@@ -17,6 +17,26 @@ pub enum ButtonState {
     Click,
 }
 
+/// A three finger gesture, numbered as `0x04` sends it. 0 is the pinch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gesture {
+    SwipeUp = 1,
+    SwipeDown,
+    SwipeLeft,
+    SwipeRight,
+    Tap,
+}
+
+impl Gesture {
+    pub const ALL: [Self; 5] = [
+        Self::SwipeUp,
+        Self::SwipeDown,
+        Self::SwipeLeft,
+        Self::SwipeRight,
+        Self::Tap,
+    ];
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClientEvent {
     Move {
@@ -30,6 +50,13 @@ pub enum ClientEvent {
     Scroll {
         dx: i16,
         dy: i16,
+    },
+    /// ln(finger spacing now / spacing last sent) x 1000; positive zooms in.
+    Pinch {
+        value: i16,
+    },
+    Gesture {
+        gesture: Gesture,
     },
     Pong {
         timestamp: u32,
@@ -50,8 +77,11 @@ pub enum DecodeError {
 const MOVE: u8 = 0x01;
 const BUTTON: u8 = 0x02;
 const SCROLL: u8 = 0x03;
+const GESTURE: u8 = 0x04;
 const PING: u8 = 0x05;
 const SHORTCUT: u8 = 0x06;
+/// The gesture id of a pinch.
+const PINCH: u8 = 0;
 
 pub fn decode(frame: &[u8]) -> Result<ClientEvent, DecodeError> {
     let (&kind, payload) = frame.split_first().ok_or(DecodeError::Empty)?;
@@ -82,6 +112,17 @@ pub fn decode(frame: &[u8]) -> Result<ClientEvent, DecodeError> {
             };
             Ok(ClientEvent::Button { button, state })
         }
+        GESTURE => {
+            let [id, lo, hi] = exact(payload)?;
+            let value = i16::from_le_bytes([lo, hi]);
+            if id == PINCH {
+                return Ok(ClientEvent::Pinch { value });
+            }
+            match Gesture::ALL.into_iter().find(|&g| g as u8 == id) {
+                Some(gesture) if value == 0 => Ok(ClientEvent::Gesture { gesture }),
+                _ => Err(DecodeError::Value),
+            }
+        }
         PING => Ok(ClientEvent::Pong {
             timestamp: u32::from_le_bytes(exact(payload)?),
         }),
@@ -98,6 +139,11 @@ pub fn encode(ev: &ClientEvent) -> ([u8; 5], usize) {
         ClientEvent::Move { dx, dy } => (MOVE, pair(dx, dy), 5),
         ClientEvent::Scroll { dx, dy } => (SCROLL, pair(dx, dy), 5),
         ClientEvent::Button { button, state } => (BUTTON, [button as u8, state as u8, 0, 0], 3),
+        ClientEvent::Pinch { value } => {
+            let [lo, hi] = value.to_le_bytes();
+            (GESTURE, [PINCH, lo, hi, 0], 4)
+        }
+        ClientEvent::Gesture { gesture } => (GESTURE, [gesture as u8, 0, 0, 0], 4),
         ClientEvent::Pong { timestamp } => (PING, timestamp.to_le_bytes(), 5),
         ClientEvent::Shortcut { id } => {
             let [lo, hi] = id.to_le_bytes();
@@ -155,6 +201,12 @@ mod tests {
         for id in [0, 258, u16::MAX] {
             all.push(ClientEvent::Shortcut { id });
         }
+        for value in [0, 693, -693, i16::MIN, i16::MAX] {
+            all.push(ClientEvent::Pinch { value });
+        }
+        for gesture in Gesture::ALL {
+            all.push(ClientEvent::Gesture { gesture });
+        }
         all
     }
 
@@ -168,7 +220,15 @@ mod tests {
 
     #[test]
     fn exact_bytes_are_little_endian() {
-        let cases: [(&[u8], ClientEvent); 7] = [
+        let cases: [(&[u8], ClientEvent); 10] = [
+            (&[4, 0, 0xb5, 0x02], ClientEvent::Pinch { value: 693 }),
+            (&[4, 0, 0x00, 0x80], ClientEvent::Pinch { value: i16::MIN }),
+            (
+                &[4, 5, 0, 0],
+                ClientEvent::Gesture {
+                    gesture: Gesture::Tap,
+                },
+            ),
             (
                 &[1, 0xff, 0xff, 0x2c, 0x01],
                 ClientEvent::Move { dx: -1, dy: 300 },
@@ -230,11 +290,23 @@ mod tests {
 
     #[test]
     fn rejects_unknown_types_and_bad_values() {
-        for kind in [0x00, 0x04, 0x07, 0xff] {
+        for kind in [0x00, 0x07, 0xff] {
             assert_eq!(decode(&[kind, 0, 0]), Err(DecodeError::UnknownType));
         }
         assert_eq!(decode(&[2, 5, 0]), Err(DecodeError::Value));
         assert_eq!(decode(&[2, 0xff, 0]), Err(DecodeError::Value));
         assert_eq!(decode(&[2, 0, 3]), Err(DecodeError::Value));
+    }
+
+    #[test]
+    fn gestures_are_numbered_one_to_five_and_carry_no_value() {
+        assert_eq!(Gesture::ALL.map(|g| g as u8), [1, 2, 3, 4, 5]);
+        for id in [6, 0xff] {
+            assert_eq!(decode(&[4, id, 0, 0]), Err(DecodeError::Value));
+        }
+        for id in 1..=5 {
+            assert_eq!(decode(&[4, id, 1, 0]), Err(DecodeError::Value));
+            assert_eq!(decode(&[4, id, 0, 1]), Err(DecodeError::Value));
+        }
     }
 }

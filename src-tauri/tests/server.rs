@@ -24,6 +24,7 @@ enum Call {
     Button(MouseButton, bool),
     Scroll(i32, i32),
     Key(Key, bool),
+    Zoom(i32),
 }
 
 const LEFT_DOWN: Call = Call::Button(MouseButton::Left, true);
@@ -71,6 +72,9 @@ impl InputBackend for Recorder {
     }
     fn key(&mut self, k: Key, down: bool) -> Result<(), InputError> {
         self.record(Call::Key(k, down))
+    }
+    fn zoom(&mut self, delta: i32) -> Result<(), InputError> {
+        self.record(Call::Zoom(delta))
     }
 }
 
@@ -256,6 +260,40 @@ async fn config_pushed_on_connect_and_change() {
     // The engine follows the new settings too: 1 px down is no longer natural.
     send(&mut socket, &[3, 0, 0, 16, 0]).await;
     assert_eq!(server.call().await, Call::Scroll(0, -2));
+}
+
+#[tokio::test]
+async fn pinch_and_gestures_reach_the_backend_and_the_config() {
+    let mut server = start().await;
+    let mut socket = server.connect("a").await;
+    let config = next_config(&mut socket).await;
+    assert_eq!(config["pinchZoom"], true);
+    assert_eq!(config["gestures"], serde_json::json!([1, 2, 3, 4, 5]));
+
+    // Unknown ids and values are dropped, and the session carries on.
+    send(&mut socket, &[4, 6, 0, 0]).await;
+    send(&mut socket, &[4, 5, 1, 0]).await;
+    // ln 2 x 1000, one over, is five notches.
+    send(&mut socket, &[4, 0, 0xb6, 0x02]).await;
+    for _ in 0..5 {
+        assert_eq!(server.call().await, Call::Zoom(120));
+    }
+    send(&mut socket, &[4, 5, 0, 0]).await;
+    for down in [true, false] {
+        assert_eq!(server.call().await, Call::Button(MouseButton::Middle, down));
+    }
+    send(&mut socket, &[4, 2, 0, 0]).await;
+    for call in [
+        Call::Key(Key::MetaLeft, true),
+        Call::Key(Key::KeyD, true),
+        Call::Key(Key::KeyD, false),
+        Call::Key(Key::MetaLeft, false),
+    ] {
+        // The default gestures of macOS are other keys.
+        if !cfg!(target_os = "macos") {
+            assert_eq!(server.call().await, call);
+        }
+    }
 }
 
 #[tokio::test]

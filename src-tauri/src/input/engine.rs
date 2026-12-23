@@ -1,8 +1,8 @@
 use std::time::{Duration, Instant};
 
-use super::{InputBackend, Key, MouseButton, TargetOs};
-use crate::config::{Settings, Shortcut};
-use crate::protocol::{ButtonState, ClientEvent};
+use super::{InputBackend, InputError, Key, Modifier, MouseButton, TargetOs};
+use crate::config::{Action, Gestures, Settings, Shortcut};
+use crate::protocol::{ButtonState, ClientEvent, Gesture};
 
 /// Feel of the pointer and scroll. Speeds are finger CSS px per ms.
 #[derive(Clone, Copy, Debug)]
@@ -34,6 +34,14 @@ pub struct Tuning {
     pub scroll_accel_fast: f64,
     pub scroll_speed_slow: f64,
     pub scroll_speed_fast: f64,
+    /// Wheel units for fingers moving twice as far apart. The zoom speed, like
+    /// the scroll speed settings, is none of its business.
+    pub zoom_units_per_doubling: f64,
+    /// Ctrl+wheel is sent this much at a time: a whole notch, as some programs
+    /// zoom one step for every turn however small.
+    pub zoom_step: i32,
+    /// A pause this long drops what was short of a step.
+    pub zoom_reset: Duration,
 }
 
 impl Default for Tuning {
@@ -53,6 +61,9 @@ impl Default for Tuning {
             scroll_accel_fast: 2.2,
             scroll_speed_slow: 0.1,
             scroll_speed_fast: 2.0,
+            zoom_units_per_doubling: 600.0,
+            zoom_step: 120,
+            zoom_reset: Duration::from_millis(300),
         }
     }
 }
@@ -82,6 +93,8 @@ fn smoothstep(value: f64, low: f64, high: f64) -> f64 {
 
 /// Wire motion is in 1/16 finger px.
 const WIRE_SCALE: f64 = 16.0;
+/// A pinch is in thousandths of the natural log of the finger spacing.
+const PINCH_SCALE: f64 = 1000.0;
 
 /// A click of a side button that the OS took.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,6 +156,19 @@ impl Device {
             self.keys.push(key);
         }
         pressed
+    }
+
+    /// Presses a combination and lets go of it again.
+    fn chord(&mut self, modifiers: &[Modifier], key: Key) {
+        // A key stuck by an earlier failure would change this combination.
+        if !self.keys.is_empty() {
+            return;
+        }
+        let os = TargetOs::current();
+        if modifiers.iter().all(|m| self.press_key(m.key(os))) {
+            self.press_key(key);
+        }
+        self.release_keys();
     }
 
     fn release_keys(&mut self) {
@@ -221,6 +247,9 @@ struct Motion {
     scroll: SpeedMeter,
     move_rest: [f64; 2],
     scroll_rest: [f64; 2],
+    /// Wheel units of zoom still to send, and when a pinch was last heard.
+    zoom_rest: f64,
+    zoomed_at: Option<Instant>,
 }
 
 /// Turns client events into OS input. Only the current session is obeyed.
@@ -232,6 +261,7 @@ pub struct InputEngine {
     scroll_speed: f64,
     natural_scroll: bool,
     shortcuts: Vec<Shortcut>,
+    gestures: Gestures,
     motion: Motion,
     session: Option<u64>,
     last_session: u64,
@@ -251,6 +281,7 @@ impl InputEngine {
             scroll_speed: 1.0,
             natural_scroll: true,
             shortcuts: Vec::new(),
+            gestures: Gestures::default(),
             motion: Motion::default(),
             session: None,
             last_session: 0,
@@ -266,6 +297,7 @@ impl InputEngine {
         self.scroll_speed = settings.scroll_speed.into();
         self.natural_scroll = settings.natural_scroll;
         self.shortcuts = settings.shortcuts;
+        self.gestures = settings.gestures;
     }
 
     /// Releases everything and makes any earlier session stale.
@@ -329,6 +361,8 @@ impl InputEngine {
                 ButtonState::Click => return self.click(button),
             },
             ClientEvent::Shortcut { id } => self.shortcut(id),
+            ClientEvent::Pinch { value } => self.zoom_by(value, now),
+            ClientEvent::Gesture { gesture } => self.gesture(gesture),
             ClientEvent::Pong { .. } => {}
         }
         None
@@ -388,23 +422,56 @@ impl InputEngine {
     }
 
     fn shortcut(&mut self, id: u16) {
-        let Some(shortcut) = self.shortcuts.iter().find(|s| s.id == id) else {
-            return;
-        };
-        let device = &mut self.device;
-        // A key stuck by an earlier failure would change this combination.
-        if !device.keys.is_empty() {
+        if let Some(shortcut) = self.shortcuts.iter().find(|s| s.id == id) {
+            self.device.chord(&shortcut.modifiers, shortcut.key);
+        }
+    }
+
+    fn gesture(&mut self, gesture: Gesture) {
+        match self.gestures.get(gesture) {
+            Action::Nothing => {}
+            Action::MiddleClick => {
+                self.click(MouseButton::Middle);
+            }
+            Action::Shortcut { modifiers, key, .. } => self.device.chord(modifiers, *key),
+        }
+    }
+
+    fn zoom_by(&mut self, value: i16, now: Instant) {
+        let t = &self.tuning;
+        let motion = &mut self.motion;
+        let paused = motion
+            .zoomed_at
+            .is_none_or(|at| now.saturating_duration_since(at) > t.zoom_reset);
+        if paused {
+            motion.zoom_rest = 0.0;
+        }
+        motion.zoomed_at = Some(now);
+        let doublings = f64::from(value) / PINCH_SCALE / std::f64::consts::LN_2;
+        motion.zoom_rest += doublings * t.zoom_units_per_doubling;
+        let steps = (motion.zoom_rest / f64::from(t.zoom_step)).trunc() as i32;
+        motion.zoom_rest -= f64::from(steps * t.zoom_step);
+
+        let delta = steps.signum() * t.zoom_step;
+        // A key stuck by an earlier failure would turn this into something else.
+        if !self.device.keys.is_empty() {
             return;
         }
-        let os = TargetOs::current();
-        if shortcut
-            .modifiers
-            .iter()
-            .all(|m| device.press_key(m.key(os)))
-        {
-            device.press_key(shortcut.key);
+        for _ in 0..steps.unsigned_abs() {
+            match self.device.backend.zoom(delta) {
+                Ok(()) => {}
+                Err(error) => {
+                    if error == InputError::Partial {
+                        // Released, and retried if that fails, like any key.
+                        self.device
+                            .keys
+                            .push(Modifier::Primary.key(TargetOs::current()));
+                        self.device.release_keys();
+                    }
+                    break;
+                }
+            }
         }
-        device.release_keys();
     }
 }
 
@@ -430,9 +497,9 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::config::Shortcut;
+    use crate::config::{Action, Gestures, Shortcut};
     use crate::input::{InputError, Key, Modifier, MouseButton, TargetOs};
-    use crate::protocol::ButtonState;
+    use crate::protocol::{ButtonState, Gesture};
 
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Call {
@@ -440,6 +507,7 @@ mod tests {
         Button(MouseButton, bool),
         Scroll(i32, i32),
         Key(Key, bool),
+        Zoom(i32),
     }
 
     #[derive(Default)]
@@ -447,6 +515,8 @@ mod tests {
         /// Every attempted call, including failed ones.
         calls: Vec<Call>,
         failing: Vec<Call>,
+        /// What every zoom fails with.
+        zoom_error: Option<InputError>,
     }
 
     #[derive(Clone, Default)]
@@ -484,6 +554,11 @@ mod tests {
         }
         fn key(&mut self, k: Key, down: bool) -> Result<(), InputError> {
             self.record(Call::Key(k, down))
+        }
+        fn zoom(&mut self, delta: i32) -> Result<(), InputError> {
+            let mut shared = self.0.lock().unwrap();
+            shared.calls.push(Call::Zoom(delta));
+            shared.zoom_error.map_or(Ok(()), Err)
         }
     }
 
@@ -1302,6 +1377,194 @@ mod tests {
         rig.send(move_x(10));
         rig.session = rig.engine.begin_session();
         rig.send(move_x(1));
+        assert_eq!(rig.rec.take(), []);
+    }
+
+    fn pinch(value: i16) -> ClientEvent {
+        ClientEvent::Pinch { value }
+    }
+
+    /// ln 2 is a little over 693 thousandths, so 694 is a doubling.
+    const DOUBLE: i16 = 694;
+    const NOTCH_IN: Call = Call::Zoom(120);
+    const NOTCH_OUT: Call = Call::Zoom(-120);
+
+    #[test]
+    fn doubling_the_spacing_is_600_wheel_units_in_notches() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.send(pinch(DOUBLE));
+        assert_eq!(rig.rec.take(), [NOTCH_IN; 5]);
+        rig.send(pinch(-DOUBLE));
+        assert_eq!(rig.rec.take(), [NOTCH_OUT; 5]);
+    }
+
+    #[test]
+    fn small_pinches_add_up_to_whole_notches() {
+        let mut rig = Rig::new(settings(0.0));
+        // 138 thousandths are 119.5 units.
+        for i in 0..138 {
+            rig.at(i * 8, pinch(1));
+        }
+        assert_eq!(rig.rec.take(), []);
+        rig.at(1104, pinch(1));
+        assert_eq!(rig.rec.take(), [NOTCH_IN]);
+    }
+
+    #[test]
+    fn a_pause_forgets_what_was_short_of_a_notch() {
+        let reset = Tuning::default().zoom_reset.as_millis() as u64;
+        let mut rig = Rig::new(settings(0.0));
+        rig.at(0, pinch(100));
+        rig.at(reset, pinch(100));
+        assert_eq!(rig.rec.take(), [NOTCH_IN]);
+        rig.at(1000, pinch(100));
+        rig.at(1000 + reset + 1, pinch(100));
+        assert_eq!(rig.rec.take(), []);
+
+        rig.session = rig.engine.begin_session();
+        rig.at(1000 + reset + 2, pinch(100));
+        assert_eq!(rig.rec.take(), []);
+    }
+
+    #[test]
+    fn zoom_takes_no_notice_of_the_scroll_settings() {
+        let mut rig = Rig::new(Settings {
+            natural_scroll: false,
+            scroll_speed: 3.0,
+            ..settings(0.0)
+        });
+        rig.send(pinch(DOUBLE));
+        assert_eq!(rig.rec.take(), [NOTCH_IN; 5]);
+    }
+
+    #[test]
+    fn a_partly_sent_zoom_lets_go_of_the_modifier() {
+        let mut rig = Rig::new(settings(0.0));
+        let up = Call::Key(Modifier::Primary.key(TargetOs::current()), false);
+        rig.rec.0.lock().unwrap().zoom_error = Some(InputError::Partial);
+        rig.send(pinch(DOUBLE));
+        // The first notch failed, so no more are tried.
+        assert_eq!(rig.rec.take(), [NOTCH_IN, up]);
+        assert!(!rig.engine.release_pending());
+
+        // A release that fails too is kept and tried again.
+        rig.rec.fail(&[up]);
+        rig.send(pinch(DOUBLE));
+        assert_eq!(rig.rec.take(), [NOTCH_IN, up]);
+        assert!(rig.engine.release_pending());
+        rig.rec.fail(&[]);
+        assert!(rig.engine.retry_pending());
+        assert_eq!(rig.rec.take(), [up]);
+    }
+
+    #[test]
+    fn a_refused_zoom_sends_nothing_more() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.rec.0.lock().unwrap().zoom_error = Some(InputError::Rejected);
+        rig.send(pinch(DOUBLE));
+        assert_eq!(rig.rec.take(), [NOTCH_IN]);
+        assert!(!rig.engine.release_pending());
+    }
+
+    #[test]
+    fn no_zoom_while_a_key_is_stuck_down() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.rec.fail(&[CTRL_UP]);
+        rig.send(ClientEvent::Shortcut { id: 7 });
+        rig.rec.take();
+        rig.send(pinch(DOUBLE));
+        assert_eq!(rig.rec.take(), [CTRL_UP]);
+        rig.rec.fail(&[]);
+        rig.send(pinch(DOUBLE));
+        let mut expected = vec![CTRL_UP];
+        expected.extend([NOTCH_IN; 5]);
+        assert_eq!(rig.rec.take(), expected);
+    }
+
+    fn gesture(gesture: Gesture) -> ClientEvent {
+        ClientEvent::Gesture { gesture }
+    }
+
+    fn assigned(swipe_up: Action) -> Settings {
+        Settings {
+            gestures: Gestures {
+                swipe_up,
+                swipe_down: Action::Nothing,
+                tap: Action::MiddleClick,
+                ..Gestures::default()
+            },
+            ..settings(0.0)
+        }
+    }
+
+    fn ctrl_shift_t() -> Action {
+        Action::Shortcut {
+            label: "t".into(),
+            modifiers: vec![Modifier::Ctrl, Modifier::Shift],
+            key: Key::KeyT,
+        }
+    }
+
+    #[test]
+    fn a_gesture_runs_its_shortcut_like_the_bar_does() {
+        let mut rig = Rig::new(assigned(ctrl_shift_t()));
+        rig.send(gesture(Gesture::SwipeUp));
+        assert_eq!(
+            rig.rec.take(),
+            [CTRL_DOWN, SHIFT_DOWN, T_DOWN, T_UP, SHIFT_UP, CTRL_UP]
+        );
+
+        rig.rec.fail(&[T_DOWN]);
+        rig.send(gesture(Gesture::SwipeUp));
+        assert_eq!(
+            rig.rec.take(),
+            [CTRL_DOWN, SHIFT_DOWN, T_DOWN, SHIFT_UP, CTRL_UP]
+        );
+
+        rig.rec.fail(&[CTRL_UP]);
+        rig.send(gesture(Gesture::SwipeUp));
+        rig.rec.take();
+        rig.send(gesture(Gesture::SwipeUp));
+        assert_eq!(rig.rec.take(), [CTRL_UP]);
+        rig.engine.release_all();
+    }
+
+    #[test]
+    fn a_gesture_bound_to_middle_click_clicks() {
+        let mut rig = Rig::new(assigned(Action::Nothing));
+        let middle = |down| Call::Button(MouseButton::Middle, down);
+        rig.send(gesture(Gesture::Tap));
+        assert_eq!(rig.rec.take(), [middle(true), middle(false)]);
+        // Ignored while the button is held, like any click.
+        rig.button(MouseButton::Middle, ButtonState::Down);
+        rig.send(gesture(Gesture::Tap));
+        assert_eq!(rig.rec.take(), [middle(true)]);
+    }
+
+    #[test]
+    fn an_unassigned_gesture_does_nothing() {
+        let mut rig = Rig::new(assigned(Action::Nothing));
+        rig.send(gesture(Gesture::SwipeUp));
+        rig.send(gesture(Gesture::SwipeDown));
+        assert_eq!(rig.rec.take(), []);
+    }
+
+    #[test]
+    fn applied_gestures_take_effect() {
+        let mut rig = Rig::new(assigned(Action::Nothing));
+        rig.engine.apply_settings(&assigned(ctrl_shift_t()));
+        rig.send(gesture(Gesture::SwipeUp));
+        assert_eq!(rig.rec.take().len(), 6);
+    }
+
+    #[test]
+    fn a_stale_session_neither_zooms_nor_gestures() {
+        let mut rig = Rig::new(assigned(ctrl_shift_t()));
+        let old = rig.session;
+        rig.session = rig.engine.begin_session();
+        rig.engine.handle(old, &pinch(DOUBLE), rig.start);
+        rig.engine
+            .handle(old, &gesture(Gesture::SwipeUp), rig.start);
         assert_eq!(rig.rec.take(), []);
     }
 }

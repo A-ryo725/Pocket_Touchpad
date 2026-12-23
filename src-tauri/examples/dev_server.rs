@@ -56,6 +56,11 @@ impl InputBackend for Printer {
         line(format_args!("key {k:?} {}", direction(down)));
         Ok(())
     }
+
+    fn zoom(&mut self, delta: i32) -> Result<(), InputError> {
+        line(format_args!("zoom {delta}"));
+        Ok(())
+    }
 }
 
 #[tokio::main(flavor = "current_thread")]

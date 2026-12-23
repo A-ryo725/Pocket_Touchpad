@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Connection, Sender, checkAuth, clientId, type SocketLike } from './connection';
-import { Button, ButtonState } from './protocol';
+import { Button, ButtonState, Gesture } from './protocol';
 
 class FakeSocket implements SocketLike {
   readyState = 0;
@@ -139,6 +139,59 @@ describe('Sender', () => {
     expect(units(socket.sent)).toEqual([[16, 0]]);
   });
 
+  const values = (frames: number[][]) =>
+    frames.map((f) => new DataView(new Uint8Array(f).buffer).getInt16(2, true));
+
+  it('sends a pinch as thousandths, coalesced, keeping the fractions', () => {
+    sender.pinch(0.01);
+    expect(socket.sent).toEqual([[0x04, 0, 10, 0]]);
+    time += 3;
+    for (let i = 0; i < 8; i++) sender.pinch(0.00025);
+    expect(socket.sent).toHaveLength(1);
+    nextFrame();
+    expect(values(socket.sent)).toEqual([10, 2]);
+    time += 10;
+    sender.pinch(-0.0125);
+    expect(values(socket.sent)).toEqual([10, 2, -12]);
+    time += 10;
+    sender.pinch(-0.0006);
+    expect(values(socket.sent)).toEqual([10, 2, -12, -1]);
+  });
+
+  it('splits a pinch too large for one frame', () => {
+    sender.pinch(70);
+    const sent = values(socket.sent);
+    expect(sent.length).toBeGreaterThan(1);
+    expect(sent.reduce((a, b) => a + b)).toBe(70000);
+  });
+
+  it('drops a pinch when buffered or disconnected, and forgets it on clear', () => {
+    socket.bufferedAmount = 257;
+    sender.pinch(0.5);
+    socket.bufferedAmount = 0;
+    time += 10;
+    current = null;
+    sender.pinch(0.5);
+    current = socket;
+    expect(socket.sent).toEqual([]);
+    sender.move(1, 0);
+    sender.pinch(0.5);
+    sender.clear();
+    nextFrame();
+    expect(socket.sent.map((f) => f[0])).toEqual([0x01]);
+  });
+
+  it('sends scroll, then the pinch, before a gesture or a button', () => {
+    sender.move(1, 0);
+    sender.scroll(0, 1);
+    sender.pinch(0.1);
+    sender.gesture(Gesture.SwipeLeft);
+    sender.pinch(0.1);
+    sender.button(Button.Left, ButtonState.Down);
+    expect(socket.sent.map((f) => f[0])).toEqual([0x01, 0x03, 0x04, 0x04, 0x04, 0x02]);
+    expect(socket.sent[3]).toEqual([0x04, 3, 0, 0]);
+  });
+
   it('forgets pending motion on clear', () => {
     sender.move(1, 0);
     sender.move(5, 0);
@@ -231,6 +284,8 @@ describe('Connection', () => {
         dragLock: true,
         haptics: true,
         swipeNavigation: true,
+        pinchZoom: true,
+        gestures: [1, 2, 3, 4, 5],
         shortcuts: [],
       }),
     );

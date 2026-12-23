@@ -1,3 +1,4 @@
+mod gestures;
 mod shortcuts;
 
 use std::collections::HashSet;
@@ -10,9 +11,11 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+pub use gestures::{Action, Gestures};
 pub use shortcuts::{default_shortcuts, Shortcut};
 
-use crate::input::TargetOs;
+use crate::input::{Key, TargetOs};
+use crate::protocol::Gesture;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -45,6 +48,9 @@ pub struct Settings {
     pub haptics: bool,
     /// A quick sideways swipe of two fingers goes back or forward.
     pub swipe_navigation: bool,
+    pub pinch_zoom: bool,
+    /// What three fingers do.
+    pub gestures: Gestures,
     pub shortcuts: Vec<Shortcut>,
     pub preferred_ip: Option<Ipv4Addr>,
 }
@@ -64,6 +70,8 @@ impl Default for Settings {
             orientation: Orientation::Auto,
             haptics: true,
             swipe_navigation: true,
+            pinch_zoom: true,
+            gestures: Gestures::default(),
             shortcuts: default_shortcuts(TargetOs::current()),
             preferred_ip: None,
         }
@@ -103,16 +111,12 @@ impl Settings {
                 // Far fewer shortcuts than ids, so there is always a spare one.
                 shortcut.id = spare.next().expect("spare shortcut id");
             }
-            let label: String = shortcut
-                .label
-                .trim()
-                .chars()
-                .take(MAX_LABEL_CHARS)
-                .collect();
-            shortcut.label = match label.trim_end() {
-                "" => format!("{:?}", shortcut.key),
-                label => label.to_string(),
-            };
+            tidy_label(&mut shortcut.label, shortcut.key);
+        }
+        for action in self.gestures.actions_mut() {
+            if let Action::Shortcut { label, key, .. } = action {
+                tidy_label(label, *key);
+            }
         }
         self
     }
@@ -129,6 +133,12 @@ impl Settings {
             drag_lock: self.drag_lock,
             haptics: self.haptics,
             swipe_navigation: self.swipe_navigation,
+            pinch_zoom: self.pinch_zoom,
+            gestures: Gesture::ALL
+                .into_iter()
+                .filter(|&g| *self.gestures.get(g) != Action::Nothing)
+                .map(|g| g as u8)
+                .collect(),
             shortcuts: self
                 .shortcuts
                 .iter()
@@ -140,6 +150,15 @@ impl Settings {
         };
         serde_json::to_string(&config).expect("plain data serializes")
     }
+}
+
+/// Trimmed to length, and named after its key if nothing is left.
+fn tidy_label(label: &mut String, key: Key) {
+    let cut: String = label.trim().chars().take(MAX_LABEL_CHARS).collect();
+    *label = match cut.trim_end() {
+        "" => format!("{key:?}"),
+        cut => cut.to_string(),
+    };
 }
 
 #[derive(Serialize)]
@@ -155,6 +174,9 @@ struct ClientConfig<'a> {
     drag_lock: bool,
     haptics: bool,
     swipe_navigation: bool,
+    pinch_zoom: bool,
+    /// The ids of the gestures that do something.
+    gestures: Vec<u8>,
     shortcuts: Vec<ClientShortcut<'a>>,
 }
 
@@ -271,7 +293,7 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::*;
-    use crate::input::{Key, Modifier};
+    use crate::input::Modifier;
     use crate::testing::TempDir;
 
     fn changed() -> Settings {
@@ -288,8 +310,24 @@ mod tests {
             orientation: Orientation::Landscape,
             haptics: false,
             swipe_navigation: false,
+            pinch_zoom: false,
+            gestures: Gestures {
+                swipe_up: Action::Nothing,
+                swipe_down: Action::MiddleClick,
+                swipe_left: action("閉じる", Key::KeyW),
+                swipe_right: Action::Nothing,
+                tap: Action::Nothing,
+            },
             shortcuts: vec![shortcut(3, "閉じる", Key::KeyW)],
             preferred_ip: Some(Ipv4Addr::new(192, 168, 1, 20)),
+        }
+    }
+
+    fn action(label: &str, key: Key) -> Action {
+        Action::Shortcut {
+            label: label.into(),
+            modifiers: vec![Modifier::Primary],
+            key,
         }
     }
 
@@ -355,6 +393,119 @@ mod tests {
         };
         assert_eq!(SettingsStore::load(&path).1, expected);
         assert_eq!(dir.files(), ["settings.json"]);
+    }
+
+    #[test]
+    fn a_file_from_before_pinch_and_gestures_takes_their_defaults() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        let mut older = serde_json::to_value(changed()).unwrap();
+        let fields = older.as_object_mut().unwrap();
+        fields.remove("pinchZoom");
+        fields.remove("gestures");
+        fs::write(&path, older.to_string()).unwrap();
+        let expected = Settings {
+            pinch_zoom: true,
+            gestures: Gestures::default(),
+            ..changed()
+        };
+        assert_eq!(SettingsStore::load(&path).1, expected);
+        assert_eq!(dir.files(), ["settings.json"]);
+    }
+
+    /// Loads `changed()` with its gestures replaced.
+    fn load_gestures(gestures: Value) -> Gestures {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        let mut file = serde_json::to_value(changed()).unwrap();
+        file["gestures"] = gestures;
+        fs::write(&path, file.to_string()).unwrap();
+        let (_, settings) = SettingsStore::load(&path);
+        assert_eq!(dir.files(), ["settings.json"], "the file was set aside");
+        assert_eq!(settings.pointer_speed, changed().pointer_speed);
+        assert_eq!(settings.shortcuts, changed().shortcuts);
+        settings.gestures
+    }
+
+    #[test]
+    fn an_action_it_does_not_know_keeps_the_rest_of_the_file() {
+        let loaded = load_gestures(json!({
+            "swipeUp": {"type": "launch"},
+            "swipeDown": {"type": "shortcut", "label": "x", "modifiers": [], "key": "Nope"},
+            "swipeLeft": {"type": "none"},
+            "swipeRight": 3,
+        }));
+        assert_eq!(
+            loaded,
+            Gestures {
+                swipe_left: Action::Nothing,
+                ..Gestures::default()
+            }
+        );
+        assert_eq!(load_gestures(json!("all")), Gestures::default());
+    }
+
+    #[test]
+    fn gesture_labels_are_trimmed_and_never_empty() {
+        let s = Settings {
+            gestures: Gestures {
+                swipe_up: action(&"あ".repeat(30), Key::KeyA),
+                swipe_down: action("  ", Key::KeyB),
+                swipe_left: action(" 保存 ", Key::KeyS),
+                ..Gestures::default()
+            },
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(s.gestures.swipe_up, action(&"あ".repeat(20), Key::KeyA));
+        assert_eq!(s.gestures.swipe_down, action("KeyB", Key::KeyB));
+        assert_eq!(s.gestures.swipe_left, action("保存", Key::KeyS));
+    }
+
+    fn preset(label: &str, modifiers: &[Modifier], key: Key) -> Action {
+        Action::Shortcut {
+            label: label.into(),
+            modifiers: modifiers.to_vec(),
+            key,
+        }
+    }
+
+    #[test]
+    fn default_gestures() {
+        use Modifier::{Alt, Meta};
+        let switch = preset("アプリ切替", &[Alt], Key::Tab);
+        assert_eq!(
+            Gestures::for_os(TargetOs::Windows),
+            Gestures {
+                swipe_up: preset("タスクビュー", &[Meta], Key::Tab),
+                swipe_down: preset("デスクトップ表示", &[Meta], Key::KeyD),
+                swipe_left: switch.clone(),
+                swipe_right: switch,
+                tap: Action::MiddleClick,
+            }
+        );
+        assert!(Settings::default().pinch_zoom);
+    }
+
+    #[test]
+    fn file_holds_each_gesture_by_value() {
+        let value = serde_json::to_value(changed()).unwrap();
+        assert_eq!(value["pinchZoom"], json!(false));
+        assert_eq!(
+            value["gestures"],
+            json!({
+                "swipeUp": {"type": "none"},
+                "swipeDown": {"type": "middleClick"},
+                "swipeLeft": {
+                    "type": "shortcut",
+                    "label": "閉じる",
+                    "modifiers": ["primary"],
+                    "key": "KeyW",
+                },
+                "swipeRight": {"type": "none"},
+                "tap": {"type": "none"},
+            })
+        );
     }
 
     #[test]
@@ -522,6 +673,8 @@ mod tests {
                 "dragLock": false,
                 "haptics": false,
                 "swipeNavigation": false,
+                "pinchZoom": false,
+                "gestures": [2, 3],
                 "shortcuts": [{"id": 3, "label": "閉じる"}],
             })
         );

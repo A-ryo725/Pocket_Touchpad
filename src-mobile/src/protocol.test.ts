@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   Button,
   ButtonState,
+  Gesture,
   encodeButton,
+  encodeGesture,
+  encodePinch,
   encodeMove,
   encodeScroll,
   encodeShortcut,
@@ -31,11 +34,33 @@ describe('binary frames', () => {
     expect(bytes(encodeShortcut(65535))).toEqual([0x06, 0xff, 0xff]);
   });
 
+  it('encodes a pinch as gesture 0 with a little endian i16', () => {
+    expect(bytes(encodePinch(693))).toEqual([0x04, 0, 0xb5, 0x02]);
+    expect(bytes(encodePinch(-693))).toEqual([0x04, 0, 0x4b, 0xfd]);
+    expect(bytes(encodePinch(32767))).toEqual([0x04, 0, 0xff, 0x7f]);
+    expect(bytes(encodePinch(-32768))).toEqual([0x04, 0, 0x00, 0x80]);
+  });
+
+  it('encodes the three finger gestures with no value', () => {
+    const all = [
+      Gesture.SwipeUp,
+      Gesture.SwipeDown,
+      Gesture.SwipeLeft,
+      Gesture.SwipeRight,
+      Gesture.Tap,
+    ];
+    expect(all.map((g) => bytes(encodeGesture(g)))).toEqual(
+      [1, 2, 3, 4, 5].map((id) => [0x04, id, 0, 0]),
+    );
+  });
+
   it('has fixed frame lengths', () => {
     expect(encodeMove(0, 0).byteLength).toBe(5);
     expect(encodeScroll(0, 0).byteLength).toBe(5);
     expect(encodeButton(Button.Left, ButtonState.Up).byteLength).toBe(3);
     expect(encodeShortcut(1).byteLength).toBe(3);
+    expect(encodePinch(1).byteLength).toBe(4);
+    expect(encodeGesture(Gesture.Tap).byteLength).toBe(4);
   });
 
   it('recognises only 5 byte ping frames', () => {
@@ -56,6 +81,8 @@ describe('parseConfig', () => {
     dragLock: false,
     haptics: true,
     swipeNavigation: false,
+    pinchZoom: true,
+    gestures: [1, 5],
     shortcuts: [{ id: 3, label: 'コピー' }],
   };
   const frame = (patch: object = {}) => JSON.stringify({ type: 'config', ...config, ...patch });
@@ -73,6 +100,9 @@ describe('parseConfig', () => {
     expect(parseConfig(frame({ shortcuts: [null] }))).toBeNull();
     expect(parseConfig(frame({ tapClick: 'yes' }))).toBeNull();
     expect(parseConfig(frame({ swipeNavigation: undefined }))).toBeNull();
+    expect(parseConfig(frame({ pinchZoom: undefined }))).toBeNull();
+    expect(parseConfig(frame({ gestures: undefined }))).toBeNull();
+    expect(parseConfig(frame({ gestures: ['1'] }))).toBeNull();
     expect(parseConfig(frame({ orientation: 'sideways' }))).toBeNull();
     expect(parseConfig(frame({ shortcutBarPosition: 'left' }))).toBeNull();
   });

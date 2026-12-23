@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { Button, ButtonState } from './protocol';
+import { Button, ButtonState, Gesture } from './protocol';
 import { TouchpadMachine, defaultTuning } from './touchpad';
 
 type Event =
   | ['move' | 'scroll', number, number]
   | ['button', Button, ButtonState]
+  | ['pinch', number]
+  | ['gesture', Gesture]
   | ['dragStart'];
 
 let events: Event[];
@@ -37,6 +39,19 @@ function twoFingers(t: number) {
   pad.down(2, 160, 200, t);
 }
 
+const everyGesture = [
+  Gesture.SwipeUp,
+  Gesture.SwipeDown,
+  Gesture.SwipeLeft,
+  Gesture.SwipeRight,
+  Gesture.Tap,
+];
+
+/** What the PC says is assigned. */
+function assign(...gestures: Gesture[]) {
+  pad.setOptions({ tapClick: true, dragLock: true, swipeNavigation: true, gestures });
+}
+
 /** Both fingers travel 10px down every 10ms. */
 function flick(t: number, steps = 5) {
   for (let i = 1; i <= steps; i++) {
@@ -53,6 +68,8 @@ beforeEach(() => {
     move: (dx, dy) => events.push(['move', dx, dy]),
     scroll: (dx, dy) => events.push(['scroll', dx, dy]),
     button: (b, s) => events.push(['button', b, s]),
+    pinch: (ratio) => events.push(['pinch', ratio]),
+    gesture: (id) => events.push(['gesture', id]),
     dragStart: () => events.push(['dragStart']),
     buttonHeld: () => held,
   });
@@ -266,13 +283,14 @@ describe('multi finger taps', () => {
     expect(events).toEqual([['button', Button.Right, ButtonState.Click]]);
   });
 
-  it('threeFingerTapMiddleClick', () => {
+  it('threeFingerTapSendsItsGesture', () => {
+    assign(Gesture.Tap);
     twoFingers(0);
     pad.down(3, 220, 200, 10);
     pad.up(3, 100);
     pad.up(1, 100);
     pad.up(2, 100);
-    expect(events).toEqual([['button', Button.Middle, ButtonState.Click]]);
+    expect(events).toEqual([['gesture', Gesture.Tap]]);
   });
 
   it('times the tap from first down to last up', () => {
@@ -394,13 +412,14 @@ describe('a third finger that leaves before anything moves', () => {
     expect(events).toEqual([['move', 4, 0]]);
   });
 
-  it('still middle clicks a staggered three finger tap', () => {
+  it('still takes a staggered three finger tap', () => {
+    assign(Gesture.Tap);
     third();
     pad.up(1, 60);
     pad.up(3, 90);
     pad.up(2, 150);
     pad.tick(1000);
-    expect(events).toEqual([['button', Button.Middle, ButtonState.Click]]);
+    expect(events).toEqual([['gesture', Gesture.Tap]]);
   });
 
   it('does not bring motion back after four fingers', () => {
@@ -848,13 +867,14 @@ describe('movement first reported by the lift', () => {
     expect(events).toEqual([rightClick]);
   });
 
-  it('still middle clicks with a little jitter', () => {
+  it('still takes a three finger tap with a little jitter', () => {
+    assign(Gesture.Tap);
     twoFingers(0);
     pad.down(3, 220, 200, 10);
     pad.up(1, 60, 101, 200);
     pad.up(2, 60, 160, 201);
     pad.up(3, 60, 220, 200);
-    expect(events).toEqual([['button', Button.Middle, ButtonState.Click]]);
+    expect(events).toEqual([['gesture', Gesture.Tap]]);
   });
 
   it('adds nothing to a scroll whose lifts repeat the last positions', () => {
@@ -1076,5 +1096,356 @@ describe('swipe navigation', () => {
     swipe(120, 0, 100);
     expect(buttons()).toEqual([]);
     expect(pad.needsTick()).toBe(true);
+  });
+});
+
+const pinches = () => events.flatMap((e) => (e[0] === 'pinch' ? [e[1]] : []));
+const pinched = () => pinches().reduce((sum, ratio) => sum + ratio, 0);
+
+/** The two fingers of `twoFingers` end `by` px further apart each, in 5px steps. */
+function spread(by: number, t0 = 0) {
+  const steps = Math.ceil(Math.abs(by) / 5);
+  for (let i = 1; i <= steps; i++) {
+    const t = t0 + 10 * i;
+    pad.move(1, 100 - (by * i) / steps, 200, t);
+    pad.move(2, 160 + (by * i) / steps, 200, t);
+  }
+  return t0 + 10 * steps;
+}
+
+function liftBoth(t: number) {
+  pad.up(1, t);
+  pad.up(2, t);
+}
+
+describe('pinch', () => {
+  it.each([
+    ['out', 30, Math.log(120 / 60)],
+    ['in', -20, Math.log(20 / 60)],
+  ])('sends the change of spacing when pinching %s', (_, by, expected) => {
+    twoFingers(0);
+    liftBoth(spread(by));
+    pad.tick(1000);
+    expect(pinched()).toBeCloseTo(expected);
+    expect(buttons()).toEqual([]);
+    // What was scrolled before the pinch showed cancels out.
+    expect(total('scroll')).toEqual([0, 0]);
+    expect(pad.needsTick()).toBe(false);
+  });
+
+  it('waits for the spacing to change by 10px, then sends all of it', () => {
+    twoFingers(0);
+    pad.move(1, 95.1, 200, 10);
+    pad.move(2, 164.9, 200, 10);
+    expect(pinches()).toEqual([]);
+    pad.move(1, 95, 200, 20);
+    pad.move(2, 165, 200, 20);
+    expect(pinched()).toBeCloseTo(Math.log(70 / 60));
+  });
+
+  it('follows one finger while the other rests', () => {
+    twoFingers(0);
+    for (let i = 1; i <= 8; i++) pad.move(2, 160 + 5 * i, 200, 10 * i);
+    expect(pinched()).toBeCloseTo(Math.log(100 / 60));
+    // Only what moved before it showed was scrolled.
+    expect(total('scroll')[0]).toBeLessThanOrEqual(5);
+  });
+
+  it('stays a pinch when the fingers then move together', () => {
+    twoFingers(0);
+    const t = spread(20);
+    events = [];
+    for (let i = 1; i <= 6; i++) {
+      pad.move(1, 80, 200 + 20 * i, t + 10 * i);
+      pad.move(2, 180, 200 + 20 * i, t + 10 * i);
+    }
+    expect(events.every((e) => e[0] === 'pinch')).toBe(true);
+    expect(pinched()).toBeCloseTo(0);
+  });
+
+  it('ignores the finger left behind, and a third one', () => {
+    twoFingers(0);
+    const t = spread(20);
+    pad.down(3, 300, 300, t + 5);
+    events = [];
+    pad.move(3, 300, 400, t + 10);
+    expect(events).toEqual([]);
+    pad.move(1, 70, 200, t + 15);
+    expect(pinches()).toHaveLength(1);
+    pad.up(1, t + 20);
+    events = [];
+    pad.move(2, 260, 320, t + 30);
+    pad.move(3, 340, 460, t + 30);
+    pad.up(2, t + 40, 260, 320);
+    pad.up(3, t + 40);
+    pad.tick(t + 1000);
+    expect(events).toEqual([]);
+  });
+
+  it('ends when a finger is cancelled', () => {
+    twoFingers(0);
+    const t = spread(20);
+    events = [];
+    pad.cancel(1, t);
+    pad.move(2, 300, 300, t + 10);
+    pad.up(2, t + 20);
+    pad.tick(t + 1000);
+    expect(events).toEqual([]);
+  });
+
+  it('never swipes back or forward', () => {
+    twoFingers(0);
+    // Apart by 100px while the middle moves 60px right, quickly.
+    for (let i = 1; i <= 5; i++) {
+      pad.move(1, 100 + 2 * i, 200, 10 * i);
+      pad.move(2, 160 + 22 * i, 200, 10 * i);
+    }
+    pad.up(1, 50, 110, 200);
+    pad.up(2, 50, 270, 200);
+    expect(buttons()).toEqual([]);
+    expect(pad.needsTick()).toBe(false);
+  });
+
+  it('keeps a brief touch right after from clicking', () => {
+    twoFingers(0);
+    const lifted = spread(20);
+    liftBoth(lifted);
+    tap(lifted + defaultTuning.scrollTapGuardMs - 1, 3);
+    expect(buttons()).toEqual([]);
+    tap(lifted + defaultTuning.scrollTapGuardMs, 4);
+    expect(buttons()).toEqual([down]);
+  });
+
+  it('is not taken from a fast scroll with one finger above the other', () => {
+    pad.down(1, 100, 200, 0);
+    pad.down(2, 100, 300, 0);
+    for (let i = 1; i <= 6; i++) {
+      pad.move(1, 100, 200 + 40 * i, 10 * i);
+      pad.move(2, 100, 300 + 40 * i, 10 * i);
+    }
+    expect(pinches()).toEqual([]);
+    expect(total('scroll')).toEqual([0, 240]);
+  });
+
+  it('is not taken from a scroll while the spacing drifts', () => {
+    twoFingers(0);
+    for (let i = 1; i <= 6; i++) {
+      pad.move(1, 100 - i, 200 + 4 * i, 10 * i);
+      pad.move(2, 160 + i, 200 + 4 * i, 10 * i);
+    }
+    expect(pinches()).toEqual([]);
+  });
+
+  it.each([
+    [24, true],
+    [26, false],
+  ])('after a scroll of %ipx can still start: %s', (travel, can) => {
+    twoFingers(0);
+    pad.move(1, 100, 200 + travel, 10);
+    pad.move(2, 160, 200 + travel, 10);
+    for (let i = 1; i <= 8; i++) {
+      pad.move(1, 100 - 5 * i, 200 + travel, 10 + 10 * i);
+      pad.move(2, 160 + 5 * i, 200 + travel, 10 + 10 * i);
+    }
+    expect(pinches().length > 0).toBe(can);
+    expect(total('scroll')[1]).toBeCloseTo(travel);
+  });
+
+  it('can be switched off', () => {
+    pad.setOptions({ tapClick: true, dragLock: true, swipeNavigation: true, pinchZoom: false });
+    twoFingers(0);
+    liftBoth(spread(30));
+    expect(pinches()).toEqual([]);
+    expect(events.every((e) => e[0] === 'scroll')).toBe(true);
+  });
+
+  describe('with moves held back by the browser', () => {
+    it('is found from the lifts', () => {
+      twoFingers(0);
+      pad.up(1, 60, 90, 200);
+      pad.up(2, 60, 170, 200);
+      pad.tick(1000);
+      expect(pinched()).toBeCloseTo(Math.log(80 / 60));
+      expect(buttons()).toEqual([]);
+      expect(total('scroll')).toEqual([0, 0]);
+      expect(pad.needsTick()).toBe(false);
+    });
+
+    it('is found when only one finger moved and it lifts first', () => {
+      twoFingers(0);
+      pad.up(1, 60, 88, 200);
+      pad.up(2, 60, 160, 200);
+      pad.tick(1000);
+      expect(pinched()).toBeCloseTo(Math.log(72 / 60));
+      expect(buttons()).toEqual([]);
+      expect(pad.needsTick()).toBe(false);
+    });
+
+    it('is not found by a finger that lifts much later', () => {
+      twoFingers(0);
+      pad.up(1, 60, 88, 200);
+      pad.up(2, 60 + defaultTuning.liftPairMs + 1, 160, 200);
+      expect(pinches()).toEqual([]);
+    });
+
+    it('is not found once the remaining finger has moved on its own', () => {
+      twoFingers(0);
+      pad.up(1, 30, 88, 200);
+      pad.move(2, 175, 200, 40);
+      pad.up(2, 50, 175, 200);
+      expect(pinches()).toEqual([]);
+    });
+
+    it('sends the rest of a pinch already under way', () => {
+      twoFingers(0);
+      const t = spread(10);
+      pad.up(1, t + 10, 85, 200);
+      pad.up(2, t + 10, 175, 200);
+      expect(pinched()).toBeCloseTo(Math.log(90 / 60));
+      expect(buttons()).toEqual([]);
+    });
+  });
+});
+
+describe('three fingers', () => {
+  beforeEach(() => assign(...everyGesture));
+
+  /** A third finger joins `twoFingers`, `after` ms behind the first. */
+  function three(after = 20) {
+    twoFingers(0);
+    pad.down(3, 220, 200, after);
+  }
+
+  /** All three travel to (dx, dy) from where they landed. */
+  function drag(dx: number, dy: number, t: number) {
+    pad.move(1, 100 + dx, 200 + dy, t);
+    pad.move(2, 160 + dx, 200 + dy, t);
+    pad.move(3, 220 + dx, 200 + dy, t);
+  }
+
+  function liftThree(t: number) {
+    for (const id of [1, 2, 3]) pad.up(id, t);
+  }
+
+  it.each([
+    ['up', 0, -1, Gesture.SwipeUp],
+    ['down', 0, 1, Gesture.SwipeDown],
+    ['left', -1, 0, Gesture.SwipeLeft],
+    ['right', 1, 0, Gesture.SwipeRight],
+  ])('swipes %s, once, as soon as they are far enough', (_, x, y, gesture) => {
+    three();
+    drag(49 * x, 49 * y, 40);
+    expect(events).toEqual([]);
+    drag(50 * x, 50 * y, 50);
+    expect(events).toEqual([['gesture', gesture]]);
+    drag(200 * x, 200 * y, 60);
+    drag(-200 * x, -200 * y, 70);
+    liftThree(80);
+    pad.tick(1000);
+    expect(events).toEqual([['gesture', gesture]]);
+  });
+
+  it('waits for one axis to lead by half as much again', () => {
+    three();
+    drag(60, 41, 40);
+    expect(events).toEqual([]);
+    drag(60, 40, 50);
+    expect(events).toEqual([['gesture', Gesture.SwipeRight]]);
+  });
+
+  it.each([
+    [150, 1],
+    [151, 0],
+  ])('counts a third finger landing %ims after the first', (after, sent) => {
+    three(after);
+    drag(0, 80, after + 20);
+    liftThree(after + 30);
+    expect(events).toHaveLength(sent);
+  });
+
+  it('measures from where the fingers were once all three were down', () => {
+    twoFingers(0);
+    pad.move(1, 100, 230, 5);
+    pad.move(2, 160, 230, 5);
+    events = [];
+    pad.down(3, 220, 230, 20);
+    pad.move(1, 100, 270, 30);
+    pad.move(2, 160, 270, 30);
+    pad.move(3, 220, 270, 30);
+    expect(events).toEqual([]);
+    for (const id of [1, 2, 3]) pad.move(id, 40 + 60 * id, 280, 40);
+    expect(events).toEqual([['gesture', Gesture.SwipeDown]]);
+  });
+
+  it('sends nothing for a direction with no assignment', () => {
+    assign(Gesture.SwipeUp);
+    three();
+    drag(0, 80, 40);
+    drag(0, -200, 50);
+    liftThree(60);
+    pad.tick(1000);
+    expect(events).toEqual([]);
+  });
+
+  it('sends nothing for a tap with no assignment', () => {
+    assign(Gesture.SwipeUp);
+    three();
+    liftThree(100);
+    expect(events).toEqual([]);
+  });
+
+  it('does not tap with tap to click switched off', () => {
+    pad.setOptions({ tapClick: false, dragLock: true, swipeNavigation: true, gestures: everyGesture });
+    three();
+    liftThree(100);
+    expect(events).toEqual([]);
+  });
+
+  it('swipes with tap to click switched off', () => {
+    pad.setOptions({ tapClick: false, dragLock: true, swipeNavigation: true, gestures: everyGesture });
+    three();
+    drag(0, 80, 40);
+    expect(events).toEqual([['gesture', Gesture.SwipeDown]]);
+  });
+
+  it('is found from lifts that carry the rest of the way', () => {
+    three();
+    drag(30, 0, 30);
+    pad.up(1, 60, 170, 200);
+    pad.up(2, 60, 230, 200);
+    pad.up(3, 60, 290, 200);
+    expect(events).toEqual([['gesture', Gesture.SwipeRight]]);
+  });
+
+  it('sends nothing once a finger has left and the others move on', () => {
+    three();
+    drag(30, 0, 30);
+    pad.up(3, 40);
+    pad.move(1, 300, 200, 50);
+    pad.move(2, 360, 200, 50);
+    pad.up(1, 60);
+    pad.up(2, 60);
+    expect(events).toEqual([]);
+  });
+
+  it('sends nothing with a fourth finger', () => {
+    three();
+    pad.down(4, 280, 200, 30);
+    drag(0, 80, 40);
+    pad.move(4, 280, 280, 40);
+    pad.up(4, 50);
+    liftThree(60);
+    expect(events).toEqual([]);
+  });
+
+  it('does not click for a brief touch right after a swipe', () => {
+    three();
+    drag(0, 80, 40);
+    liftThree(50);
+    events = [];
+    tap(100, 4);
+    expect(events).toEqual([]);
+    tap(50 + defaultTuning.scrollTapGuardMs, 5);
+    expect(events).toEqual([down]);
   });
 });

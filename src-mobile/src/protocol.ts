@@ -12,9 +12,20 @@ export const enum ButtonState {
   Click,
 }
 
+/** What `0x04` carries: a pinch, or one of the three finger gestures. */
+export const enum Gesture {
+  Pinch,
+  SwipeUp,
+  SwipeDown,
+  SwipeLeft,
+  SwipeRight,
+  Tap,
+}
+
 const MOVE = 0x01;
 const BUTTON = 0x02;
 const SCROLL = 0x03;
+const GESTURE = 0x04;
 const PING = 0x05;
 const SHORTCUT = 0x06;
 
@@ -36,6 +47,23 @@ export function encodeScroll(dx: number, dy: number): ArrayBuffer {
 
 export function encodeButton(b: Button, s: ButtonState): ArrayBuffer {
   return new Uint8Array([BUTTON, b, s]).buffer;
+}
+
+function gesture(id: Gesture, value: number): ArrayBuffer {
+  const view = new DataView(new ArrayBuffer(4));
+  view.setUint8(0, GESTURE);
+  view.setUint8(1, id);
+  view.setInt16(2, value, true);
+  return view.buffer;
+}
+
+/** `value` is ln(spacing now / spacing last sent) x 1000; positive zooms in. */
+export function encodePinch(value: number): ArrayBuffer {
+  return gesture(Gesture.Pinch, value);
+}
+
+export function encodeGesture(id: Gesture): ArrayBuffer {
+  return gesture(id, 0);
 }
 
 export function encodeShortcut(id: number): ArrayBuffer {
@@ -63,6 +91,9 @@ export interface ClientConfig {
   dragLock: boolean;
   haptics: boolean;
   swipeNavigation: boolean;
+  pinchZoom: boolean;
+  /** The three finger gestures the PC has something to do for. */
+  gestures: Gesture[];
   shortcuts: Shortcut[];
 }
 
@@ -82,11 +113,14 @@ export function parseConfig(text: string): ClientConfig | null {
     'dragLock',
     'haptics',
     'swipeNavigation',
+    'pinchZoom',
   ];
   const valid =
     flags.every((key) => typeof config[key] === 'boolean') &&
     ['top', 'bottom'].includes(config.shortcutBarPosition) &&
     ['auto', 'portrait', 'landscape'].includes(config.orientation) &&
+    Array.isArray(config.gestures) &&
+    config.gestures.every((g: any) => typeof g === 'number') &&
     Array.isArray(config.shortcuts) &&
     config.shortcuts.every(
       (s: any) => typeof s?.id === 'number' && typeof s.label === 'string',

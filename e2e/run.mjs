@@ -17,6 +17,16 @@ const CLOSE_MS = 5_000;
 const RELEASE_AT_ONCE_MS = 1000;
 
 const primary = process.platform === 'darwin' ? 'MetaLeft' : 'ControlLeft';
+const meta = 'MetaLeft';
+/** What three fingers do by default: [modifier, key], or the key alone. */
+const SWIPES =
+  process.platform === 'darwin'
+    ? { up: ['ControlLeft', 'ArrowUp'], down: ['F11'], side: [meta, 'Tab'] }
+    : { up: [meta, 'Tab'], down: [meta, 'KeyD'], side: ['AltLeft', 'Tab'] };
+const pressed = (keys) => [
+  ...keys.map((key) => `key ${key} down`),
+  ...keys.toReversed().map((key) => `key ${key} up`),
+];
 const COPY = [`key ${primary} down`, 'key KeyC down', 'key KeyC up', `key ${primary} up`];
 const LABELS = [
   'コピー',
@@ -110,6 +120,7 @@ async function startServer(binary, host, flags) {
 
 const isMove = (text) => text.startsWith('move ');
 const isScroll = (text) => text.startsWith('scroll ');
+const isZoom = (text) => text.startsWith('zoom ');
 const others = (lines, skip) => lines.filter((text) => !skip(text));
 
 function total(lines, kind) {
@@ -386,6 +397,75 @@ async function main(browser, binary, host) {
     assert.deepEqual(others(printed, isScroll), []);
     assert.notEqual(total(printed, 'scroll')[0], 0);
     await sleep(350);
+  });
+
+  for (const [name, from_, to] of [
+    ['apart zooms in', 80, 200],
+    ['together zooms out', 200, 80],
+  ]) {
+    await step(`two fingers moving ${name}, a notch at a time`, async (from) => {
+      const spread = (width) => [
+        [195 - width / 2, y, 1],
+        [195 + width / 2, y, 2],
+      ];
+      await phone.start(...spread(from_));
+      for (let i = 1; i <= 8; i++) await phone.move(...spread(from_ + ((to - from_) / 8) * i));
+      await phone.end();
+      await server.wait(from, isZoom);
+      const printed = await settle(from);
+      // The two fingers are heard one at a time, so a little may scroll first.
+      assert.deepEqual(
+        others(printed, (l) => isZoom(l) || isScroll(l)),
+        [],
+      );
+      const notches = printed.filter(isZoom).map((l) => Number(l.split(' ')[1]));
+      const sign = Math.sign(to - from_);
+      assert.ok(
+        notches.every((n) => n === sign * 120),
+        `notches ${notches}`,
+      );
+      // 2.5 times the spacing is 794 units, of which whole notches are sent.
+      assert.ok(notches.length >= 5 && notches.length <= 7, `${notches.length} notches`);
+      await sleep(350);
+    });
+  }
+
+  await step('two fingers one above the other scroll without zooming', async (from) => {
+    const both = (dy) => [
+      [x + 80, y - dy, 1],
+      [x + 80, y + 90 - dy, 2],
+    ];
+    await phone.start(...both(0));
+    for (let dy = 10; dy <= 100; dy += 10) await phone.move(...both(dy));
+    await sleep(150);
+    await phone.end();
+    await server.wait(from, isScroll);
+    assert.deepEqual(others(await settle(from), isScroll), []);
+    await sleep(350);
+  });
+
+  const three = (dx, dy) => [1, 2, 3].map((id) => [x * id + dx, y + dy, id]);
+
+  for (const [name, dx, dy, keys] of [
+    ['up', 0, -100, SWIPES.up],
+    ['down', 0, 100, SWIPES.down],
+    ['left', -70, 0, SWIPES.side],
+    ['right', 70, 0, SWIPES.side],
+  ]) {
+    await step(`three fingers ${name} press their keys once`, async (from) => {
+      await phone.start(...three(0, 0));
+      for (let i = 1; i <= 8; i++) await phone.move(...three((dx / 8) * i, (dy / 8) * i));
+      await phone.end();
+      await server.wait(from, `key ${keys[0]} up`);
+      assert.deepEqual(await settle(from), pressed(keys));
+      await sleep(350);
+    });
+  }
+
+  await step('a three-finger tap middle-clicks', async (from) => {
+    await phone.tap(...three(0, 0));
+    await server.wait(from, 'button middle up');
+    assert.deepEqual(await settle(from), ['button middle down', 'button middle up']);
   });
 
   await step('the left button holds while another finger moves and taps', async (from) => {

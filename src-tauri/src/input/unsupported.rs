@@ -19,4 +19,8 @@ impl InputBackend for Unsupported {
     fn key(&mut self, _k: Key, _down: bool) -> Result<(), InputError> {
         Err(InputError::Unsupported)
     }
+
+    fn zoom(&mut self, _delta: i32) -> Result<(), InputError> {
+        Err(InputError::Unsupported)
+    }
 }

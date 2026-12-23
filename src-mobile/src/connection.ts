@@ -2,12 +2,15 @@ import {
   Button,
   ButtonState,
   encodeButton,
+  encodeGesture,
   encodeMove,
+  encodePinch,
   encodeScroll,
   encodeShortcut,
   isPing,
   parseConfig,
   type ClientConfig,
+  type Gesture,
 } from './protocol';
 import type { Output } from './touchpad';
 
@@ -23,6 +26,8 @@ export const linkTuning = {
 
 const OPEN = 1;
 const SUBPIXELS = 16;
+/** A pinch travels as thousandths of the natural log of the spacing. */
+const PINCH_UNITS = 1000;
 
 export interface SocketLike {
   readonly readyState: number;
@@ -42,6 +47,7 @@ export class Sender implements Output {
   private moveY = 0;
   private scrollX = 0;
   private scrollY = 0;
+  private zoom = 0;
   private lastSend = -Infinity;
   private framePending = false;
 
@@ -65,6 +71,18 @@ export class Sender implements Output {
     this.schedule();
   }
 
+  /** `ratio` is the change of ln(finger spacing). */
+  pinch(ratio: number): void {
+    if (!this.openSocket()) return;
+    this.zoom += ratio * PINCH_UNITS;
+    this.schedule();
+  }
+
+  gesture(id: Gesture): void {
+    this.flush();
+    this.openSocket()?.send(encodeGesture(id));
+  }
+
   /** Returns false when disconnected, as nothing is queued. */
   button(b: Button, s: ButtonState): boolean {
     this.flush();
@@ -79,7 +97,7 @@ export class Sender implements Output {
   }
 
   clear(): void {
-    this.moveX = this.moveY = this.scrollX = this.scrollY = 0;
+    this.moveX = this.moveY = this.scrollX = this.scrollY = this.zoom = 0;
   }
 
   private openSocket(): SocketLike | null {
@@ -108,6 +126,19 @@ export class Sender implements Output {
     }
     [this.moveX, this.moveY] = this.sendMotion(socket, encodeMove, this.moveX, this.moveY);
     [this.scrollX, this.scrollY] = this.sendMotion(socket, encodeScroll, this.scrollX, this.scrollY);
+    this.sendZoom(socket);
+  }
+
+  /** As `sendMotion`, for the single value of a pinch. */
+  private sendZoom(socket: SocketLike): void {
+    let whole = Math.trunc(this.zoom);
+    this.zoom -= whole;
+    while (whole !== 0) {
+      const value = Math.max(-32768, Math.min(32767, whole));
+      socket.send(encodePinch(value));
+      this.lastSend = this.now();
+      whole -= value;
+    }
   }
 
   /** Sends the whole units, split to fit i16, and returns the fractions left. */

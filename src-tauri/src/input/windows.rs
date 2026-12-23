@@ -5,7 +5,7 @@ use ::windows::Win32::UI::WindowsAndMessaging::{XBUTTON1, XBUTTON2};
 
 use super::{InputBackend, InputError, Key, MouseButton};
 
-/// Input through `SendInput`, one event per call.
+/// Input through `SendInput`, one event per call but for a zoom.
 pub struct WindowsBackend;
 
 impl InputBackend for WindowsBackend {
@@ -27,16 +27,38 @@ impl InputBackend for WindowsBackend {
     fn key(&mut self, k: Key, down: bool) -> Result<(), InputError> {
         send(key_input(k, down))
     }
+
+    fn zoom(&mut self, delta: i32) -> Result<(), InputError> {
+        send_all(&zoom_inputs(delta))
+    }
 }
 
 fn send(input: INPUT) -> Result<(), InputError> {
-    // SAFETY: the array and the size describe exactly one initialized INPUT.
-    let sent = unsafe { SendInput(&[input], size_of::<INPUT>() as i32) };
-    if sent == 1 {
-        Ok(())
-    } else {
-        Err(InputError::Rejected)
+    send_all(&[input])
+}
+
+/// One call, so that no other input gets in between.
+fn send_all(inputs: &[INPUT]) -> Result<(), InputError> {
+    // SAFETY: the slice and the size describe initialized INPUTs.
+    let sent = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
+    batch_result(sent as usize, inputs.len())
+}
+
+fn batch_result(sent: usize, wanted: usize) -> Result<(), InputError> {
+    match sent {
+        _ if sent == wanted => Ok(()),
+        0 => Err(InputError::Rejected),
+        _ => Err(InputError::Partial),
     }
+}
+
+/// Ctrl down, a turn of the wheel, Ctrl up.
+fn zoom_inputs(delta: i32) -> [INPUT; 3] {
+    [
+        key_input(Key::ControlLeft, true),
+        mouse_input(0, 0, delta, MOUSEEVENTF_WHEEL),
+        key_input(Key::ControlLeft, false),
+    ]
 }
 
 fn mouse_input(dx: i32, dy: i32, data: i32, flags: MOUSE_EVENT_FLAGS) -> INPUT {
@@ -297,6 +319,22 @@ mod tests {
         );
         assert_eq!(data(0, -5), [Some((0, 0, -5, MOUSEEVENTF_WHEEL)), None]);
         assert_eq!(data(5, 0), [None, Some((0, 0, 5, MOUSEEVENTF_HWHEEL))]);
+    }
+
+    #[test]
+    fn a_zoom_is_ctrl_down_wheel_ctrl_up_in_one_batch() {
+        let [down, wheel, up] = zoom_inputs(-120);
+        assert_eq!(keyboard(down), (0xA2, 0, KEYBD_EVENT_FLAGS(0)));
+        assert_eq!(mouse(wheel), (0, 0, -120, MOUSEEVENTF_WHEEL));
+        assert_eq!(keyboard(up), (0xA2, 0, KEYEVENTF_KEYUP));
+    }
+
+    #[test]
+    fn a_batch_tells_refused_from_partly_sent() {
+        assert_eq!(batch_result(3, 3), Ok(()));
+        assert_eq!(batch_result(0, 3), Err(InputError::Rejected));
+        assert_eq!(batch_result(1, 3), Err(InputError::Partial));
+        assert_eq!(batch_result(2, 3), Err(InputError::Partial));
     }
 
     #[test]

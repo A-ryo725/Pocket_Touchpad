@@ -48,6 +48,11 @@ function vibrate() {
 const machine = new TouchpadMachine({
   move: (dx, dy) => sender.move(dx, dy),
   scroll: (dx, dy) => sender.scroll(dx, dy),
+  pinch: (ratio) => sender.pinch(ratio),
+  gesture(id) {
+    sender.gesture(id);
+    vibrate();
+  },
   button(button, state) {
     if (arbiter.set('pad', button, state) && state !== ButtonState.Up) vibrate();
   },

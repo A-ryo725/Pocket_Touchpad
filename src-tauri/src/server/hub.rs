@@ -398,6 +398,9 @@ mod tests {
         fn key(&mut self, _: Key, _: bool) -> Result<(), InputError> {
             Ok(())
         }
+        fn zoom(&mut self, _: i32) -> Result<(), InputError> {
+            Ok(())
+        }
     }
 
     const DOWN: ClientEvent = ClientEvent::Button {
