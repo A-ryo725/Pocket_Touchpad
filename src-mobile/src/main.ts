@@ -1,5 +1,6 @@
 import { ButtonArbiter } from './buttons';
 import { Connection, Sender, checkAuth, clientId } from './connection';
+import { lostLiftCheck } from './lifts';
 import { ButtonState, type ClientConfig } from './protocol';
 import { TouchpadMachine, defaultTuning } from './touchpad';
 import { createUi } from './ui';
@@ -22,6 +23,7 @@ const link = new Connection(
       lockOrientation();
     },
     closed() {
+      lostLifts.clear();
       machine.reset();
       sender.clear();
       arbiter.clear();
@@ -96,12 +98,13 @@ pad.addEventListener('pointercancel', (e) => {
   pump();
 });
 
-// Pointer events come first, so this finds nothing unless a pointerup was lost.
+const lostLifts = lostLiftCheck(
+  [() => machine.snapshot(), () => ui.snapshot()],
+  defaultTuning.lostLiftMs,
+);
 for (const type of ['touchend', 'touchcancel'] as const) {
   addEventListener(type, (e) => {
-    if (e.touches.length > 0) return;
-    machine.cancelAll(performance.now());
-    ui.liftAll();
+    if (e.touches.length === 0) lostLifts.touchesEnded();
   });
 }
 

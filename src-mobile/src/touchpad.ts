@@ -25,6 +25,8 @@ export interface GestureTuning {
   inertiaMaxStepMs: number;
   /** How often the page runs the machine's timers. */
   tickMs: number;
+  /** How long a pointerup may trail the last touchend before it counts as lost. */
+  lostLiftMs: number;
   /** Length of the haptic pulse. */
   vibrateMs: number;
 }
@@ -40,6 +42,7 @@ export const defaultTuning: GestureTuning = {
   velocityWindowMs: 80,
   inertiaMaxStepMs: 50,
   tickMs: 16,
+  lostLiftMs: 50,
   vibrateMs: 10,
 };
 
@@ -203,9 +206,15 @@ export class TouchpadMachine {
     if (this.fingers.size === 0) this.mode = 'none';
   }
 
-  /** Cancels every finger still down: its lift never arrived. */
-  cancelAll(t: number): void {
-    for (const id of this.fingers.keys()) this.cancel(id, t);
+  /** The fingers down now; the function returned cancels those still down. */
+  snapshot(): () => void {
+    const taken = [...this.fingers];
+    return () => {
+      // A finger that has landed since is another object, whatever its id.
+      for (const [id, finger] of taken) {
+        if (this.fingers.get(id) === finger) this.cancel(id, performance.now());
+      }
+    };
   }
 
   tick(t: number): void {

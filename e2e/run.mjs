@@ -423,7 +423,9 @@ async function main(browser, binary, host) {
     await server.wait(from, 'button left up', 'the release of the lost button');
     await phone.loseNextLift();
     await phone.tap(pad);
-    // A finger left over would turn this into a two-finger scroll.
+    // Past the wait for a late pointerup (50ms). A finger left over would then
+    // turn this into a two-finger scroll.
+    await sleep(150);
     await phone.start(pad);
     await phone.slide(pad, 3);
     await phone.end();

@@ -69,18 +69,32 @@ describe('held zone buttons', () => {
 });
 
 describe('a lift that never arrived', () => {
-  it('releases every held button once, and a late lift does nothing', () => {
+  it('releases what was held at the check once, and a late lift does nothing', () => {
     left.dispatchEvent(pointer('pointerdown', 1));
     left.dispatchEvent(pointer('pointerdown', 2));
-    ui.liftAll();
+    ui.snapshot()();
     expect(left.classes.has('pressed')).toBe(false);
     page.dispatchEvent(pointer('pointerup', 1));
     expect(calls).toEqual(['press', 'press', 'release']);
   });
 
-  it('does nothing when nothing is held', () => {
-    ui.liftAll();
-    expect(calls).toEqual([]);
+  it('keeps a button pressed since the snapshot', () => {
+    left.dispatchEvent(pointer('pointerdown', 1));
+    const release = ui.snapshot();
+    left.dispatchEvent(pointer('pointerdown', 2));
+    release();
+    expect(calls).toEqual(['press', 'press']);
+    page.dispatchEvent(pointer('pointerup', 2));
+    expect(calls).toEqual(['press', 'press', 'release']);
+  });
+
+  it('keeps a new pointer under an old id', () => {
+    left.dispatchEvent(pointer('pointerdown', 1));
+    const release = ui.snapshot();
+    page.dispatchEvent(pointer('pointerup', 1));
+    left.dispatchEvent(pointer('pointerdown', 1));
+    release();
+    expect(calls).toEqual(['press', 'release', 'press']);
   });
 });
 

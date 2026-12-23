@@ -42,9 +42,14 @@ export function createUi(actions: UiActions) {
   }
 
   return {
-    /** Lifts every pointer still held: its own lift never arrived. */
-    liftAll() {
-      for (const pointerId of held.keys()) lift({ pointerId });
+    /** The pointers held now; the function returned lifts those still held. */
+    snapshot() {
+      const taken = [...held];
+      return () => {
+        for (const [pointerId, pointer] of taken) {
+          if (held.get(pointerId) === pointer) lift({ pointerId });
+        }
+      };
     },
     /** Forgets every held pointer: a lost connection has released the buttons. */
     reset() {
