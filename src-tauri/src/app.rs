@@ -5,6 +5,7 @@ mod arrow;
 mod controller;
 mod hotkey;
 mod saver;
+mod startup;
 #[cfg(windows)]
 mod toast;
 mod view;
@@ -59,12 +60,49 @@ type Shared<'a> = tauri::State<'a, Arc<App>>;
 #[tauri::command]
 async fn get_state(app: AppHandle) -> AppState {
     let shared = app.state::<Arc<App>>().inner().clone();
-    // The window has just opened, so look the addresses up now. Listing
-    // adapters blocks, so not on the main thread.
+    // The window has just opened, so look the addresses up now, and at what
+    // Windows holds. Both block, so not on the main thread.
     if let Ok(found) = spawn_blocking(candidates).await {
         shared.controller.set_network(found);
     }
+    let looked = shared.clone();
+    // Only a panic fails this, and the next look tries again.
+    let _ = spawn_blocking(move || looked.controller.refresh_launch()).await;
     shared.controller.state()
+}
+
+/// Runs a change to what Windows holds off the main thread, as it waits for the
+/// registry and the shell. The error is what the window says.
+async fn change_launch(
+    app: AppHandle,
+    change: impl FnOnce(&Controller) -> Result<(), String> + Send + 'static,
+) -> Result<AppState, String> {
+    let shared = app.state::<Arc<App>>().inner().clone();
+    spawn_blocking(move || change(&shared.controller).map(|()| shared.controller.state()))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn set_autostart(app: AppHandle, on: bool) -> Result<AppState, String> {
+    change_launch(app, move |controller| controller.set_autostart(on)).await
+}
+
+#[tauri::command]
+async fn set_start_menu(app: AppHandle, on: bool) -> Result<AppState, String> {
+    change_launch(app, move |controller| controller.set_start_menu(on)).await
+}
+
+#[tauri::command]
+async fn answer_offer(
+    app: AppHandle,
+    autostart: bool,
+    start_menu: bool,
+) -> Result<AppState, String> {
+    change_launch(app, move |controller| {
+        controller.answer_offer(autostart, start_menu)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -160,7 +198,10 @@ pub fn run() {
             select_ip,
             set_paused,
             set_hotkey,
-            set_recording
+            set_recording,
+            set_autostart,
+            set_start_menu,
+            answer_offer
         ])
         .setup(|app| {
             // A returned error would only make Tauri panic, with nothing shown.
@@ -248,8 +289,9 @@ fn start(app: &tauri::App) -> Result<(), Box<dyn Error>> {
         Ok((port, listener)) => (Ok(port), Some(listener)),
         Err(error) => (Err(error.to_string()), None),
     };
+    let startup = startup::platform(&app.config().identifier);
     let shared = Arc::new(App {
-        controller: Controller::new(hub.clone(), saver.clone(), port),
+        controller: Controller::new(hub.clone(), saver.clone(), port, startup),
         changed: Notify::new(),
     });
     app.manage(shared.clone());
@@ -262,6 +304,8 @@ fn start(app: &tauri::App) -> Result<(), Box<dyn Error>> {
     // app still works, so a failure is ignored.
     #[cfg(windows)]
     let _ = toast::register(&app.config().identifier);
+    // The exe may have been moved since it was last run.
+    shared.controller.repair_startup();
 
     let handle = app.handle().clone();
     // Subscribed before serving, so the first phone is not missed.
@@ -322,12 +366,26 @@ fn open_window(app: &AppHandle) -> tauri::Result<()> {
         }
         // Closed while recording.
         WindowEvent::Destroyed => resume_hotkeys(painted.app_handle()),
+        // It may have been to Task Manager and back.
+        WindowEvent::Focused(true) => look_at_launch(painted.app_handle()),
         _ => {}
     });
     window.show()?;
     // The window is open either way.
     let _ = window.set_focus();
     Ok(())
+}
+
+fn look_at_launch(app: &AppHandle) {
+    let Some(shared) = app.try_state::<Arc<App>>() else {
+        return;
+    };
+    let shared = shared.inner().clone();
+    spawn_blocking(move || {
+        if shared.controller.refresh_launch() {
+            shared.changed.notify_one();
+        }
+    });
 }
 
 /// The page's own background (`--window` in `style.css`).

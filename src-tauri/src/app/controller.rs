@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::hotkey::{Hotkeys, Role};
 use super::saver::Saver;
-use super::view::{self, AppState, HotkeyState, Hotkeys as HotkeyStates, QrCache};
+use super::startup::{Autostart, LaunchState, Startup, BLOCKED};
+use super::view::{self, AppState, HotkeyState, Hotkeys as HotkeyStates, Launch, QrCache};
 use crate::config::{default_shortcuts, Hotkey, KeyCombo, Settings};
 use crate::input::TargetOs;
 use crate::network::Candidate;
@@ -22,6 +23,11 @@ pub struct Controller {
     qr: Mutex<QrCache>,
     /// In the order of `Role::ALL`.
     hotkeys: Mutex<[Registration; 2]>,
+    startup: Startup,
+    /// What Windows held when last looked at, which is not for twice a second.
+    launch: Mutex<LaunchState>,
+    /// What could not be repaired at the start.
+    launch_problems: Mutex<Vec<String>>,
 }
 
 /// What the OS has been asked for.
@@ -97,7 +103,13 @@ impl Registration {
 }
 
 impl Controller {
-    pub fn new(hub: Arc<Hub>, saver: Arc<Saver>, server: Result<u16, String>) -> Self {
+    pub fn new(
+        hub: Arc<Hub>,
+        saver: Arc<Saver>,
+        server: Result<u16, String>,
+        startup: Startup,
+    ) -> Self {
+        let launch = startup.state();
         Self {
             hub,
             saver,
@@ -105,6 +117,9 @@ impl Controller {
             network: Mutex::new(Ok(Vec::new())),
             qr: Mutex::default(),
             hotkeys: Mutex::default(),
+            startup,
+            launch: Mutex::new(launch),
+            launch_problems: Mutex::default(),
         }
     }
 
@@ -117,13 +132,87 @@ impl Controller {
             &self.hub.token(),
             &mut lock(&self.qr),
         );
+        let launch = lock(&self.launch).clone();
+        let mut notices = self.saver.notices();
+        notices.extend(lock(&self.launch_problems).iter().cloned());
         AppState {
             connection,
+            launch: Launch {
+                autostart: launch.autostart,
+                start_menu: launch.start_menu,
+                temporary: launch.temporary,
+                offer: launch.offerable && !settings.start_offered,
+            },
             settings,
             status: self.hub.status(),
             os: TargetOs::current(),
-            notices: self.saver.notices(),
+            notices,
             hotkeys: self.hotkey_states(),
+        }
+    }
+
+    /// Looks at what Windows holds. True if it has changed.
+    pub fn refresh_launch(&self) -> bool {
+        let found = self.startup.state();
+        let mut current = lock(&self.launch);
+        let changed = *current != found;
+        *current = found;
+        changed
+    }
+
+    /// Makes what is switched on point at where the exe is now.
+    pub fn repair_startup(&self) {
+        *lock(&self.launch_problems) = self.startup.repair();
+        self.refresh_launch();
+    }
+
+    pub fn set_autostart(&self, on: bool) -> Result<(), String> {
+        self.switched(self.startup.set_autostart(on))
+    }
+
+    pub fn set_start_menu(&self, on: bool) -> Result<(), String> {
+        self.switched(self.startup.set_start_menu(on))
+    }
+
+    /// The answer to the offer of the first run. What is not ticked is left as
+    /// it is; either way the offer is not made again.
+    pub fn answer_offer(&self, autostart: bool, start_menu: bool) -> Result<(), String> {
+        self.remember_answer();
+        let mut problems = Vec::new();
+        if autostart {
+            problems.extend(self.startup.set_autostart(true).err());
+        }
+        if start_menu {
+            problems.extend(self.startup.set_start_menu(true).err());
+        }
+        self.refresh_launch();
+        // Its switch is further down, so why it stays off is said here too.
+        if autostart && lock(&self.launch).autostart == Autostart::Blocked {
+            problems.push(BLOCKED.to_string());
+        }
+        match problems.is_empty() {
+            true => Ok(()),
+            false => Err(problems.join(" ")),
+        }
+    }
+
+    /// After a switch in the window: one that worked answers the offer.
+    fn switched(&self, result: Result<(), String>) -> Result<(), String> {
+        if result.is_ok() {
+            // What could not be repaired has been dealt with by hand.
+            lock(&self.launch_problems).clear();
+            self.remember_answer();
+        }
+        self.refresh_launch();
+        result
+    }
+
+    fn remember_answer(&self) {
+        if !self.hub.settings().start_offered {
+            self.apply(Settings {
+                start_offered: true,
+                ..self.hub.settings()
+            });
         }
     }
 
@@ -226,6 +315,7 @@ impl Controller {
             preferred_ip: current.preferred_ip,
             pause_hotkey: current.pause_hotkey,
             open_hotkey: current.open_hotkey,
+            start_offered: current.start_offered,
             ..settings
         });
     }
@@ -295,6 +385,7 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
+    use crate::app::startup::tests::Fake as Windows;
     use crate::config::{Hotkey, KeyCombo, SettingsStore};
     use crate::input::{platform_backend, InputEngine, Key, Modifier};
     use crate::testing::TempDir;
@@ -303,7 +394,23 @@ mod tests {
         let (store, settings) = SettingsStore::load(dir.0.join("settings.json"));
         let engine = InputEngine::new(platform_backend(), &settings);
         let hub = Hub::new(engine, settings);
-        Controller::new(hub, Saver::new(Some(store)), Ok(47800))
+        let startup = Windows::default().startup(EXE);
+        Controller::new(hub, Saver::new(Some(store)), Ok(47800), startup)
+    }
+
+    const EXE: &str = "/apps/PocketPad.exe";
+
+    /// A controller on the settings of `dir`, over what `windows` holds.
+    fn over(dir: &TempDir, windows: &Windows, exe: &str) -> Controller {
+        let (store, settings) = SettingsStore::load(dir.0.join("settings.json"));
+        let engine = InputEngine::new(platform_backend(), &settings);
+        let hub = Hub::new(engine, settings);
+        Controller::new(
+            hub,
+            Saver::new(Some(store)),
+            Ok(47800),
+            windows.startup(exe),
+        )
     }
 
     /// With the hotkey that opens the window off, for the pause hotkey's tests.
@@ -778,6 +885,150 @@ mod tests {
         app.set_hotkey(&os, Role::Open, on(Key::KeyL));
         app.update_settings(Settings::default());
         assert_eq!(app.state().settings.open_hotkey, on(Key::KeyL));
+    }
+
+    fn written(windows: &Windows) -> (bool, bool) {
+        let held = windows.0.lock().unwrap();
+        (held.command.is_some(), held.shortcut.is_some())
+    }
+
+    #[test]
+    fn the_offer_is_made_once_and_switches_nothing_on_by_itself() {
+        let dir = TempDir::new();
+        let windows = Windows::default();
+        let app = over(&dir, &windows, EXE);
+        app.repair_startup();
+        assert!(app.state().launch.offer);
+        assert_eq!(windows.0.lock().unwrap().writes, 0);
+
+        app.answer_offer(false, false).unwrap();
+        assert!(!app.state().launch.offer);
+        assert_eq!(windows.0.lock().unwrap().writes, 0);
+        app.shutdown();
+        assert!(on_disk(&dir).start_offered);
+        assert!(!over(&dir, &windows, EXE).state().launch.offer);
+    }
+
+    #[test]
+    fn accepting_the_offer_switches_on_what_is_ticked() {
+        for ticked in [(true, true), (true, false), (false, true), (false, false)] {
+            let dir = TempDir::new();
+            let windows = Windows::default();
+            let app = over(&dir, &windows, EXE);
+            app.answer_offer(ticked.0, ticked.1).unwrap();
+            assert_eq!(written(&windows), ticked);
+            assert!(!app.state().launch.offer, "{ticked:?}");
+            let launch = app.state().launch;
+            assert_eq!(launch.autostart == Autostart::On, ticked.0);
+            assert_eq!(launch.start_menu, ticked.1);
+        }
+    }
+
+    #[test]
+    fn an_answer_is_remembered_even_if_windows_will_not_do_it() {
+        let dir = TempDir::new();
+        let windows = Windows::default();
+        windows.0.lock().unwrap().approval = Some(vec![3; 12]);
+        let app = over(&dir, &windows, EXE);
+        assert_eq!(app.answer_offer(true, true), Err(BLOCKED.to_string()));
+        let launch = app.state().launch;
+        assert_eq!(launch.autostart, Autostart::Blocked);
+        assert!(launch.start_menu && !launch.offer, "{launch:?}");
+
+        let windows = Windows::default();
+        let app = over(&TempDir::new(), &windows, EXE);
+        windows.0.lock().unwrap().broken = true;
+        let error = app.answer_offer(true, true).unwrap_err();
+        assert!(
+            error.contains("自動起動") && error.contains("スタートメニュー"),
+            "{error}"
+        );
+        assert!(app.state().settings.start_offered);
+    }
+
+    #[test]
+    fn using_a_switch_answers_the_offer_too() {
+        let dir = TempDir::new();
+        let windows = Windows::default();
+        let app = over(&dir, &windows, EXE);
+        app.set_start_menu(true).unwrap();
+        assert_eq!(written(&windows), (false, true));
+        assert!(!app.state().launch.offer);
+        app.set_autostart(true).unwrap();
+        app.set_autostart(false).unwrap();
+        assert_eq!(written(&windows), (false, true));
+    }
+
+    #[test]
+    fn from_the_temporary_folder_nothing_is_offered_or_switched_on() {
+        let dir = TempDir::new();
+        let windows = Windows::default();
+        let app = over(
+            &dir,
+            &windows,
+            "/Users/me/AppData/Local/Temp/x/PocketPad.exe",
+        );
+        let launch = app.state().launch;
+        assert!(launch.temporary && !launch.offer, "{launch:?}");
+        assert!(app.set_autostart(true).is_err());
+        assert!(app.set_start_menu(true).is_err());
+        assert_eq!(written(&windows), (false, false));
+        // Still asked once it has been put somewhere to stay.
+        assert!(!app.state().settings.start_offered);
+    }
+
+    #[test]
+    fn what_is_on_already_is_not_offered() {
+        let dir = TempDir::new();
+        let windows = Windows::default();
+        {
+            let mut held = windows.0.lock().unwrap();
+            held.command = Some("old".into());
+            held.shortcut = Some("old".into());
+        }
+        let app = over(&dir, &windows, EXE);
+        app.repair_startup();
+        assert!(!app.state().launch.offer);
+        assert!(app.state().notices.is_empty());
+    }
+
+    #[test]
+    fn a_change_made_in_windows_shows_after_looking_again() {
+        let dir = TempDir::new();
+        let windows = Windows::default();
+        let app = over(&dir, &windows, EXE);
+        app.set_autostart(true).unwrap();
+        assert!(!app.refresh_launch());
+        windows.0.lock().unwrap().approval = Some(vec![3; 12]);
+        assert!(app.refresh_launch());
+        assert_eq!(app.state().launch.autostart, Autostart::Blocked);
+    }
+
+    #[test]
+    fn a_path_that_could_not_be_repaired_is_told_until_a_switch_works() {
+        let dir = TempDir::new();
+        let windows = Windows::default();
+        windows.0.lock().unwrap().command = Some("old".into());
+        // Too long for Windows to run, but the shortcut can be had.
+        let exe = format!("/{}/PocketPad.exe", "a".repeat(300));
+        windows.0.lock().unwrap().shortcut = Some("old".into());
+        let app = over(&dir, &windows, &exe);
+        app.repair_startup();
+        let notices = app.state().notices;
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].contains("自動起動"), "{notices:?}");
+        app.set_autostart(false).unwrap();
+        assert!(app.state().notices.is_empty());
+    }
+
+    #[test]
+    fn the_window_cannot_take_the_answer_back() {
+        let dir = TempDir::new();
+        let app = controller(&dir);
+        app.answer_offer(false, false).unwrap();
+        // The window may still hold settings from before the answer.
+        app.update_settings(Settings::default());
+        assert!(app.state().settings.start_offered);
     }
 
     #[test]

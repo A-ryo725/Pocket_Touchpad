@@ -6,6 +6,7 @@ import { createGestureSettings } from './gestures';
 import { createHotkeySettings, hotkeyWarning } from './hotkey';
 import { icon } from './icon';
 import { bindControls, createStore, showSettings } from './settings';
+import { createStartup } from './startup';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -134,6 +135,7 @@ function render(state: AppState) {
   diagnosis.show(state);
   showSettings(form, state.settings);
   hotkey.show(state);
+  startup.show(state);
   shortcuts.show(state.settings.shortcuts, state.os);
   gestures.show(state.settings.gestures, state.settings.shortcuts, state.os);
   showNotices();
@@ -170,6 +172,12 @@ const gestures = createGestureSettings({ change: store.change, record: shortcuts
 const hotkey = createHotkeySettings({
   set: (role, chosen) => store.run(() => api.setHotkey(role, chosen)),
   record: shortcuts.record,
+});
+
+const startup = createStartup({
+  setAutostart: (on) => store.run(() => api.setAutostart(on)),
+  setStartMenu: (on) => store.run(() => api.setStartMenu(on)),
+  answer: (autostart, startMenu) => store.run(() => api.answerOffer(autostart, startMenu)),
 });
 
 const diagnosis = createDiagnosis();

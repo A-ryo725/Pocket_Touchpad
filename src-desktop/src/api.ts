@@ -61,12 +61,25 @@ export interface Settings {
   preferredIp: string | null;
   pauseHotkey: Hotkey;
   openHotkey: Hotkey;
+  /** The offer of the first run has been answered. */
+  startOffered: boolean;
 }
 
 export interface Candidate {
   ip: string;
   name: string;
   isVirtual: boolean;
+}
+
+/** Starting without a mouse, as Windows holds it. */
+export interface Launch {
+  /** `blocked`: registered, but turned off in Windows. */
+  autostart: 'off' | 'on' | 'blocked';
+  startMenu: boolean;
+  /** Run from the temporary folder, from which nothing is registered. */
+  temporary: boolean;
+  /** The question of the first run is still to be asked. */
+  offer: boolean;
 }
 
 export interface AppState {
@@ -89,6 +102,7 @@ export interface AppState {
   os: Os;
   notices: string[];
   hotkeys: Record<Role, HotkeyState>;
+  launch: Launch;
 }
 
 export const getState = () => invoke<AppState>('get_state');
@@ -103,5 +117,9 @@ export const setRecording = (recording: boolean) =>
 export const setPaused = (paused: boolean) => invoke<AppState>('set_paused', { paused });
 export const setHotkey = (role: Role, hotkey: Hotkey) =>
   invoke<AppState>('set_hotkey', { role, hotkey });
+export const setAutostart = (on: boolean) => invoke<AppState>('set_autostart', { on });
+export const setStartMenu = (on: boolean) => invoke<AppState>('set_start_menu', { on });
+export const answerOffer = (autostart: boolean, startMenu: boolean) =>
+  invoke<AppState>('answer_offer', { autostart, startMenu });
 export const onState = (handler: (state: AppState) => void) =>
   listen<AppState>('state', (event) => handler(event.payload));

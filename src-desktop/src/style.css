@@ -830,6 +830,77 @@ kbd {
   margin-top: 8px;
 }
 
+/* Starting without a mouse */
+
+/* Focused by script, when the offer it held is answered. */
+main:focus {
+  outline: none;
+  box-shadow: none;
+}
+
+.banner {
+  margin-bottom: 16px;
+  padding: 12px 16px;
+  border: 1px solid var(--stroke);
+  border-radius: 4px;
+  background: var(--card);
+
+  & h2 {
+    font-size: 14px;
+    font-weight: 600;
+  }
+
+  &.warning {
+    display: flex;
+    gap: 12px;
+    background: var(--warning-ground);
+
+    & .icon {
+      color: var(--warning);
+    }
+  }
+}
+
+#offer {
+  display: grid;
+  gap: 8px;
+  border-color: var(--accent);
+
+  & .ticks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 24px;
+  }
+
+  & label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 28px;
+  }
+
+  & input {
+    width: 18px;
+    height: 18px;
+    margin: 0;
+    accent-color: var(--accent);
+  }
+
+  & .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+
+    & button {
+      min-width: 120px;
+    }
+  }
+}
+
+#blocked button {
+  flex: none;
+}
+
 /* Help */
 
 #help h2 {

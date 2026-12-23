@@ -40,6 +40,7 @@ const state = {
     pause: { active: true, refused: null, clash: false },
     open: { active: true, refused: null, clash: false },
   },
+  launch: { autostart: 'off', startMenu: false, temporary: false, offer: false },
 } as unknown as AppState;
 
 /** What the app would emit, and what it was asked. */

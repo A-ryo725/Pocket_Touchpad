@@ -4,6 +4,7 @@ use std::net::Ipv4Addr;
 
 use serde::Serialize;
 
+use super::startup::Autostart;
 use crate::config::{KeyCombo, Settings};
 use crate::input::TargetOs;
 use crate::network::{qr_svg, Candidate};
@@ -37,6 +38,18 @@ pub struct AppState {
     /// Settings file trouble.
     pub notices: Vec<String>,
     pub hotkeys: Hotkeys,
+    pub launch: Launch,
+}
+
+/// Starting without a mouse.
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Launch {
+    pub autostart: Autostart,
+    pub start_menu: bool,
+    pub temporary: bool,
+    /// The question of the first run is still to be asked.
+    pub offer: bool,
 }
 
 /// The hotkeys of the settings, as the OS has them.
@@ -219,6 +232,7 @@ mod tests {
             os: TargetOs::Windows,
             notices: Vec::new(),
             hotkeys: Default::default(),
+            launch: Default::default(),
         };
         let value = serde_json::to_value(state).unwrap();
         let mut names: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
@@ -229,6 +243,7 @@ mod tests {
                 "candidates",
                 "hotkeys",
                 "ip",
+                "launch",
                 "notices",
                 "os",
                 "problem",
@@ -243,6 +258,10 @@ mod tests {
         assert_eq!(value["status"]["rttMedianMs"], Value::Null);
         for name in ["paused", "receiveRate", "pageReached", "phoneSeen"] {
             assert!(value["status"].get(name).is_some(), "{name}");
+        }
+        assert_eq!(value["launch"]["autostart"], Value::from("off"));
+        for name in ["startMenu", "temporary", "offer"] {
+            assert_eq!(value["launch"][name], Value::from(false), "{name}");
         }
         for name in ["pause", "open"] {
             let hotkey = &value["hotkeys"][name];

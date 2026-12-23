@@ -71,6 +71,9 @@ pub struct Settings {
     /// Opens the window with the QR code.
     #[serde(deserialize_with = "hotkey::read_open")]
     pub open_hotkey: Hotkey,
+    /// The offer to start at sign-in and to add the Start menu entry has been
+    /// answered. What was switched on is held by Windows, not here.
+    pub start_offered: bool,
 }
 
 impl Default for Settings {
@@ -95,6 +98,7 @@ impl Default for Settings {
             preferred_ip: None,
             pause_hotkey: Hotkey::pause_default(),
             open_hotkey: Hotkey::open_default(),
+            start_offered: false,
         }
     }
 }
@@ -357,6 +361,7 @@ mod tests {
                 enabled: false,
                 combo: hotkey(&[Modifier::Alt], Key::F3),
             },
+            start_offered: true,
         }
     }
 
@@ -924,6 +929,24 @@ mod tests {
         assert!(!same(&[Ctrl], &[Ctrl, Alt], TargetOs::Windows));
         let other = hotkey(&[Ctrl], Key::KeyP);
         assert!(!hotkey(&[Ctrl], Key::KeyO).same_keys(&other, TargetOs::Windows));
+    }
+
+    /// Those who already have settings are asked once too.
+    #[test]
+    fn a_file_from_before_the_offer_has_not_answered_it() {
+        assert!(!Settings::default().start_offered);
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        let mut older = serde_json::to_value(changed()).unwrap();
+        assert_eq!(older["startOffered"], json!(true));
+        older.as_object_mut().unwrap().remove("startOffered");
+        fs::write(&path, older.to_string()).unwrap();
+        let expected = Settings {
+            start_offered: false,
+            ..changed()
+        };
+        assert_eq!(SettingsStore::load(&path).1, expected);
+        assert_eq!(dir.files(), ["settings.json"]);
     }
 
     /// Makes `.bak` impossible to write, so no backup can succeed.
