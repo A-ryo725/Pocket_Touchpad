@@ -18,9 +18,15 @@ const state = {
   notices: [],
 } as unknown as AppState;
 
+/** What the app would emit. */
+const app = vi.hoisted(() => ({ emit: (_: unknown) => {} }));
+
 vi.mock('./api', () => ({
   getState: async () => state,
-  onState: async () => () => {},
+  onState: async (handler: (state: unknown) => void) => {
+    app.emit = handler;
+    return () => {};
+  },
   updateSettings: async () => state,
   resetShortcuts: async () => state,
   regenerate: async () => state,
@@ -45,4 +51,15 @@ it('goes back to the chosen network when choosing another fails', async () => {
 
   expect(network.value).toBe('');
   expect(document.getElementById('notices')!.textContent).toContain('refused');
+});
+
+it('mentions the firewall only while a phone could be waiting to get through', () => {
+  const hint = () => document.getElementById('firewall')!;
+  app.emit({ ...state, url: 'http://192.168.1.2:47800/?t=abc' });
+  expect(hint().hidden).toBe(false);
+  expect(hint().textContent).toBe('ページが開かないときは、ファイアウォールの許可を確認してください。');
+  app.emit({ ...state, url: 'http://x/', status: { ...state.status, connected: true } });
+  expect(hint().hidden).toBe(true);
+  app.emit(state); // No address, so there is no page to open.
+  expect(hint().hidden).toBe(true);
 });

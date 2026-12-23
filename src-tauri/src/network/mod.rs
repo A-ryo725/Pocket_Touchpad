@@ -19,8 +19,8 @@ pub struct Candidate {
     pub is_virtual: bool,
 }
 
-/// "veth" also covers "vEthernet".
-const VIRTUAL_NAMES: [&str; 12] = [
+/// "veth" also covers "vEthernet", and "vpn" covers "OpenVPN".
+const VIRTUAL_NAMES: [&str; 19] = [
     "veth",
     "wsl",
     "docker",
@@ -33,6 +33,13 @@ const VIRTUAL_NAMES: [&str; 12] = [
     "tap",
     "vpn",
     "br-",
+    "nordlynx",
+    "warp",
+    "cloudflare",
+    "anyconnect",
+    "hamachi",
+    "wintun",
+    "fortinet",
 ];
 
 /// Guesses from the adapter name, which is the friendly name on Windows.
@@ -172,6 +179,15 @@ mod tests {
             "NordVPN",
             "br-1a2b3c",
             "veth12ab",
+            "NordLynx",
+            "CloudflareWARP",
+            "Cloudflare",
+            "WARP",
+            "Cisco AnyConnect",
+            "Hamachi",
+            "OpenVPN Data Channel Offload",
+            "Wintun Userspace Tunnel",
+            "Fortinet Virtual Ethernet Adapter (NDIS 6.30)",
         ] {
             assert!(is_virtual_name(name), "{name}");
         }

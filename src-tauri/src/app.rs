@@ -226,6 +226,8 @@ fn open_window(app: &AppHandle) -> tauri::Result<()> {
         .title("PocketPad")
         .inner_size(WINDOW_SIZE.0, WINDOW_SIZE.1)
         .min_inner_size(MIN_WINDOW_SIZE.0, MIN_WINDOW_SIZE.1)
+        // On a small or scaled screen it would otherwise reach under the taskbar.
+        .prevent_overflow()
         .visible(false)
         .build()?;
     // Only looks: a failure must not keep the window from opening.
@@ -356,7 +358,14 @@ fn announce(app: &AppHandle, connected: bool) {
     if let Some(tray) = app.tray_by_id(TRAY) {
         let _ = tray.set_tooltip(Some(tooltip(connected)));
     }
-    if connected {
+    // Once per phone: it reconnects every time it wakes.
+    if connected
+        && app
+            .state::<Arc<App>>()
+            .controller
+            .hub
+            .take_unannounced_phone()
+    {
         let _ = app
             .notification()
             .builder()

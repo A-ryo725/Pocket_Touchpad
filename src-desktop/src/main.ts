@@ -60,6 +60,7 @@ function showConnection(state: AppState) {
         : '',
   );
   setText('url', url ?? '');
+  $('firewall').hidden = status.connected || !url;
 
   const ms = (value: number | null) => (value === null ? '–' : `${value.toFixed(1)} ms`);
   $('rtt').hidden = !status.connected;

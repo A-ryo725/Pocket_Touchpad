@@ -93,6 +93,8 @@ struct State {
     settings: Settings,
     token: String,
     phone: Option<Phone>,
+    /// Client id of the phone last announced to the user.
+    announced: Option<String>,
     rtt: Rtt,
     shut_down: bool,
 }
@@ -148,6 +150,7 @@ impl Hub {
                 settings,
                 token: generate_token(),
                 phone: None,
+                announced: None,
                 rtt: Rtt::default(),
                 shut_down: false,
             }),
@@ -167,6 +170,7 @@ impl Hub {
         let token = generate_token();
         self.update(|state| {
             state.token.clone_from(&token);
+            state.announced = None;
             self.disconnect(state);
         });
         token
@@ -191,6 +195,18 @@ impl Hub {
             }
             state.settings = settings;
         });
+    }
+
+    /// Whether the connected phone differs from the last one announced; if so,
+    /// it counts as announced from now on. Regenerating forgets that one.
+    pub fn take_unannounced_phone(&self) -> bool {
+        let mut state = self.lock();
+        let client = state.phone.as_ref().map(|p| p.client.clone());
+        if client.is_none() || client == state.announced {
+            return false;
+        }
+        state.announced = client;
+        true
     }
 
     pub fn status(&self) -> Status {
@@ -424,6 +440,24 @@ mod tests {
         drop(new);
         assert_eq!(recorded(&calls), [true, false]);
         assert!(!hub.status().connected);
+    }
+
+    #[test]
+    fn only_a_different_phone_is_announced_again() {
+        let (hub, _) = hub();
+        let token = hub.token();
+        // Connects, asks twice and leaves.
+        let announced = |token: &str, client: &str| {
+            let _claim = hub.claim(token, client).ok().unwrap();
+            [hub.take_unannounced_phone(), hub.take_unannounced_phone()]
+        };
+        assert!(!hub.take_unannounced_phone(), "no phone");
+        assert_eq!(announced(&token, "a"), [true, false]);
+        assert_eq!(announced(&token, "a"), [false, false], "woke up");
+        assert_eq!(announced(&token, "b"), [true, false]);
+        assert_eq!(announced(&token, "a"), [true, false]);
+        let token = hub.regenerate();
+        assert_eq!(announced(&token, "a"), [true, false], "new QR");
     }
 
     #[test]
