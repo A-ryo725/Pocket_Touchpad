@@ -28,6 +28,7 @@ const link = new Connection(
       ui.reset();
     },
   },
+  () => document.visibilityState === 'hidden',
 );
 
 const sender = new Sender(
@@ -95,6 +96,15 @@ pad.addEventListener('pointercancel', (e) => {
   pump();
 });
 
+// Pointer events come first, so this finds nothing unless a pointerup was lost.
+for (const type of ['touchend', 'touchcancel'] as const) {
+  addEventListener(type, (e) => {
+    if (e.touches.length > 0) return;
+    machine.cancelAll(performance.now());
+    ui.liftAll();
+  });
+}
+
 function lockOrientation() {
   if (!document.fullscreenElement) return;
   const orientation = screen.orientation as ScreenOrientation & {
@@ -110,6 +120,8 @@ function lockOrientation() {
 }
 
 addEventListener('pointerup', async () => {
+  // Element fullscreen on WebKit has an exit gesture and overlay that fight a touchpad.
+  if ('ongesturestart' in window) return;
   if (!document.fullscreenEnabled || document.fullscreenElement) return;
   try {
     await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
@@ -124,9 +136,12 @@ for (const type of ['touchstart', 'touchmove', 'gesturestart', 'contextmenu']) {
   document.addEventListener(type, (e) => e.cancelable && e.preventDefault(), { passive: false });
 }
 
+// A hidden page lets go of the PC at once. wake() does nothing while still hidden.
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') link.wake();
+  if (document.visibilityState === 'hidden') link.suspend();
+  else link.wake();
 });
+addEventListener('pagehide', () => link.suspend());
 addEventListener('online', () => link.wake());
 addEventListener('pageshow', () => link.wake());
 

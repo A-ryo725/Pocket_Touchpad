@@ -153,12 +153,15 @@ export class Connection {
   /** Counts auth checks, so an abandoned one is ignored when it answers. */
   private attempt = 0;
   private stopped = false;
+  /** The page is hidden: nothing is opened until it is shown again. */
+  private asleep = false;
 
   constructor(
     private query: string,
     private open: (path: string) => SocketLike,
     private auth: (path: string) => Promise<number>,
     private events: LinkEvents,
+    private hidden: () => boolean = () => false,
   ) {}
 
   /** The socket, only while it can carry frames. */
@@ -168,17 +171,31 @@ export class Connection {
 
   start(): void {
     this.events.status(CONNECTING);
-    this.connect();
+    if (this.hidden()) this.asleep = true;
+    else this.connect();
+  }
+
+  /** The page is going out of sight: close at once, so the PC releases all input. */
+  suspend(): void {
+    this.asleep = true;
+    this.attempt++;
+    clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+    if (this.current) this.drop();
+    else this.events.closed();
   }
 
   /** The page is visible or online again: stop waiting. */
   wake(): void {
-    if (this.stopped) return;
+    if (this.stopped || this.hidden()) return;
     const now = Date.now();
-    const stale = this.socket
-      ? now - this.lastHeard >= linkTuning.silenceMs
-      : this.retryTimer !== undefined || now - this.attemptStarted > linkTuning.staleAttemptMs;
+    const stale =
+      this.asleep ||
+      (this.socket
+        ? now - this.lastHeard >= linkTuning.silenceMs
+        : this.retryTimer !== undefined || now - this.attemptStarted > linkTuning.staleAttemptMs);
     if (!stale) return;
+    this.asleep = false;
     this.drop();
     this.delay = linkTuning.retryMinMs;
     void this.retry();
@@ -226,7 +243,7 @@ export class Connection {
     socket.close();
     this.events.closed();
     this.events.status(CONNECTING);
-    this.scheduleRetry();
+    if (!this.asleep) this.scheduleRetry();
   }
 
   private scheduleRetry(): void {

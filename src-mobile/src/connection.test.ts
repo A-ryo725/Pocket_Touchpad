@@ -156,6 +156,7 @@ describe('Connection', () => {
   let statuses: string[];
   let configs: unknown[];
   let closes: number;
+  let hidden: boolean;
   let link: Connection;
 
   const last = () => sockets[sockets.length - 1]!;
@@ -170,7 +171,15 @@ describe('Connection', () => {
     statuses = [];
     configs = [];
     closes = 0;
-    link = new Connection(
+    hidden = false;
+    link = make();
+    link.start();
+  });
+
+  afterEach(() => vi.useRealTimers());
+
+  const make = () =>
+    new Connection(
       't=abc&c=123',
       (path) => {
         paths.push(path);
@@ -188,11 +197,8 @@ describe('Connection', () => {
         config: (c) => configs.push(c),
         closed: () => closes++,
       },
+      () => hidden,
     );
-    link.start();
-  });
-
-  afterEach(() => vi.useRealTimers());
 
   it('opens the socket with the token and client id', () => {
     expect(paths).toEqual(['/ws?t=abc&c=123']);
@@ -385,6 +391,92 @@ describe('Connection', () => {
     await wait(0);
     expect(sockets).toHaveLength(2);
     expect(statuses.at(-1)).toBe('接続中…');
+  });
+
+  const hide = () => {
+    hidden = true;
+    link.suspend();
+  };
+  const show = () => {
+    hidden = false;
+    link.wake();
+  };
+
+  it('closes when hidden and does not retry', async () => {
+    last().open();
+    hide();
+    expect(sockets[0]!.closed).toBe(true);
+    expect(closes).toBe(1);
+    expect(link.socket).toBeNull();
+    link.wake(); // Back online while still hidden.
+    await wait(60_000);
+    expect(sockets).toHaveLength(1);
+    expect(authCalls).toEqual([]);
+  });
+
+  it('cancels a pending retry when hidden', async () => {
+    last().drop();
+    hide();
+    await wait(60_000);
+    expect(sockets).toHaveLength(1);
+    expect(authCalls).toEqual([]);
+  });
+
+  it('reconnects once when shown again', async () => {
+    last().open();
+    hide();
+    hide(); // visibilitychange, then pagehide
+    await wait(60_000);
+    show();
+    link.wake(); // pageshow, after visibilitychange
+    await wait(0);
+    expect(authCalls).toHaveLength(1);
+    expect(sockets).toHaveLength(2);
+    expect(statuses.at(-1)).toBe('接続中…');
+  });
+
+  it('reconnects a page restored from the back/forward cache', async () => {
+    last().open();
+    link.suspend(); // pagehide can come while the page still counts as visible
+    link.wake();
+    await wait(0);
+    expect(sockets).toHaveLength(2);
+  });
+
+  it('retries as usual after waking', async () => {
+    hide();
+    show();
+    await wait(0);
+    last().drop();
+    await wait(250);
+    expect(sockets).toHaveLength(3);
+  });
+
+  it('opens nothing when /auth answers while hidden', async () => {
+    let answer!: (status: number) => void;
+    authStatus = new Promise<number>((resolve) => (answer = resolve));
+    last().drop();
+    await wait(250);
+    hide();
+    answer(204);
+    await wait(60_000);
+    expect(sockets).toHaveLength(1);
+  });
+
+  it('connects a page loaded while hidden once it is shown', async () => {
+    link.suspend(); // the instance every test starts with
+    sockets = [];
+    hidden = true;
+    link = make();
+    link.start();
+    link.wake(); // pageshow also fires in a background tab
+    await wait(60_000);
+    expect(sockets).toHaveLength(0);
+    expect(authCalls).toEqual([]);
+    expect(statuses.at(-1)).toBe('接続中…');
+    show();
+    await wait(0);
+    expect(sockets).toHaveLength(1);
   });
 
   it('ignores a socket it has already dropped', async () => {

@@ -585,3 +585,36 @@ describe('scroll', () => {
     expect(pad.needsTick()).toBe(false);
   });
 });
+
+describe('a lift that never arrived', () => {
+  it('cancels a lost finger, so the next one moves the cursor again', () => {
+    pad.down(1, 100, 100, 0);
+    pad.cancelAll(10);
+    pad.down(2, 100, 100, 1000);
+    pad.move(2, 110, 100, 1010);
+    pad.up(2, 1020);
+    expect(events).toEqual([['move', 10, 0]]);
+  });
+
+  it('releases the button of a lost drag', () => {
+    startDrag(0);
+    pad.cancelAll(200);
+    expect(buttons()).toEqual([down, up]);
+    expect(pad.needsTick()).toBe(false);
+  });
+
+  it('leaves a tap and a drag lock that are waiting for their release', () => {
+    tap(0);
+    pad.cancelAll(60);
+    expect(buttons()).toEqual([down]);
+    pad.tick(50 + defaultTuning.tapReleaseMs);
+    expect(buttons()).toEqual([down, up]);
+
+    startDrag(1000);
+    pad.up(2, 1400);
+    pad.cancelAll(1400);
+    expect(buttons()).toEqual([down, up, down]);
+    pad.tick(1400 + defaultTuning.dragLockMs);
+    expect(buttons()).toEqual([down, up, down, up]);
+  });
+});

@@ -22,7 +22,7 @@ export function createUi(actions: UiActions) {
   }
 
   // On the window, so the release arrives even if the button has been hidden since.
-  function lift({ pointerId }: PointerEvent) {
+  function lift({ pointerId }: Pick<PointerEvent, 'pointerId'>) {
     const pointer = held.get(pointerId);
     if (!pointer) return;
     held.delete(pointerId);
@@ -42,6 +42,10 @@ export function createUi(actions: UiActions) {
   }
 
   return {
+    /** Lifts every pointer still held: its own lift never arrived. */
+    liftAll() {
+      for (const pointerId of held.keys()) lift({ pointerId });
+    },
     /** Forgets every held pointer: a lost connection has released the buttons. */
     reset() {
       for (const { element } of held.values()) element.classList.remove('pressed');

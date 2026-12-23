@@ -203,6 +203,11 @@ export class TouchpadMachine {
     if (this.fingers.size === 0) this.mode = 'none';
   }
 
+  /** Cancels every finger still down: its lift never arrived. */
+  cancelAll(t: number): void {
+    for (const id of this.fingers.keys()) this.cancel(id, t);
+  }
+
   tick(t: number): void {
     this.advance(t);
     if (!this.inertia) return;

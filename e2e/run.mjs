@@ -14,7 +14,7 @@ const TIME_LIMIT_MS = 60_000;
 const WAIT_MS = 5_000;
 const CLOSE_MS = 5_000;
 /** The phone is dropped after 2s of silence, which would release as well. */
-const RELEASE_ON_CLOSE_MS = 1000;
+const RELEASE_AT_ONCE_MS = 1000;
 
 const primary = process.platform === 'darwin' ? 'MetaLeft' : 'ControlLeft';
 const COPY = [`key ${primary} down`, 'key KeyC down', 'key KeyC up', `key ${primary} up`];
@@ -119,7 +119,7 @@ function total(lines, kind) {
     .reduce(([x, y], [dx, dy]) => [x + dx, y + dy], [0, 0]);
 }
 
-async function openPhone(browser, url) {
+async function newContext(browser) {
   const context = await browser.newContext({
     viewport: { width: 390, height: 760 },
     hasTouch: true,
@@ -130,6 +130,11 @@ async function openPhone(browser, url) {
     window.vibrations = 0;
     navigator.vibrate = () => ++window.vibrations > 0;
   });
+  return context;
+}
+
+/** A new tab in `context`, which is a phone of its own to the PC. */
+async function openPhone(context, url) {
   const page = await context.newPage();
   const phone = { page, context, sockets: [], sent: [], received: [], errors: [] };
   page.on('pageerror', (error) => phone.errors.push(String(error)));
@@ -171,6 +176,23 @@ async function openPhone(browser, url) {
     assert.ok(box, `${selector} is not on the screen`);
     return [box.x + box.width / 2, box.y + box.height / 2, 9];
   };
+  /** A headless page is never really hidden, so its visibility is faked. */
+  phone.setHidden = (hidden) =>
+    page.evaluate((hidden) => {
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => (hidden ? 'hidden' : 'visible'),
+      });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, hidden);
+  /** The next pointerup never reaches the page's handlers. */
+  phone.loseNextLift = () =>
+    page.evaluate(() =>
+      addEventListener('pointerup', (event) => event.stopImmediatePropagation(), {
+        capture: true,
+        once: true,
+      }),
+    );
   phone.status = (text) =>
     page.waitForFunction(
       (wanted) => document.getElementById('status').textContent === wanted,
@@ -188,7 +210,7 @@ async function openPhone(browser, url) {
 
 async function main(browser, binary, host) {
   const server = await startServer(binary, host, ['--show-buttons', '--show-bar']);
-  const phone = await openPhone(browser, server.url);
+  const phone = await openPhone(await newContext(browser), server.url);
   const pad = [80, 300, 1];
   const [x, y] = pad;
 
@@ -365,7 +387,7 @@ async function main(browser, binary, host) {
   });
 
   await step('a second phone is told the PC is in use', async (from) => {
-    const other = await openPhone(browser, server.url);
+    const other = await openPhone(await newContext(browser), server.url);
     await other.status('別のスマホが接続中です');
     await other.tap(pad);
     assert.deepEqual(other.sent, []);
@@ -393,6 +415,42 @@ async function main(browser, binary, host) {
     assert.ok(printed.length > 0, 'no move after the reload');
   });
 
+  await step('a lost pointerup is cleaned up once no finger is left', async (from) => {
+    await phone.loseNextLift();
+    await phone.start(await phone.center('#zone [data-button=left]'));
+    await server.wait(from, 'button left down');
+    await phone.end();
+    await server.wait(from, 'button left up', 'the release of the lost button');
+    await phone.loseNextLift();
+    await phone.tap(pad);
+    // A finger left over would turn this into a two-finger scroll.
+    await phone.start(pad);
+    await phone.slide(pad, 3);
+    await phone.end();
+    const printed = await settle(from);
+    assert.deepEqual(others(printed, isMove), ['button left down', 'button left up']);
+    assert.ok(printed.some(isMove), 'no move after the lost lift');
+  });
+
+  await step('hiding the page releases a held button and frees the PC', async (from) => {
+    await phone.start(await phone.center('#zone [data-button=left]'));
+    await server.wait(from, 'button left down');
+    await phone.setHidden(true);
+    await server.wait(from, 'button left up', 'the release after hiding', RELEASE_AT_ONCE_MS);
+    await phone.end();
+    const sockets = phone.sockets.length;
+    const other = await openPhone(phone.context, server.url);
+    await other.status('');
+    // Longer than the first retry (250ms).
+    await sleep(500);
+    assert.equal(phone.sockets.length, sockets, 'the hidden page reconnected');
+    await other.page.close();
+    await phone.setHidden(false);
+    await connected();
+    assert.equal(phone.sockets.length, sockets + 1);
+    assert.deepEqual(await settle(from), ['button left down', 'button left up']);
+  });
+
   await step('closing the page mid-drag releases the button', async (from) => {
     assert.deepEqual(phone.errors, []);
     await phone.tapAndHold(pad);
@@ -402,7 +460,7 @@ async function main(browser, binary, host) {
     await sleep(600);
     assert.deepEqual(others(server.since(from), isMove), ['button left down']);
     await phone.page.close();
-    await server.wait(from, 'button left up', 'the release after closing', RELEASE_ON_CLOSE_MS);
+    await server.wait(from, 'button left up', 'the release after closing', RELEASE_AT_ONCE_MS);
     assert.deepEqual(others(server.since(from), isMove), ['button left down', 'button left up']);
   });
 
@@ -410,11 +468,38 @@ async function main(browser, binary, host) {
   await step(
     'by default the phone shows no control at all',
     async () => {
-      const bare = await openPhone(browser, plain.url);
+      const bare = await openPhone(await newContext(browser), plain.url);
       await bare.status('');
       await until(() => bare.received.find((f) => typeof f === 'string'), 'the config');
       assert.deepEqual(await bare.controls(), []);
+      await bare.tap(pad);
+      await bare.page.waitForFunction(() => document.fullscreenElement, null, { timeout: WAIT_MS });
       assert.deepEqual(bare.errors, []);
+      await bare.context.close();
+    },
+    plain,
+  );
+
+  await step(
+    'a WebKit phone stays out of fullscreen',
+    async (from) => {
+      const context = await newContext(browser);
+      // The page tells WebKit by its gesture events.
+      await context.addInitScript(() => {
+        window.ongesturestart = null;
+        window.fullscreenRequests = 0;
+        const request = Element.prototype.requestFullscreen;
+        Element.prototype.requestFullscreen = function (...args) {
+          window.fullscreenRequests++;
+          return request.apply(this, args);
+        };
+      });
+      const webkit = await openPhone(context, plain.url);
+      await webkit.status('');
+      await webkit.tap(pad);
+      await plain.wait(from, 'button left up');
+      assert.equal(await webkit.page.evaluate(() => window.fullscreenRequests), 0);
+      assert.deepEqual(webkit.errors, []);
     },
     plain,
   );

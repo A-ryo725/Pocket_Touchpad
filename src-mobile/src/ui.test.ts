@@ -68,6 +68,22 @@ describe('held zone buttons', () => {
   });
 });
 
+describe('a lift that never arrived', () => {
+  it('releases every held button once, and a late lift does nothing', () => {
+    left.dispatchEvent(pointer('pointerdown', 1));
+    left.dispatchEvent(pointer('pointerdown', 2));
+    ui.liftAll();
+    expect(left.classes.has('pressed')).toBe(false);
+    page.dispatchEvent(pointer('pointerup', 1));
+    expect(calls).toEqual(['press', 'press', 'release']);
+  });
+
+  it('does nothing when nothing is held', () => {
+    ui.liftAll();
+    expect(calls).toEqual([]);
+  });
+});
+
 describe('a zone button held over a reconnect', () => {
   it('lets a second finger press it', () => {
     let connected = false;
