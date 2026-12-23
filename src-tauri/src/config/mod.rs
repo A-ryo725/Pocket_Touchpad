@@ -13,7 +13,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 pub use gestures::{Action, Gestures};
-pub use hotkey::{KeyCombo, PauseHotkey};
+pub use hotkey::{Hotkey, KeyCombo};
 pub use shortcuts::{default_shortcuts, Shortcut};
 
 use crate::input::{Key, TargetOs};
@@ -66,7 +66,11 @@ pub struct Settings {
     pub gestures: Gestures,
     pub shortcuts: Vec<Shortcut>,
     pub preferred_ip: Option<Ipv4Addr>,
-    pub pause_hotkey: PauseHotkey,
+    #[serde(deserialize_with = "hotkey::read_pause")]
+    pub pause_hotkey: Hotkey,
+    /// Opens the window with the QR code.
+    #[serde(deserialize_with = "hotkey::read_open")]
+    pub open_hotkey: Hotkey,
 }
 
 impl Default for Settings {
@@ -89,7 +93,8 @@ impl Default for Settings {
             gestures: Gestures::default(),
             shortcuts: default_shortcuts(TargetOs::current()),
             preferred_ip: None,
-            pause_hotkey: PauseHotkey::default(),
+            pause_hotkey: Hotkey::pause_default(),
+            open_hotkey: Hotkey::open_default(),
         }
     }
 }
@@ -134,7 +139,8 @@ impl Settings {
                 tidy_label(label, *key);
             }
         }
-        self.pause_hotkey = self.pause_hotkey.sanitized();
+        self.pause_hotkey = self.pause_hotkey.sanitized(default.pause_hotkey);
+        self.open_hotkey = self.open_hotkey.sanitized(default.open_hotkey);
         self
     }
 
@@ -343,9 +349,13 @@ mod tests {
             },
             shortcuts: vec![shortcut(3, "閉じる", Key::KeyW)],
             preferred_ip: Some(Ipv4Addr::new(192, 168, 1, 20)),
-            pause_hotkey: PauseHotkey {
+            pause_hotkey: Hotkey {
                 enabled: false,
                 combo: hotkey(&[Modifier::Shift, Modifier::Meta], Key::F2),
+            },
+            open_hotkey: Hotkey {
+                enabled: false,
+                combo: hotkey(&[Modifier::Alt], Key::F3),
             },
         }
     }
@@ -760,7 +770,7 @@ mod tests {
     fn the_pause_hotkey_is_ctrl_alt_p_by_default() {
         assert_eq!(
             Settings::default().pause_hotkey,
-            PauseHotkey {
+            Hotkey {
                 enabled: true,
                 combo: hotkey(&[Modifier::Ctrl, Modifier::Alt], Key::KeyP),
             }
@@ -785,7 +795,7 @@ mod tests {
         older.as_object_mut().unwrap().remove("pauseHotkey");
         fs::write(&path, older.to_string()).unwrap();
         let expected = Settings {
-            pause_hotkey: PauseHotkey::default(),
+            pause_hotkey: Hotkey::pause_default(),
             ..changed()
         };
         assert_eq!(SettingsStore::load(&path).1, expected);
@@ -805,7 +815,7 @@ mod tests {
             file["pauseHotkey"] = broken;
             fs::write(&path, file.to_string()).unwrap();
             let expected = Settings {
-                pause_hotkey: PauseHotkey::default(),
+                pause_hotkey: Hotkey::pause_default(),
                 ..changed()
             };
             assert_eq!(SettingsStore::load(&path).1, expected);
@@ -817,7 +827,7 @@ mod tests {
     fn a_hotkey_needs_a_modifier_unless_it_is_a_function_key() {
         let sanitized = |enabled, modifiers: &[Modifier], key| {
             Settings {
-                pause_hotkey: PauseHotkey {
+                pause_hotkey: Hotkey {
                     enabled,
                     combo: hotkey(modifiers, key),
                 },
@@ -837,7 +847,7 @@ mod tests {
         kept(&[Modifier::Shift], Key::KeyA);
         kept(&[Modifier::Meta], Key::Space);
 
-        let default = PauseHotkey::default().combo;
+        let default = Hotkey::pause_default().combo;
         for (modifiers, key) in [
             (&[] as &[Modifier], Key::KeyP),
             (&[], Key::Escape),
@@ -853,6 +863,67 @@ mod tests {
             sanitized(true, &[Modifier::Alt, Modifier::Alt], Key::KeyQ).combo,
             hotkey(&[Modifier::Alt], Key::KeyQ)
         );
+    }
+
+    #[test]
+    fn the_open_hotkey_is_ctrl_alt_o_by_default() {
+        assert_eq!(
+            Settings::default().open_hotkey,
+            Hotkey {
+                enabled: true,
+                combo: hotkey(&[Modifier::Ctrl, Modifier::Alt], Key::KeyO),
+            }
+        );
+    }
+
+    #[test]
+    fn a_file_from_before_the_open_hotkey_keeps_everything_else() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        let mut older = serde_json::to_value(changed()).unwrap();
+        older.as_object_mut().unwrap().remove("openHotkey");
+        fs::write(&path, older.to_string()).unwrap();
+        let expected = Settings {
+            open_hotkey: Hotkey::open_default(),
+            ..changed()
+        };
+        assert_eq!(SettingsStore::load(&path).1, expected);
+        assert_eq!(dir.files(), ["settings.json"]);
+    }
+
+    #[test]
+    fn an_open_hotkey_it_cannot_use_takes_its_own_default() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        for broken in [
+            json!({"enabled": true, "modifiers": [], "key": "Nope"}),
+            json!(null),
+            // Readable, but a key typed by itself.
+            json!({"enabled": true, "modifiers": [], "key": "KeyA"}),
+        ] {
+            let mut file = serde_json::to_value(changed()).unwrap();
+            file["openHotkey"] = broken;
+            fs::write(&path, file.to_string()).unwrap();
+            let (_, loaded) = SettingsStore::load(&path);
+            assert_eq!(loaded.open_hotkey.combo, Hotkey::open_default().combo);
+            assert_eq!(loaded.pause_hotkey, changed().pause_hotkey);
+            assert_eq!(dir.files(), ["settings.json"], "the file was set aside");
+        }
+    }
+
+    #[test]
+    fn combinations_are_the_same_if_they_press_the_same_keys() {
+        use Modifier::{Alt, Ctrl, Meta, Primary};
+        let same = |a: &[Modifier], b: &[Modifier], os| {
+            hotkey(a, Key::KeyO).same_keys(&hotkey(b, Key::KeyO), os)
+        };
+        assert!(same(&[Ctrl, Alt], &[Alt, Ctrl], TargetOs::Windows));
+        assert!(same(&[Primary, Alt], &[Ctrl, Alt], TargetOs::Windows));
+        assert!(same(&[Primary], &[Meta], TargetOs::MacOs));
+        assert!(!same(&[Primary], &[Meta], TargetOs::Windows));
+        assert!(!same(&[Ctrl], &[Ctrl, Alt], TargetOs::Windows));
+        let other = hotkey(&[Ctrl], Key::KeyP);
+        assert!(!hotkey(&[Ctrl], Key::KeyO).same_keys(&other, TargetOs::Windows));
     }
 
     /// Makes `.bak` impossible to write, so no backup can succeed.

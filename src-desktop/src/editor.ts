@@ -30,8 +30,8 @@ export interface EditorOptions {
   change(patch: Partial<Settings>): void;
   reset(): void;
   /**
-   * True while a key is being read, when the PC must let go of the pause hotkey
-   * or it would never arrive here.
+   * True while a key is being read, when the PC must let go of its hotkeys or
+   * they would never arrive here.
    */
   recording(on: boolean): void;
 }

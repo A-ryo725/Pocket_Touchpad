@@ -23,6 +23,7 @@ const state = {
       tap: { type: 'none' },
     },
     pauseHotkey: { enabled: true, modifiers: ['ctrl', 'alt'], key: 'KeyP' },
+    openHotkey: { enabled: true, modifiers: ['ctrl', 'alt'], key: 'KeyO' },
   },
   status: {
     connected: false,
@@ -35,7 +36,10 @@ const state = {
   },
   os: 'windows',
   notices: [],
-  hotkey: { active: true, refused: null },
+  hotkeys: {
+    pause: { active: true, refused: null, clash: false },
+    open: { active: true, refused: null, clash: false },
+  },
 } as unknown as AppState;
 
 /** What the app would emit, and what it was asked. */
@@ -58,7 +62,7 @@ vi.mock('./api', () => ({
     app.paused.push(paused);
     return { ...state, status: { ...state.status, paused } };
   },
-  setPauseHotkey: async () => state,
+  setHotkey: async () => state,
   setRecording: async (recording: boolean) => {
     app.recording.push(recording);
   },
@@ -143,9 +147,13 @@ it('shows how much comes from the phone', () => {
 it('says at the top that the hotkey was refused', () => {
   app.emit({
     ...state,
-    hotkey: { active: false, refused: { modifiers: ['ctrl', 'alt'], key: 'KeyP' } },
+    hotkeys: {
+      pause: { active: false, refused: { modifiers: ['ctrl', 'alt'], key: 'KeyP' }, clash: false },
+      open: { active: false, refused: { modifiers: ['ctrl', 'alt'], key: 'KeyO' }, clash: false },
+    },
   });
   expect($('notices').textContent).toContain('Ctrl + Alt + P は登録できませんでした');
+  expect($('notices').textContent).toContain('Ctrl + Alt + O は登録できませんでした');
   app.emit(state);
   expect($('notices').textContent).not.toContain('登録できません');
 });

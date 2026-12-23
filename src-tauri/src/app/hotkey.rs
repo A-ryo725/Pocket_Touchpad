@@ -1,10 +1,44 @@
-//! The global hotkey that pauses input.
+//! The global hotkeys: the pause, and opening the window.
 
+use serde::Deserialize;
 use tauri::AppHandle;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut};
 
-use crate::config::KeyCombo;
+use crate::config::{Hotkey, KeyCombo, Settings};
 use crate::input::{Key, TargetOs};
+
+/// What a hotkey is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    Pause,
+    Open,
+}
+
+impl Role {
+    pub const ALL: [Self; 2] = [Self::Pause, Self::Open];
+
+    pub fn other(self) -> Self {
+        match self {
+            Self::Pause => Self::Open,
+            Self::Open => Self::Pause,
+        }
+    }
+
+    pub fn of(self, settings: &Settings) -> &Hotkey {
+        match self {
+            Self::Pause => &settings.pause_hotkey,
+            Self::Open => &settings.open_hotkey,
+        }
+    }
+
+    pub fn of_mut(self, settings: &mut Settings) -> &mut Hotkey {
+        match self {
+            Self::Pause => &mut settings.pause_hotkey,
+            Self::Open => &mut settings.open_hotkey,
+        }
+    }
+}
 
 /// What the controller needs of the OS. Both calls are made on the main thread.
 pub trait Hotkeys {
@@ -34,7 +68,7 @@ impl Hotkeys for PluginHotkeys {
 }
 
 /// The combination as the plugin names it. `Key` uses its names for the keys.
-fn global(combo: &KeyCombo) -> Option<Shortcut> {
+pub(super) fn global(combo: &KeyCombo) -> Option<Shortcut> {
     let code: Code = format!("{:?}", combo.key).parse().ok()?;
     let os = TargetOs::current();
     let mut modifiers = Modifiers::empty();

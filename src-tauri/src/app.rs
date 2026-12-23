@@ -22,17 +22,17 @@ use tauri::{
     generate_handler, AppHandle, Emitter, Manager, RunEvent, Theme, WebviewUrl,
     WebviewWindowBuilder, WindowEvent, Wry,
 };
-use tauri_plugin_global_shortcut::ShortcutState;
+use tauri_plugin_global_shortcut::{Shortcut, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 use tokio::sync::{watch, Notify};
 use tokio::time::sleep;
 
 use self::arrow::Arrow;
 use self::controller::Controller;
-use self::hotkey::PluginHotkeys;
+use self::hotkey::{PluginHotkeys, Role};
 use self::saver::Saver;
 use self::view::AppState;
-use crate::config::{PauseHotkey, Settings, SettingsStore};
+use crate::config::{Hotkey, Settings, SettingsStore};
 use crate::input::{platform_backend, InputEngine};
 use crate::network::candidates;
 use crate::server::{self, Hub, Status};
@@ -85,32 +85,35 @@ fn set_paused(app: Shared, paused: bool) -> AppState {
     app.controller.state()
 }
 
-/// Sent while the window records a key combination: the hotkey is let go of, so
-/// that pressing it is recorded. On the main thread, as below.
+/// Sent while the window records a key combination: the hotkeys are let go of,
+/// so that pressing one is recorded. On the main thread, as below.
 #[tauri::command]
 fn set_recording(handle: AppHandle, app: Shared, recording: bool) {
     let os = PluginHotkeys(handle);
     if recording {
-        app.controller.suspend_hotkey(&os);
+        app.controller.suspend_hotkeys(&os);
     } else {
-        app.controller.resume_hotkey(&os);
+        app.controller.resume_hotkeys(&os);
         // Another program may have taken it, which the window says.
         app.changed.notify_one();
     }
 }
 
-/// Takes the hotkey back when the window cannot say that it is done with it.
-fn resume_hotkey(app: &AppHandle) {
+/// Takes the hotkeys back when the window cannot say that it is done with them.
+fn resume_hotkeys(app: &AppHandle) {
     if let Some(shared) = app.try_state::<Arc<App>>() {
-        shared.controller.resume_hotkey(&PluginHotkeys(app.clone()));
+        shared
+            .controller
+            .resume_hotkeys(&PluginHotkeys(app.clone()));
         shared.changed.notify_one();
     }
 }
 
 /// Not async, so that it runs on the main thread, where the OS takes hotkeys.
 #[tauri::command]
-fn set_pause_hotkey(handle: AppHandle, app: Shared, hotkey: PauseHotkey) -> AppState {
-    app.controller.set_hotkey(&PluginHotkeys(handle), hotkey);
+fn set_hotkey(handle: AppHandle, app: Shared, role: Role, hotkey: Hotkey) -> AppState {
+    app.controller
+        .set_hotkey(&PluginHotkeys(handle), role, hotkey);
     app.changed.notify_one();
     app.controller.state()
 }
@@ -142,12 +145,9 @@ pub fn run() {
         // Used from here only: the window has no permission for it.
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                // One hotkey is ever registered: the pause.
-                .with_handler(|app, _shortcut, event| {
+                .with_handler(|app, shortcut, event| {
                     if event.state == ShortcutState::Pressed {
-                        if let Some(app) = app.try_state::<Arc<App>>() {
-                            app.controller.hub.toggle_pause();
-                        }
+                        hotkey_pressed(app, shortcut);
                     }
                 })
                 .build(),
@@ -159,7 +159,7 @@ pub fn run() {
             regenerate,
             select_ip,
             set_paused,
-            set_pause_hotkey,
+            set_hotkey,
             set_recording
         ])
         .setup(|app| {
@@ -191,7 +191,7 @@ fn shut_down(app: &AppHandle) {
     if let Some(shared) = app.try_state::<Arc<App>>() {
         shared
             .controller
-            .release_hotkey(&PluginHotkeys(app.clone()));
+            .release_hotkeys(&PluginHotkeys(app.clone()));
         shared.controller.shutdown();
     }
     if let Some(arrow) = app.try_state::<Arc<Arrow>>() {
@@ -254,10 +254,10 @@ fn start(app: &tauri::App) -> Result<(), Box<dyn Error>> {
     });
     app.manage(shared.clone());
     let pause_item = build_tray(app)?;
-    // After `manage`, which the hotkey's handler reads.
+    // After `manage`, which the hotkeys' handler reads.
     shared
         .controller
-        .start_hotkey(&PluginHotkeys(app.handle().clone()));
+        .start_hotkeys(&PluginHotkeys(app.handle().clone()));
     // Windows drops the toasts of a sender it does not know. Without them the
     // app still works, so a failure is ignored.
     #[cfg(windows)]
@@ -307,7 +307,7 @@ fn open_window(app: &AppHandle) -> tauri::Result<()> {
         // A page loaded again has forgotten that it was recording.
         .on_page_load(|window, payload| {
             if payload.event() == PageLoadEvent::Started {
-                resume_hotkey(window.app_handle());
+                resume_hotkeys(window.app_handle());
             }
         })
         .build()?;
@@ -321,7 +321,7 @@ fn open_window(app: &AppHandle) -> tauri::Result<()> {
             let _ = painted.set_background_color(Some(background(*theme)));
         }
         // Closed while recording.
-        WindowEvent::Destroyed => resume_hotkey(painted.app_handle()),
+        WindowEvent::Destroyed => resume_hotkeys(painted.app_handle()),
         _ => {}
     });
     window.show()?;
@@ -335,6 +335,20 @@ fn background(theme: Theme) -> Color {
     match theme {
         Theme::Dark => Color(0x20, 0x20, 0x20, 0xff),
         _ => Color(0xf3, 0xf3, 0xf3, 0xff),
+    }
+}
+
+fn hotkey_pressed(app: &AppHandle, pressed: &Shortcut) {
+    let Some(shared) = app.try_state::<Arc<App>>() else {
+        return;
+    };
+    match shared
+        .controller
+        .pressed(|combo| hotkey::global(combo).as_ref() == Some(pressed))
+    {
+        Some(Role::Pause) => shared.controller.hub.toggle_pause(),
+        Some(Role::Open) => reopen_window(app),
+        None => {}
     }
 }
 

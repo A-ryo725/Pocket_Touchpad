@@ -36,16 +36,25 @@ pub struct AppState {
     pub os: TargetOs,
     /// Settings file trouble.
     pub notices: Vec<String>,
-    pub hotkey: HotkeyState,
+    pub hotkeys: Hotkeys,
 }
 
-/// Whether the pause hotkey of the settings is at work.
+/// The hotkeys of the settings, as the OS has them.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Hotkeys {
+    pub pause: HotkeyState,
+    pub open: HotkeyState,
+}
+
+/// Whether a hotkey is at work.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct HotkeyState {
     /// Registered with the OS.
     pub active: bool,
-    /// The combination the OS did not give at the last attempt.
+    /// The combination that was not registered at the last attempt.
     pub refused: Option<KeyCombo>,
+    /// It was refused for being the other hotkey's, not by the OS.
+    pub clash: bool,
 }
 
 /// The QR image of the last URL, which is asked for twice a second.
@@ -209,7 +218,7 @@ mod tests {
             status: Status::default(),
             os: TargetOs::Windows,
             notices: Vec::new(),
-            hotkey: Default::default(),
+            hotkeys: Default::default(),
         };
         let value = serde_json::to_value(state).unwrap();
         let mut names: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
@@ -218,7 +227,7 @@ mod tests {
             names,
             [
                 "candidates",
-                "hotkey",
+                "hotkeys",
                 "ip",
                 "notices",
                 "os",
@@ -235,7 +244,11 @@ mod tests {
         for name in ["paused", "receiveRate", "pageReached", "phoneSeen"] {
             assert!(value["status"].get(name).is_some(), "{name}");
         }
-        assert_eq!(value["hotkey"]["active"], Value::from(false));
-        assert_eq!(value["hotkey"]["refused"], Value::Null);
+        for name in ["pause", "open"] {
+            let hotkey = &value["hotkeys"][name];
+            assert_eq!(hotkey["active"], Value::from(false), "{name}");
+            assert_eq!(hotkey["refused"], Value::Null, "{name}");
+            assert_eq!(hotkey["clash"], Value::from(false), "{name}");
+        }
     }
 }

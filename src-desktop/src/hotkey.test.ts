@@ -1,32 +1,50 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it } from 'vitest';
-import type { AppState, PauseHotkey } from './api';
+import type { AppState, Hotkey, Role } from './api';
 import { loadPage } from './dom';
 import { createShortcutEditor } from './editor';
 import { createHotkeySettings, hotkeyWarning } from './hotkey';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
-const standard: PauseHotkey = { enabled: true, modifiers: ['ctrl', 'alt'], key: 'KeyP' };
+const standard: Hotkey = { enabled: true, modifiers: ['ctrl', 'alt'], key: 'KeyP' };
+const opener: Hotkey = { enabled: true, modifiers: ['ctrl', 'alt'], key: 'KeyO' };
 
-let sent: PauseHotkey[];
+let sent: Hotkey[];
+let roles: Role[];
 let held: boolean[];
 let editor: ReturnType<typeof createShortcutEditor>;
 let view: ReturnType<typeof createHotkeySettings>;
 
+type Registered = AppState['hotkeys']['pause'];
+const registered = (hotkey: Hotkey): Registered => ({
+  active: hotkey.enabled,
+  refused: null,
+  clash: false,
+});
+
 function state(
-  pauseHotkey: PauseHotkey = standard,
-  hotkey: AppState['hotkey'] = { active: pauseHotkey.enabled, refused: null },
+  pauseHotkey: Hotkey = standard,
+  pause: Registered = registered(pauseHotkey),
+  openHotkey: Hotkey = opener,
+  open: Registered = registered(openHotkey),
 ) {
-  return { os: 'windows', settings: { pauseHotkey }, hotkey } as AppState;
+  return { os: 'windows', settings: { pauseHotkey, openHotkey }, hotkeys: { pause, open } } as AppState;
 }
 
 beforeEach(() => {
   loadPage();
   sent = [];
+  roles = [];
   held = [];
   editor = createShortcutEditor({ change() {}, reset() {}, recording: (on) => held.push(on) });
-  view = createHotkeySettings({ set: (hotkey) => sent.push(hotkey), record: editor.record });
+  view = createHotkeySettings({
+    set: (role, hotkey) => {
+      roles.push(role);
+      sent.push(hotkey);
+    },
+    record: editor.record,
+  });
   view.show(state());
 });
 
@@ -127,21 +145,106 @@ describe('a refused hotkey', () => {
   const refused = { modifiers: ['ctrl' as const], key: 'KeyL' };
 
   it('is told with the one that is still in use', () => {
-    const text = hotkeyWarning(state(standard, { active: true, refused }));
+    const text = hotkeyWarning(state(standard, { active: true, refused, clash: false }));
     expect(text).toBe(
       'Ctrl + L は登録できませんでした。ほかのアプリが使っている可能性があります。これまでのキーを使います。',
     );
   });
 
   it('is told with what to do when none is in use', () => {
-    const text = hotkeyWarning(state(standard, { active: false, refused }));
+    const text = hotkeyWarning(state(standard, { active: false, refused, clash: false }));
     expect(text).toContain('別のキーを選んでください');
-    view.show(state(standard, { active: false, refused: standard }));
+    view.show(state(standard, { active: false, refused: standard, clash: false }));
     expect(key().textContent).toBe('Ctrl + Alt + P');
     expect($('hotkey-state').textContent).toContain('登録できません');
   });
 
   it('is not told when all is well', () => {
     expect(hotkeyWarning(state())).toBeNull();
+  });
+});
+
+const openKey = () => $<HTMLButtonElement>('open-hotkey-key');
+const openEnabled = () => $<HTMLInputElement>('open-hotkey-enabled');
+
+describe('the hotkey that opens the window', () => {
+  it('has its own row, switch and recording', () => {
+    expect(openKey().textContent).toBe('Ctrl + Alt + O');
+    expect(openKey().getAttribute('aria-label')).toContain('Ctrl + Alt + O');
+    expect(openEnabled().checked).toBe(true);
+    expect($('open-hotkey-state').textContent).toContain('QRコード');
+    openEnabled().click();
+    expect(roles).toEqual(['open']);
+    expect(sent).toEqual([{ ...opener, enabled: false }]);
+
+    openKey().click();
+    expect($('editor-title').textContent).toBe('QRコードを開くホットキー');
+    $('record').click();
+    press('KeyL', 'ctrlKey');
+    confirm();
+    expect(roles.at(-1)).toBe('open');
+    expect(sent.at(-1)).toEqual({ enabled: true, modifiers: ['ctrl'], key: 'KeyL' });
+  });
+
+  it('says while recording that the other hotkey has those keys', () => {
+    openKey().click();
+    $('record').click();
+    press('KeyP', 'ctrlKey', 'altKey');
+    expect($('record-hint').textContent).toBe(
+      'Ctrl + Alt + P は「一時停止」のホットキーと同じです。別のキーを押してください',
+    );
+    $<HTMLDialogElement>('editor').close();
+
+    record();
+    press('KeyO', 'ctrlKey', 'altKey');
+    expect($('record-hint').textContent).toContain('「QRコードを開く」のホットキーと同じです');
+  });
+
+  it('knows that the main modifier is Ctrl', () => {
+    view.show(state({ ...standard, modifiers: ['primary', 'alt'] }));
+    openKey().click();
+    $('record').click();
+    press('KeyP', 'ctrlKey', 'altKey');
+    expect($('record-hint').textContent).toContain('同じです');
+  });
+
+  it('may be given the keys of a hotkey that is off', () => {
+    view.show(state({ ...standard, enabled: false }));
+    openKey().click();
+    $('record').click();
+    press('KeyP', 'ctrlKey', 'altKey');
+    expect($('record-hint').textContent).toBe('');
+    confirm();
+    expect(sent).toEqual([{ enabled: true, modifiers: ['ctrl', 'alt'], key: 'KeyP' }]);
+  });
+
+  it('is told apart from the pause when refused', () => {
+    const refused = { modifiers: ['ctrl' as const, 'alt' as const], key: 'KeyO' };
+    const taken = state(standard, undefined, opener, { active: false, refused, clash: false });
+    expect(hotkeyWarning(taken)).toBeNull();
+    expect(hotkeyWarning(taken, 'open')).toBe(
+      'QRコードを開くホットキーの Ctrl + Alt + O は登録できませんでした。ほかのアプリが使っている可能性があります。別のキーを選んでください。',
+    );
+    view.show(taken);
+    expect($('open-hotkey-state').textContent).toBe('登録できません');
+    expect($('hotkey-state').textContent).toBe('どのアプリからも使えます');
+  });
+
+  it('says plainly that the two cannot share keys', () => {
+    const shared = state(standard, undefined, standard, {
+      active: false,
+      refused: standard,
+      clash: true,
+    });
+    expect(hotkeyWarning(shared, 'open')).toBe(
+      'QRコードを開くホットキーの Ctrl + Alt + P は、一時停止のホットキーと同じです。同じキーは使えません。別のキーを選んでください。',
+    );
+    view.show(shared);
+    expect($('open-hotkey-state').textContent).toBe('一時停止と同じキーです');
+
+    const kept = state(standard, { active: true, refused: opener, clash: true });
+    expect(hotkeyWarning(kept)).toBe(
+      'Ctrl + Alt + O は、QRコードを開くホットキーと同じです。同じキーは使えません。これまでのキーを使います。',
+    );
   });
 });

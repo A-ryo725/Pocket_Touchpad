@@ -1,7 +1,7 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use crate::input::{Key, Modifier};
+use crate::input::{Key, Modifier, TargetOs};
 
 /// A combination the PC listens for.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -20,30 +20,54 @@ impl KeyCombo {
         }
         !self.modifiers.is_empty() || self.key.is_function()
     }
+
+    /// Whether the two are pressed with the same keys on `os`.
+    pub fn same_keys(&self, other: &Self, os: TargetOs) -> bool {
+        let held = |combo: &Self| {
+            let keys: Vec<Key> = combo.modifiers.iter().map(|m| m.key(os)).collect();
+            [
+                Key::ControlLeft,
+                Key::AltLeft,
+                Key::ShiftLeft,
+                Key::MetaLeft,
+            ]
+            .map(|key| keys.contains(&key))
+        };
+        self.key == other.key && held(self) == held(other)
+    }
 }
 
-/// The global hotkey that pauses input and takes it up again.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct PauseHotkey {
+/// A global hotkey of the app.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hotkey {
     pub enabled: bool,
     #[serde(flatten)]
     pub combo: KeyCombo,
 }
 
-impl Default for PauseHotkey {
-    fn default() -> Self {
+impl Hotkey {
+    /// Pauses input and takes it up again.
+    pub fn pause_default() -> Self {
+        Self::ctrl_alt(Key::KeyP)
+    }
+
+    /// Opens the window with the QR code.
+    pub fn open_default() -> Self {
+        Self::ctrl_alt(Key::KeyO)
+    }
+
+    fn ctrl_alt(key: Key) -> Self {
         Self {
             enabled: true,
             combo: KeyCombo {
                 modifiers: vec![Modifier::Ctrl, Modifier::Alt],
-                key: Key::KeyP,
+                key,
             },
         }
     }
-}
 
-impl PauseHotkey {
-    pub(super) fn sanitized(mut self) -> Self {
+    /// `default` gives the keys if these cannot be used.
+    pub(super) fn sanitized(mut self, default: Self) -> Self {
         let mut seen = Vec::new();
         self.combo.modifiers.retain(|m| {
             let new = !seen.contains(m);
@@ -51,26 +75,23 @@ impl PauseHotkey {
             new
         });
         if !self.combo.usable() {
-            self.combo = Self::default().combo;
+            self.combo = default.combo;
         }
         self
     }
+
+    /// One that cannot be read, as one from a newer version may not, takes the
+    /// default, so that it does not cost the rest of the file.
+    fn read<'de, D: Deserializer<'de>>(deserializer: D, default: Self) -> Result<Self, D::Error> {
+        let given = Value::deserialize(deserializer)?;
+        Ok(Self::deserialize(given).unwrap_or(default))
+    }
 }
 
-/// One that cannot be read, as one from a newer version may not, takes the
-/// default, so that it does not cost the rest of the file.
-impl<'de> Deserialize<'de> for PauseHotkey {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        struct Given {
-            enabled: bool,
-            #[serde(flatten)]
-            combo: KeyCombo,
-        }
-        let given = Value::deserialize(deserializer)?;
-        Ok(match Given::deserialize(given) {
-            Ok(Given { enabled, combo }) => Self { enabled, combo },
-            Err(_) => Self::default(),
-        })
-    }
+pub(super) fn read_pause<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Hotkey, D::Error> {
+    Hotkey::read(deserializer, Hotkey::pause_default())
+}
+
+pub(super) fn read_open<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Hotkey, D::Error> {
+    Hotkey::read(deserializer, Hotkey::open_default())
 }

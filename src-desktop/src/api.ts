@@ -27,8 +27,18 @@ export interface KeyCombo {
   key: string;
 }
 
-export interface PauseHotkey extends KeyCombo {
+export interface Hotkey extends KeyCombo {
   enabled: boolean;
+}
+
+/** What a global hotkey is for. */
+export type Role = 'pause' | 'open';
+
+export interface HotkeyState {
+  active: boolean;
+  refused: KeyCombo | null;
+  /** Refused for being the other hotkey's. */
+  clash: boolean;
 }
 
 export interface Settings {
@@ -49,7 +59,8 @@ export interface Settings {
   gestures: Gestures;
   shortcuts: Shortcut[];
   preferredIp: string | null;
-  pauseHotkey: PauseHotkey;
+  pauseHotkey: Hotkey;
+  openHotkey: Hotkey;
 }
 
 export interface Candidate {
@@ -77,7 +88,7 @@ export interface AppState {
   };
   os: Os;
   notices: string[];
-  hotkey: { active: boolean; refused: KeyCombo | null };
+  hotkeys: Record<Role, HotkeyState>;
 }
 
 export const getState = () => invoke<AppState>('get_state');
@@ -86,11 +97,11 @@ export const updateSettings = (settings: Settings) =>
 export const resetShortcuts = () => invoke<AppState>('reset_shortcuts');
 export const regenerate = () => invoke<AppState>('regenerate');
 export const selectIp = (ip: string | null) => invoke<AppState>('select_ip', { ip });
-/** While a key is being read, so that the pause hotkey reaches the window. */
+/** While a key is being read, so that the hotkeys reach the window. */
 export const setRecording = (recording: boolean) =>
   invoke<void>('set_recording', { recording });
 export const setPaused = (paused: boolean) => invoke<AppState>('set_paused', { paused });
-export const setPauseHotkey = (hotkey: PauseHotkey) =>
-  invoke<AppState>('set_pause_hotkey', { hotkey });
+export const setHotkey = (role: Role, hotkey: Hotkey) =>
+  invoke<AppState>('set_hotkey', { role, hotkey });
 export const onState = (handler: (state: AppState) => void) =>
   listen<AppState>('state', (event) => handler(event.payload));

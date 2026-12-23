@@ -260,6 +260,22 @@
             <span class="state" aria-hidden="true"></span>
           </div>
         </fieldset>
+
+        <fieldset>
+          <legend>起動</legend>
+          <div class="card toggle">
+            <svg class="icon" aria-hidden="true"><use href="#i-keyboard" /></svg>
+            <span class="text">QRコードを開くホットキー<small id="open-hotkey-state"></small></span>
+            <button type="button" id="open-hotkey-key" aria-describedby="open-hotkey-state"></button>
+            <input
+              type="checkbox"
+              role="switch"
+              id="open-hotkey-enabled"
+              aria-label="QRコードを開くホットキーを使う"
+            />
+            <span class="state" aria-hidden="true"></span>
+          </div>
+        </fieldset>
       </form>
 
       <section id="shortcuts">
