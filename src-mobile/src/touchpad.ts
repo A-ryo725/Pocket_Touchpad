@@ -117,6 +117,8 @@ export interface Options {
   pinchZoom?: boolean;
   /** The three finger gestures that have an assignment. */
   gestures?: readonly Gesture[];
+  /** The PC takes no input: no touch counts, then or later. */
+  paused?: boolean;
 }
 
 /** The spacing of two fingers, never 0 so that it has a logarithm. */
@@ -139,6 +141,7 @@ export class TouchpadMachine {
     pinchZoom: true,
     // Nothing is assigned until the PC says so.
     gestures: [],
+    paused: false,
   };
 
   private startT = 0;
@@ -197,10 +200,14 @@ export class TouchpadMachine {
       swipeNavigation: o.swipeNavigation,
       pinchZoom: o.pinchZoom ?? true,
       gestures: o.gestures ?? [],
+      paused: o.paused ?? false,
     };
+    // A finger that is down now stays unknown, so it is ignored until it lifts.
+    if (this.options.paused) this.reset();
   }
 
   down(id: number, x: number, y: number, t: number): void {
+    if (this.options.paused) return;
     this.advance(t);
     const stopsInertia = this.inertia !== null;
     this.stopInertia();

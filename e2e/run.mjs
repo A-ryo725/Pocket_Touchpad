@@ -90,7 +90,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => process.exi
 
 async function startServer(binary, host, flags) {
   const child = spawn(binary, ['--port', '0', '--host', host, ...flags], {
-    stdio: ['ignore', 'pipe', 'inherit'],
+    stdio: ['pipe', 'pipe', 'inherit'],
   });
   children.push(child);
   const lines = [];
@@ -101,6 +101,8 @@ async function startServer(binary, host, flags) {
   return {
     url,
     lines,
+    /** Types a line into dev_server, which pauses and resumes on it. */
+    tell: (command) => child.stdin.write(`${command}\n`),
     mark: () => lines.length,
     since: (from) => lines.slice(from).map((l) => l.text),
     /** Index of the first line from `from` on that matches. */
@@ -540,6 +542,58 @@ async function main(browser, binary, host) {
     const printed = await settle(from);
     assert.deepEqual(others(printed, isMove), []);
     assert.ok(printed.length > 0, 'no move from the first phone');
+  });
+
+  await step('a pause drops everything until the resume, held fingers and all', async (from) => {
+    // A frame a phone sends for input; a ping's echo starts with 5.
+    const input = () => phone.sent.filter((f) => typeof f !== 'string' && f[0] !== 5).length;
+    // In the middle of a drag.
+    await phone.tapAndHold(pad);
+    await phone.slide(pad, 5);
+    await server.wait(from, isMove);
+    server.tell('pause');
+    await server.wait(from, 'button left up', 'the release on pausing', RELEASE_AT_ONCE_MS);
+    await phone.status('一時停止中');
+    assert.deepEqual(others(server.since(from), isMove), ['button left down', 'button left up']);
+    const paused = server.mark();
+    const sent = input();
+
+    // The finger of the drag goes on, then lifts. New touches do nothing either.
+    await phone.slide([x + 50, y, 1], 5);
+    await phone.end();
+    await phone.tap(pad);
+    await phone.tap(pad, [x + 80, y, 2]);
+    await phone.tap(await phone.center('#bar button >> nth=0'));
+    await phone.tap(await phone.center('#zone [data-button=left]'));
+    // This one stays down over the resume.
+    await phone.start(pad);
+    await phone.slide(pad, 3);
+    // Past a ping, so the phone was not dropped for its silence.
+    await sleep(700);
+    assert.deepEqual(server.since(paused), []);
+    assert.equal(input(), sent, 'the paused phone sent input');
+
+    server.tell('resume');
+    await phone.status('');
+    await phone.slide([x + 30, y, 1], 5);
+    await phone.end();
+    await sleep(100);
+    assert.deepEqual(server.since(paused), [], 'the finger held over the resume counted');
+    assert.equal(input(), sent);
+
+    // Lifted and back, everything works, the left button too.
+    const again = server.mark();
+    await phone.start(pad);
+    await phone.slide(pad, 3);
+    await phone.end();
+    const moved = await settle(again);
+    assert.deepEqual(others(moved, isMove), []);
+    assert.ok(moved.length > 0, 'no move after the resume');
+    const pressed = server.mark();
+    await phone.tap(await phone.center('#zone [data-button=left]'));
+    await server.wait(pressed, 'button left up');
+    assert.deepEqual(await settle(pressed), ['button left down', 'button left up']);
+    assert.equal(phone.sockets.length, 1, 'the connection was not reopened');
   });
 
   await step('reload reconnects', async (from) => {

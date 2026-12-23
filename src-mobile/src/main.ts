@@ -18,6 +18,13 @@ const link = new Connection(
     status: (text) => ui.status(text),
     config(next) {
       config = next;
+      // The PC has let go of everything. Nothing that is still under way here
+      // may be sent, now or after it resumes.
+      if (next.paused) {
+        lostLifts.clear();
+        sender.clear();
+        arbiter.clear();
+      }
       machine.setOptions(next);
       ui.apply(next);
       lockOrientation();

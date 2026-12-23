@@ -9,7 +9,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
 use axum::extract::{ConnectInfo, Query, Request, State, WebSocketUpgrade};
-use axum::http::StatusCode;
+use axum::http::{StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -60,9 +60,18 @@ fn router(hub: Arc<Hub>) -> Router {
     Router::new()
         .route("/auth", get(auth))
         .route("/ws", get(ws))
-        .fallback(get(assets::serve))
+        .fallback(get(page))
         .layer(middleware::from_fn(local_only))
         .with_state(hub)
+}
+
+/// The embedded files. A request for the page itself is noted, as the window
+/// gives other advice once a phone has got this far.
+async fn page(State(hub): State<Arc<Hub>>, uri: Uri) -> Response {
+    if matches!(uri.path(), "/" | "/index.html") {
+        hub.page_requested();
+    }
+    assets::serve(uri).await
 }
 
 async fn local_only(
@@ -164,6 +173,20 @@ mod tests {
                 let status = status_for(peer, path).await;
                 assert_ne!(status, StatusCode::FORBIDDEN, "{peer} {path}");
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_page_request_that_is_turned_away_did_not_reach_it() {
+        for (peer, reached) in [("203.0.113.9", false), ("192.168.1.9", true)] {
+            let engine = InputEngine::new(platform_backend(), &Settings::default());
+            let hub = Hub::new(engine, Settings::default());
+            router(hub.clone())
+                .layer(MockConnectInfo(SocketAddr::new(peer.parse().unwrap(), 5)))
+                .oneshot(Request::get("/").body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(hub.status().page_reached, reached, "{peer}");
         }
     }
 

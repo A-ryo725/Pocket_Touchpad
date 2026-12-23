@@ -1,4 +1,5 @@
 mod gestures;
+mod hotkey;
 mod shortcuts;
 
 use std::collections::HashSet;
@@ -12,6 +13,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 pub use gestures::{Action, Gestures};
+pub use hotkey::{KeyCombo, PauseHotkey};
 pub use shortcuts::{default_shortcuts, Shortcut};
 
 use crate::input::{Key, TargetOs};
@@ -53,6 +55,7 @@ pub struct Settings {
     pub gestures: Gestures,
     pub shortcuts: Vec<Shortcut>,
     pub preferred_ip: Option<Ipv4Addr>,
+    pub pause_hotkey: PauseHotkey,
 }
 
 impl Default for Settings {
@@ -74,6 +77,7 @@ impl Default for Settings {
             gestures: Gestures::default(),
             shortcuts: default_shortcuts(TargetOs::current()),
             preferred_ip: None,
+            pause_hotkey: PauseHotkey::default(),
         }
     }
 }
@@ -118,11 +122,13 @@ impl Settings {
                 tidy_label(label, *key);
             }
         }
+        self.pause_hotkey = self.pause_hotkey.sanitized();
         self
     }
 
-    /// The config text frame sent to the phone.
-    pub fn client_config_json(&self) -> String {
+    /// The config text frame sent to the phone, which is also told whether the
+    /// PC is taking its input.
+    pub fn client_config_json(&self, paused: bool) -> String {
         let config = ClientConfig {
             kind: "config",
             show_buttons: self.show_buttons,
@@ -147,6 +153,7 @@ impl Settings {
                     label: &s.label,
                 })
                 .collect(),
+            paused,
         };
         serde_json::to_string(&config).expect("plain data serializes")
     }
@@ -178,6 +185,7 @@ struct ClientConfig<'a> {
     /// The ids of the gestures that do something.
     gestures: Vec<u8>,
     shortcuts: Vec<ClientShortcut<'a>>,
+    paused: bool,
 }
 
 #[derive(Serialize)]
@@ -320,6 +328,17 @@ mod tests {
             },
             shortcuts: vec![shortcut(3, "閉じる", Key::KeyW)],
             preferred_ip: Some(Ipv4Addr::new(192, 168, 1, 20)),
+            pause_hotkey: PauseHotkey {
+                enabled: false,
+                combo: hotkey(&[Modifier::Shift, Modifier::Meta], Key::F2),
+            },
+        }
+    }
+
+    fn hotkey(modifiers: &[Modifier], key: Key) -> KeyCombo {
+        KeyCombo {
+            modifiers: modifiers.to_vec(),
+            key,
         }
     }
 
@@ -659,7 +678,7 @@ mod tests {
 
     #[test]
     fn client_config_has_only_what_the_phone_needs() {
-        let text = changed().client_config_json();
+        let text = changed().client_config_json(false);
         let value: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(
             value,
@@ -676,7 +695,113 @@ mod tests {
                 "pinchZoom": false,
                 "gestures": [2, 3],
                 "shortcuts": [{"id": 3, "label": "閉じる"}],
+                "paused": false,
             })
+        );
+    }
+
+    #[test]
+    fn client_config_says_when_input_is_paused() {
+        let value: Value = serde_json::from_str(&changed().client_config_json(true)).unwrap();
+        assert_eq!(value["paused"], json!(true));
+    }
+
+    #[test]
+    fn the_pause_hotkey_is_ctrl_alt_p_by_default() {
+        assert_eq!(
+            Settings::default().pause_hotkey,
+            PauseHotkey {
+                enabled: true,
+                combo: hotkey(&[Modifier::Ctrl, Modifier::Alt], Key::KeyP),
+            }
+        );
+    }
+
+    #[test]
+    fn file_holds_the_hotkey_but_never_the_pause() {
+        let value = serde_json::to_value(changed()).unwrap();
+        assert_eq!(
+            value["pauseHotkey"],
+            json!({"enabled": false, "modifiers": ["shift", "meta"], "key": "F2"})
+        );
+        assert_eq!(value.get("paused"), None);
+    }
+
+    #[test]
+    fn a_file_from_before_the_hotkey_takes_its_default() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        let mut older = serde_json::to_value(changed()).unwrap();
+        older.as_object_mut().unwrap().remove("pauseHotkey");
+        fs::write(&path, older.to_string()).unwrap();
+        let expected = Settings {
+            pause_hotkey: PauseHotkey::default(),
+            ..changed()
+        };
+        assert_eq!(SettingsStore::load(&path).1, expected);
+        assert_eq!(dir.files(), ["settings.json"]);
+    }
+
+    #[test]
+    fn a_hotkey_it_cannot_read_keeps_the_rest_of_the_file() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        for broken in [
+            json!({"enabled": true, "modifiers": [], "key": "Nope"}),
+            json!("Ctrl+P"),
+            json!(null),
+        ] {
+            let mut file = serde_json::to_value(changed()).unwrap();
+            file["pauseHotkey"] = broken;
+            fs::write(&path, file.to_string()).unwrap();
+            let expected = Settings {
+                pause_hotkey: PauseHotkey::default(),
+                ..changed()
+            };
+            assert_eq!(SettingsStore::load(&path).1, expected);
+            assert_eq!(dir.files(), ["settings.json"], "the file was set aside");
+        }
+    }
+
+    #[test]
+    fn a_hotkey_needs_a_modifier_unless_it_is_a_function_key() {
+        let sanitized = |enabled, modifiers: &[Modifier], key| {
+            Settings {
+                pause_hotkey: PauseHotkey {
+                    enabled,
+                    combo: hotkey(modifiers, key),
+                },
+                ..Settings::default()
+            }
+            .sanitized()
+            .pause_hotkey
+        };
+        let kept = |modifiers: &[Modifier], key| {
+            assert_eq!(
+                sanitized(true, modifiers, key).combo,
+                hotkey(modifiers, key)
+            );
+        };
+        kept(&[], Key::F1);
+        kept(&[], Key::F24);
+        kept(&[Modifier::Shift], Key::KeyA);
+        kept(&[Modifier::Meta], Key::Space);
+
+        let default = PauseHotkey::default().combo;
+        for (modifiers, key) in [
+            (&[] as &[Modifier], Key::KeyP),
+            (&[], Key::Escape),
+            (&[], Key::MediaPlayPause),
+            (&[Modifier::Ctrl], Key::ControlLeft),
+        ] {
+            let tamed = sanitized(false, modifiers, key);
+            assert_eq!(tamed.combo, default, "{modifiers:?} {key:?}");
+            assert!(!tamed.enabled, "off stays off");
+        }
+        // Each modifier once.
+        assert_eq!(
+            sanitized(true, &[Modifier::Alt, Modifier::Alt], Key::KeyQ).combo,
+            hotkey(&[Modifier::Alt], Key::KeyQ)
         );
     }
 

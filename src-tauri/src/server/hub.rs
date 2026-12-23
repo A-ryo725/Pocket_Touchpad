@@ -40,8 +40,16 @@ impl Default for Timing {
 #[serde(rename_all = "camelCase")]
 pub struct Status {
     pub connected: bool,
+    /// Input is dropped until this is taken back.
+    pub paused: bool,
     pub rtt_median_ms: Option<f32>,
     pub rtt_p95_ms: Option<f32>,
+    /// Input frames a second over the last ping interval.
+    pub receive_rate: u32,
+    /// The phone page has been asked for in this run.
+    pub page_reached: bool,
+    /// A phone has connected in this run.
+    pub phone_seen: bool,
 }
 
 /// Why a phone is turned away.
@@ -80,6 +88,35 @@ impl Rtt {
     }
 }
 
+/// Input frames counted between two pings.
+struct Rate {
+    /// Since `since`. Counting is all the hot path does.
+    frames: u32,
+    since: Instant,
+    per_second: u32,
+}
+
+impl Rate {
+    fn new(now: Instant) -> Self {
+        Self {
+            frames: 0,
+            since: now,
+            per_second: 0,
+        }
+    }
+
+    /// Takes the count, unless less than `shortest` has passed.
+    fn sample(&mut self, now: Instant, shortest: Duration) {
+        let span = now.saturating_duration_since(self.since);
+        if span < shortest || span.is_zero() {
+            return;
+        }
+        self.per_second = (f64::from(self.frames) / span.as_secs_f64()).round() as u32;
+        self.frames = 0;
+        self.since = now;
+    }
+}
+
 /// The phone that has the slot.
 struct Phone {
     client: String,
@@ -96,6 +133,11 @@ struct State {
     /// Client id of the phone last announced to the user.
     announced: Option<String>,
     rtt: Rtt,
+    rate: Rate,
+    /// Changed by `Hub::set_paused` and `Hub::toggle_pause` only. Not saved.
+    paused: bool,
+    page_reached: bool,
+    phone_seen: bool,
     shut_down: bool,
 }
 
@@ -122,6 +164,17 @@ pub struct Hub {
     pub(super) timing: Timing,
     /// Origin of the ping timestamps.
     epoch: Instant,
+}
+
+impl Phone {
+    /// Pushes a config frame, unless it is the one the phone has.
+    fn send(&self, json: String) {
+        self.config.send_if_modified(|current| {
+            let changed = *current != json;
+            *current = json;
+            changed
+        });
+    }
 }
 
 /// Holds the slot; dropping it, on any exit path, releases all input.
@@ -153,6 +206,10 @@ impl Hub {
                 phone: None,
                 announced: None,
                 rtt: Rtt::default(),
+                rate: Rate::new(Instant::now()),
+                paused: false,
+                page_reached: false,
+                phone_seen: false,
                 shut_down: false,
             }),
             status: watch::Sender::default(),
@@ -192,18 +249,50 @@ impl Hub {
     pub fn update_settings(&self, settings: Settings) {
         let settings = settings.sanitized();
         // Built before locking, as input waits for the lock.
-        let json = settings.client_config_json();
+        let mut json = [false, true].map(|paused| settings.client_config_json(paused));
         self.update(|state| {
             state.engine.apply_settings(&settings);
             if let Some(phone) = &state.phone {
-                phone.config.send_if_modified(|current| {
-                    let changed = *current != json;
-                    *current = json;
-                    changed
-                });
+                phone.send(std::mem::take(&mut json[usize::from(state.paused)]));
             }
             state.settings = settings;
         });
+    }
+
+    pub fn paused(&self) -> bool {
+        self.lock().paused
+    }
+
+    /// While paused, whatever is held has been let go of and input is dropped;
+    /// the phone stays connected and is told.
+    pub fn set_paused(&self, paused: bool) {
+        self.update(|state| self.pause(state, paused));
+    }
+
+    pub fn toggle_pause(&self) {
+        self.update(|state| self.pause(state, !state.paused));
+    }
+
+    fn pause(&self, state: &mut State, paused: bool) {
+        if state.paused == paused {
+            return;
+        }
+        state.paused = paused;
+        if paused {
+            // What the OS will not take now is retried like any failed release.
+            state.engine.release_all();
+        }
+        if let Some(phone) = &state.phone {
+            phone.send(state.settings.client_config_json(paused));
+        }
+        self.publish(state);
+    }
+
+    /// The phone page has been asked for.
+    pub(super) fn page_requested(&self) {
+        let mut state = self.lock();
+        state.page_reached = true;
+        self.publish(&state);
     }
 
     /// Whether the connected phone differs from the last one announced; if so,
@@ -251,13 +340,16 @@ impl Hub {
         self.update(|state| {
             state.check(token, client)?;
             let session = state.engine.begin_session();
-            let (config, receiver) = watch::channel(state.settings.client_config_json());
+            let json = state.settings.client_config_json(state.paused);
+            let (config, receiver) = watch::channel(json);
             state.phone = Some(Phone {
                 client: client.to_string(),
                 session,
                 config,
             });
             state.rtt = Rtt::default();
+            state.rate = Rate::new(Instant::now());
+            state.phone_seen = true;
             self.publish(state);
             Ok(Claim {
                 hub: self.clone(),
@@ -272,8 +364,15 @@ impl Hub {
         match event {
             ClientEvent::Pong { timestamp } => self.pong(session, timestamp),
             event => {
-                let navigation =
-                    self.update(|state| state.engine.handle(session, &event, Instant::now()));
+                let navigation = self.update(|state| {
+                    if state.phone.as_ref().is_some_and(|p| p.session == session) {
+                        state.rate.frames = state.rate.frames.saturating_add(1);
+                    }
+                    if state.paused {
+                        return None;
+                    }
+                    state.engine.handle(session, &event, Instant::now())
+                });
                 // Told once the input is out and the state unlocked.
                 if let (Some(navigation), Some(tell)) = (navigation, self.navigated.get()) {
                     tell(navigation);
@@ -282,7 +381,20 @@ impl Hub {
         }
     }
 
-    pub(super) fn ping_frame(&self) -> Vec<u8> {
+    /// The next ping for `session`, which is also when its input is counted.
+    pub(super) fn ping_frame(&self, session: u64) -> Vec<u8> {
+        {
+            let mut state = self.lock();
+            if state.phone.as_ref().is_some_and(|p| p.session == session) {
+                let before = state.rate.per_second;
+                state
+                    .rate
+                    .sample(Instant::now(), self.timing.ping_interval / 2);
+                if state.rate.per_second != before {
+                    self.publish(&state);
+                }
+            }
+        }
         let timestamp = self.now_micros();
         let (buffer, len) = protocol::encode(&ClientEvent::Pong { timestamp });
         buffer[..len].to_vec()
@@ -327,6 +439,7 @@ impl Hub {
             state.engine.end_session(phone.session);
         }
         state.rtt = Rtt::default();
+        state.rate = Rate::new(Instant::now());
         self.publish(state);
     }
 
@@ -334,8 +447,12 @@ impl Hub {
     fn publish(&self, state: &State) {
         let status = Status {
             connected: state.phone.is_some(),
+            paused: state.paused,
             rtt_median_ms: state.rtt.percentile_ms(50),
             rtt_p95_ms: state.rtt.percentile_ms(95),
+            receive_rate: state.rate.per_second,
+            page_reached: state.page_reached,
+            phone_seen: state.phone_seen,
         };
         self.status.send_if_modified(|current| {
             let changed = *current != status;
@@ -533,6 +650,37 @@ mod tests {
         refusals.store(3, Ordering::SeqCst);
         hub.shutdown();
         assert_eq!(recorded(&calls), [true, false, false, false, false]);
+    }
+
+    #[test]
+    fn the_receive_rate_is_the_frames_of_the_last_interval_per_second() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let shortest = Duration::from_millis(250);
+        let mut rate = Rate::new(start);
+        rate.frames = 60;
+        // The first ping comes at once; too soon to tell.
+        rate.sample(at(1), shortest);
+        assert_eq!(rate.per_second, 0);
+        rate.sample(at(500), shortest);
+        assert_eq!(rate.per_second, 120);
+        rate.frames = 30;
+        rate.sample(at(1500), shortest);
+        assert_eq!(rate.per_second, 30);
+        rate.sample(at(2000), shortest);
+        assert_eq!(rate.per_second, 0, "idle");
+    }
+
+    #[test]
+    fn only_frames_of_the_current_phone_are_counted() {
+        let (hub, _) = hub();
+        let token = hub.token();
+        let old = hub.claim(&token, "a").ok().unwrap();
+        let new = hub.claim(&token, "a").ok().unwrap();
+        hub.handle(old.session, DOWN);
+        hub.handle(new.session, DOWN);
+        hub.handle(new.session, ClientEvent::Pong { timestamp: 0 });
+        assert_eq!(hub.lock().rate.frames, 1);
     }
 
     #[test]

@@ -4,7 +4,7 @@ use std::net::Ipv4Addr;
 
 use serde::Serialize;
 
-use crate::config::Settings;
+use crate::config::{KeyCombo, Settings};
 use crate::input::TargetOs;
 use crate::network::{qr_svg, Candidate};
 use crate::server::Status;
@@ -36,6 +36,16 @@ pub struct AppState {
     pub os: TargetOs,
     /// Settings file trouble.
     pub notices: Vec<String>,
+    pub hotkey: HotkeyState,
+}
+
+/// Whether the pause hotkey of the settings is at work.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct HotkeyState {
+    /// Registered with the OS.
+    pub active: bool,
+    /// The combination the OS did not give at the last attempt.
+    pub refused: Option<KeyCombo>,
 }
 
 /// The QR image of the last URL, which is asked for twice a second.
@@ -199,6 +209,7 @@ mod tests {
             status: Status::default(),
             os: TargetOs::Windows,
             notices: Vec::new(),
+            hotkey: Default::default(),
         };
         let value = serde_json::to_value(state).unwrap();
         let mut names: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
@@ -207,6 +218,7 @@ mod tests {
             names,
             [
                 "candidates",
+                "hotkey",
                 "ip",
                 "notices",
                 "os",
@@ -220,5 +232,10 @@ mod tests {
         assert_eq!(value["os"], Value::from("windows"));
         assert_eq!(value["candidates"][0]["isVirtual"], Value::from(false));
         assert_eq!(value["status"]["rttMedianMs"], Value::Null);
+        for name in ["paused", "receiveRate", "pageReached", "phoneSeen"] {
+            assert!(value["status"].get(name).is_some(), "{name}");
+        }
+        assert_eq!(value["hotkey"]["active"], Value::from(false));
+        assert_eq!(value["hotkey"]["refused"], Value::Null);
     }
 }

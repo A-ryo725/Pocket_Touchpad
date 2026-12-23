@@ -3,6 +3,7 @@
 mod alert;
 mod arrow;
 mod controller;
+mod hotkey;
 mod saver;
 #[cfg(windows)]
 mod toast;
@@ -13,22 +14,24 @@ use std::sync::{Arc, Mutex, TryLockError};
 use std::time::Duration;
 
 use tauri::async_runtime::{block_on, spawn, spawn_blocking};
-use tauri::menu::{Menu, MenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::window::Color;
 use tauri::{
     generate_handler, AppHandle, Emitter, Manager, RunEvent, Theme, WebviewUrl,
-    WebviewWindowBuilder, WindowEvent,
+    WebviewWindowBuilder, WindowEvent, Wry,
 };
+use tauri_plugin_global_shortcut::ShortcutState;
 use tauri_plugin_notification::NotificationExt;
 use tokio::sync::{watch, Notify};
 use tokio::time::sleep;
 
 use self::arrow::Arrow;
 use self::controller::Controller;
+use self::hotkey::PluginHotkeys;
 use self::saver::Saver;
 use self::view::AppState;
-use crate::config::{Settings, SettingsStore};
+use crate::config::{PauseHotkey, Settings, SettingsStore};
 use crate::input::{platform_backend, InputEngine};
 use crate::network::candidates;
 use crate::server::{self, Hub, Status};
@@ -76,6 +79,20 @@ fn reset_shortcuts(app: Shared) -> AppState {
 }
 
 #[tauri::command]
+fn set_paused(app: Shared, paused: bool) -> AppState {
+    app.controller.hub.set_paused(paused);
+    app.controller.state()
+}
+
+/// Not async, so that it runs on the main thread, where the OS takes hotkeys.
+#[tauri::command]
+fn set_pause_hotkey(handle: AppHandle, app: Shared, hotkey: PauseHotkey) -> AppState {
+    app.controller.set_hotkey(&PluginHotkeys(handle), hotkey);
+    app.changed.notify_one();
+    app.controller.state()
+}
+
+#[tauri::command]
 fn regenerate(app: Shared) -> AppState {
     app.controller.hub.regenerate();
     // So that an event still on its way is not the last word on the QR.
@@ -99,12 +116,27 @@ pub fn run() {
             reopen_window(app);
         }))
         .plugin(tauri_plugin_notification::init())
+        // Used from here only: the window has no permission for it.
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                // One hotkey is ever registered: the pause.
+                .with_handler(|app, _shortcut, event| {
+                    if event.state == ShortcutState::Pressed {
+                        if let Some(app) = app.try_state::<Arc<App>>() {
+                            app.controller.hub.toggle_pause();
+                        }
+                    }
+                })
+                .build(),
+        )
         .invoke_handler(generate_handler![
             get_state,
             update_settings,
             reset_shortcuts,
             regenerate,
-            select_ip
+            select_ip,
+            set_paused,
+            set_pause_hotkey
         ])
         .setup(|app| {
             // A returned error would only make Tauri panic, with nothing shown.
@@ -132,8 +164,11 @@ pub fn run() {
 }
 
 fn shut_down(app: &AppHandle) {
-    if let Some(app) = app.try_state::<Arc<App>>() {
-        app.controller.shutdown();
+    if let Some(shared) = app.try_state::<Arc<App>>() {
+        shared
+            .controller
+            .release_hotkey(&PluginHotkeys(app.clone()));
+        shared.controller.shutdown();
     }
     if let Some(arrow) = app.try_state::<Arc<Arrow>>() {
         arrow.close();
@@ -194,7 +229,11 @@ fn start(app: &tauri::App) -> Result<(), Box<dyn Error>> {
         changed: Notify::new(),
     });
     app.manage(shared.clone());
-    build_tray(app)?;
+    let pause_item = build_tray(app)?;
+    // After `manage`, which the hotkey's handler reads.
+    shared
+        .controller
+        .start_hotkey(&PluginHotkeys(app.handle().clone()));
     // Windows drops the toasts of a sender it does not know. Without them the
     // app still works, so a failure is ignored.
     #[cfg(windows)]
@@ -206,6 +245,7 @@ fn start(app: &tauri::App) -> Result<(), Box<dyn Error>> {
         handle.clone(),
         shared.clone(),
         hub.subscribe(),
+        pause_item,
     ));
     spawn(send_changes(handle.clone(), shared.clone()));
     spawn(watch_network(handle.clone(), shared.clone()));
@@ -283,30 +323,44 @@ fn reopen_window(app: &AppHandle) {
     });
 }
 
-fn tooltip(connected: bool) -> &'static str {
-    if connected {
-        "PocketPad（スマホ接続中）"
-    } else {
-        "PocketPad（接続待ち）"
+/// What the tray shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Shown {
+    connected: bool,
+    paused: bool,
+}
+
+fn tooltip(shown: Shown) -> &'static str {
+    match shown {
+        Shown { paused: true, .. } => "PocketPad（一時停止中）",
+        Shown {
+            connected: true, ..
+        } => "PocketPad（スマホ接続中）",
+        _ => "PocketPad（接続待ち）",
     }
 }
 
-fn build_tray(app: &tauri::App) -> tauri::Result<()> {
+/// Returns the pause item, whose check `announce` keeps.
+fn build_tray(app: &tauri::App) -> tauri::Result<CheckMenuItem<Wry>> {
     let item = |id, text| MenuItem::with_id(app, id, text, true, None::<&str>);
+    let pause = CheckMenuItem::with_id(app, "pause", "入力を一時停止", true, false, None::<&str>)?;
     let menu = Menu::with_items(
         app,
         &[
             &item("open", "設定を開く")?,
+            &pause,
             &item("regenerate", "切断してQRを更新")?,
             &item("quit", "終了")?,
         ],
     )?;
+    let checked = pause.clone();
     let mut tray = TrayIconBuilder::with_id(TRAY)
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .tooltip(tooltip(false))
-        .on_menu_event(|app, event| match event.id().as_ref() {
+        .tooltip(tooltip(Shown::default()))
+        .on_menu_event(move |app, event| match event.id().as_ref() {
             "open" => reopen_window(app),
+            "pause" => toggle_from_tray(app, &checked),
             "regenerate" => {
                 let shared = app.state::<Arc<App>>();
                 shared.controller.hub.regenerate();
@@ -329,34 +383,56 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
         tray = tray.icon(icon.clone());
     }
     tray.build(app)?;
-    Ok(())
+    Ok(pause)
+}
+
+/// The click has already flipped the check, which shows what the user wants.
+/// It is put back, so that only `announce` sets it and it cannot drift from
+/// what the hub says.
+fn toggle_from_tray(app: &AppHandle, item: &CheckMenuItem<Wry>) {
+    // Both run at once, this being the main thread.
+    if let Ok(wanted) = item.is_checked() {
+        let _ = item.set_checked(!wanted);
+        app.state::<Arc<App>>().controller.hub.set_paused(wanted);
+    }
 }
 
 /// Keeps the tray and the window up to date with the connection.
-async fn watch_status(app: AppHandle, shared: Arc<App>, status: watch::Receiver<Status>) {
+async fn watch_status(
+    app: AppHandle,
+    shared: Arc<App>,
+    status: watch::Receiver<Status>,
+    pause: CheckMenuItem<Wry>,
+) {
     follow_status(
         status,
-        move |connected| announce(&app, connected),
+        move |shown| announce(&app, &pause, shown),
         || shared.changed.notify_one(),
     )
     .await;
 }
 
-/// Calls `changed` for every status and `announce` when the phone comes or
-/// goes. Tray and toast calls wait for the main thread while these workers
-/// carry the input, so `announce` runs as a blocking job, one at a time to stay
-/// in order.
+/// Calls `changed` for every status and `announce` when the phone comes or goes
+/// or the pause changes. Tray and toast calls wait for the main thread while
+/// these workers carry the input, so `announce` runs as a blocking job, one at a
+/// time to stay in order.
 async fn follow_status(
     mut status: watch::Receiver<Status>,
-    announce: impl Fn(bool) + Clone + Send + 'static,
+    announce: impl Fn(Shown) + Clone + Send + 'static,
     changed: impl Fn(),
 ) {
-    let mut connected = false;
+    let mut shown = Shown::default();
     while status.changed().await.is_ok() {
-        let now = status.borrow_and_update().connected;
+        let now = {
+            let status = status.borrow_and_update();
+            Shown {
+                connected: status.connected,
+                paused: status.paused,
+            }
+        };
         changed();
-        if now != connected {
-            connected = now;
+        if now != shown {
+            shown = now;
             let announce = announce.clone();
             // Only a panic fails this, and the next change tries again.
             let _ = spawn_blocking(move || announce(now)).await;
@@ -364,13 +440,14 @@ async fn follow_status(
     }
 }
 
-fn announce(app: &AppHandle, connected: bool) {
-    // Neither is essential: a failure leaves the window correct.
+fn announce(app: &AppHandle, pause: &CheckMenuItem<Wry>, shown: Shown) {
+    // None is essential: a failure leaves the window correct.
     if let Some(tray) = app.tray_by_id(TRAY) {
-        let _ = tray.set_tooltip(Some(tooltip(connected)));
+        let _ = tray.set_tooltip(Some(tooltip(shown)));
     }
+    let _ = pause.set_checked(shown.paused);
     // Once per phone: it reconnects every time it wakes.
-    if connected
+    if shown.connected
         && app
             .state::<Arc<App>>()
             .controller
@@ -418,6 +495,8 @@ mod tests {
     use std::sync::{mpsc, Mutex};
     use std::time::Instant;
 
+    use tokio::time::timeout;
+
     use super::*;
 
     fn connected(connected: bool) -> Status {
@@ -435,8 +514,8 @@ mod tests {
         let (entered, entries) = mpsc::channel();
         let (release, released) = mpsc::channel::<()>();
         let released = Arc::new(Mutex::new(released));
-        let announce = move |now| {
-            entered.send(now).unwrap();
+        let announce = move |now: Shown| {
+            entered.send(now.connected).unwrap();
             // As long as the main thread is busy; bounded so a failure ends.
             let _ = released
                 .lock()
@@ -470,6 +549,53 @@ mod tests {
         release.send(()).unwrap();
         assert!(!next().await);
         release.send(()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_tray_follows_the_connection_and_the_pause_only() {
+        let (status, receiver) = watch::channel(Status::default());
+        let (entered, mut entries) = tokio::sync::mpsc::unbounded_channel();
+        let announce = move |shown| entered.send(shown).unwrap();
+        tokio::spawn(follow_status(receiver, announce, || {}));
+        let mut next = async |wanted: Status| {
+            status.send(wanted).unwrap();
+            timeout(Duration::from_millis(500), entries.recv()).await
+        };
+        let shown = |connected, paused| Some(Shown { connected, paused });
+        let paused = Status {
+            paused: true,
+            ..Status::default()
+        };
+        assert_eq!(next(paused.clone()).await.unwrap(), shown(false, true));
+        // Figures that change twice a second are not for the tray.
+        let busy = Status {
+            receive_rate: 120,
+            rtt_median_ms: Some(4.0),
+            ..paused
+        };
+        let quiet = next(busy).await;
+        assert!(quiet.is_err(), "{quiet:?}");
+        assert_eq!(next(connected(true)).await.unwrap(), shown(true, false));
+    }
+
+    #[test]
+    fn the_tooltip_says_when_input_is_paused() {
+        let tip = |connected, paused| tooltip(Shown { connected, paused });
+        assert_eq!(tip(false, false), "PocketPad（接続待ち）");
+        assert_eq!(tip(true, false), "PocketPad（スマホ接続中）");
+        assert_eq!(tip(false, true), "PocketPad（一時停止中）");
+        assert_eq!(tip(true, true), "PocketPad（一時停止中）");
+    }
+
+    #[test]
+    fn the_window_may_only_listen_for_events() {
+        let file: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
+        // Nothing of the hotkey plugin, or of any other.
+        assert_eq!(
+            file["permissions"],
+            serde_json::json!(["core:event:allow-listen", "core:event:allow-unlisten"])
+        );
     }
 
     #[test]

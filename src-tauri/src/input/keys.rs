@@ -100,6 +100,13 @@ pub enum Key {
     MetaLeft,
 }
 
+impl Key {
+    /// F1 to F24.
+    pub fn is_function(self) -> bool {
+        (Self::F1 as u8..=Self::F24 as u8).contains(&(self as u8))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Modifier {

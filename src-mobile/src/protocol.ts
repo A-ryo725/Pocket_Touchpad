@@ -95,6 +95,8 @@ export interface ClientConfig {
   /** The three finger gestures the PC has something to do for. */
   gestures: Gesture[];
   shortcuts: Shortcut[];
+  /** The PC drops all input, so the phone sends none. */
+  paused: boolean;
 }
 
 export function parseConfig(text: string): ClientConfig | null {
@@ -114,6 +116,7 @@ export function parseConfig(text: string): ClientConfig | null {
     'haptics',
     'swipeNavigation',
     'pinchZoom',
+    'paused',
   ];
   const valid =
     flags.every((key) => typeof config[key] === 'boolean') &&

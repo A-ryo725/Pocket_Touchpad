@@ -41,7 +41,7 @@ pub(super) async fn run(mut socket: WebSocket, mut claim: Claim) {
                 let config = claim.config.borrow_and_update().clone();
                 Message::text(config)
             }
-            _ = ping.tick() => Message::binary(hub.ping_frame()),
+            _ = ping.tick() => Message::binary(hub.ping_frame(claim.session)),
             () = &mut idle => {
                 // Frames only move `heard`, so the timer is reset just here.
                 let deadline = heard + timing.idle_timeout;

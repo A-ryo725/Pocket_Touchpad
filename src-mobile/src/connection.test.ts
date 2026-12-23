@@ -287,6 +287,7 @@ describe('Connection', () => {
         pinchZoom: true,
         gestures: [1, 2, 3, 4, 5],
         shortcuts: [],
+        paused: false,
       }),
     );
     expect(configs).toHaveLength(1);

@@ -1449,3 +1449,101 @@ describe('three fingers', () => {
     expect(events).toEqual([down]);
   });
 });
+
+describe('while the PC is paused', () => {
+  const pause = (paused: boolean) =>
+    pad.setOptions({
+      tapClick: true,
+      dragLock: true,
+      swipeNavigation: true,
+      gestures: everyGesture,
+      paused,
+    });
+
+  /** Everything the machine might still send by itself. */
+  function wait() {
+    for (let t = 1000; t < 3000; t += 8) pad.tick(t);
+  }
+
+  it('forgets a drag under way and its release', () => {
+    startDrag(0);
+    events = [];
+    pause(true);
+    pad.move(2, 200, 100, 200);
+    pad.up(2, 210);
+    wait();
+    expect(events).toEqual([]);
+    expect(pad.needsTick()).toBe(false);
+  });
+
+  it('forgets the release a tap still owes', () => {
+    tap(0);
+    events = [];
+    pause(true);
+    wait();
+    expect(events).toEqual([]);
+  });
+
+  it('forgets the glide of a scroll', () => {
+    twoFingers(0);
+    const t = flick(0);
+    pad.up(1, t);
+    pad.up(2, t);
+    expect(pad.needsTick()).toBe(true);
+    events = [];
+    pause(true);
+    wait();
+    expect(events).toEqual([]);
+  });
+
+  it('takes no notice of any touch', () => {
+    pause(true);
+    tap(0);
+    twoFingers(1000);
+    flick(1000);
+    pad.up(1, 1100);
+    pad.up(2, 1100);
+    for (const id of [1, 2, 3]) pad.down(id, 100 * id, 300, 2000);
+    for (const id of [1, 2, 3]) pad.move(id, 100 * id, 200, 2010);
+    for (const id of [1, 2, 3]) pad.up(id, 2020);
+    wait();
+    expect(events).toEqual([]);
+  });
+
+  it('keeps ignoring a finger that stayed down across the resume until it lifts', () => {
+    pad.down(1, 100, 100, 0);
+    pad.move(1, 120, 100, 10);
+    events = [];
+    pause(true);
+    pad.down(2, 200, 100, 20);
+    pause(false);
+    for (const id of [1, 2]) {
+      pad.move(id, 300, 100, 30);
+      pad.up(id, 40);
+    }
+    wait();
+    expect(events).toEqual([]);
+    // Lifted and back, it works as before.
+    pad.down(1, 100, 100, 4000);
+    pad.move(1, 120, 100, 4010);
+    expect(events).toEqual([['move', 20, 0]]);
+  });
+
+  it('takes a tap right after the resume, whatever had been scrolling before', () => {
+    twoFingers(0);
+    const t = flick(0);
+    pause(true);
+    pause(false);
+    events = [];
+    tap(t + 10);
+    expect(events).toEqual([down]);
+  });
+
+  it('leaves a gesture alone when other settings change', () => {
+    pad.down(1, 100, 100, 0);
+    pad.move(1, 110, 100, 10);
+    pause(false);
+    pad.move(1, 115, 100, 20);
+    expect(total('move')).toEqual([15, 0]);
+  });
+});

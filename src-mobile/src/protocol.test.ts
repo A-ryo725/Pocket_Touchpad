@@ -84,11 +84,13 @@ describe('parseConfig', () => {
     pinchZoom: true,
     gestures: [1, 5],
     shortcuts: [{ id: 3, label: 'コピー' }],
+    paused: false,
   };
   const frame = (patch: object = {}) => JSON.stringify({ type: 'config', ...config, ...patch });
 
   it('reads a config frame without its type', () => {
     expect(parseConfig(frame())).toEqual(config);
+    expect(parseConfig(frame({ paused: true }))).toEqual({ ...config, paused: true });
   });
 
   it('returns null for malformed input', () => {
@@ -101,6 +103,7 @@ describe('parseConfig', () => {
     expect(parseConfig(frame({ tapClick: 'yes' }))).toBeNull();
     expect(parseConfig(frame({ swipeNavigation: undefined }))).toBeNull();
     expect(parseConfig(frame({ pinchZoom: undefined }))).toBeNull();
+    expect(parseConfig(frame({ paused: undefined }))).toBeNull();
     expect(parseConfig(frame({ gestures: undefined }))).toBeNull();
     expect(parseConfig(frame({ gestures: ['1'] }))).toBeNull();
     expect(parseConfig(frame({ orientation: 'sideways' }))).toBeNull();

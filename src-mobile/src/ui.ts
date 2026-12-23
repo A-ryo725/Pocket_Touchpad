@@ -13,6 +13,19 @@ export function createUi(actions: UiActions) {
   const status = document.getElementById('status')!;
   /** Pointers resting on a button. */
   const held = new Map<number, { element: Element; button?: Button }>();
+  /** What the connection has to say. */
+  let message = '';
+  let paused = false;
+
+  function showStatus() {
+    status.textContent = message || (paused ? '一時停止中' : '');
+  }
+
+  /** Forgets every held pointer without releasing: the PC already has. */
+  function forget() {
+    for (const { element } of held.values()) element.classList.remove('pressed');
+    held.clear();
+  }
 
   const isHeld = (button: Button) => [...held.values()].some((h) => h.button === button);
 
@@ -35,6 +48,7 @@ export function createUi(actions: UiActions) {
   for (const element of zone.querySelectorAll('button')) {
     const button = element.dataset.button === 'right' ? Button.Right : Button.Left;
     element.addEventListener('pointerdown', (event) => {
+      if (paused) return;
       // Every finger presses: the first may have landed while disconnected.
       actions.press(button);
       hold(event, element, button);
@@ -51,10 +65,11 @@ export function createUi(actions: UiActions) {
         }
       };
     },
-    /** Forgets every held pointer: a lost connection has released the buttons. */
+    /** A lost connection has released the buttons, and ends what was known. */
     reset() {
-      for (const { element } of held.values()) element.classList.remove('pressed');
-      held.clear();
+      forget();
+      paused = false;
+      showStatus();
     },
     apply(config: ClientConfig) {
       zone.hidden = !config.showButtons;
@@ -66,15 +81,20 @@ export function createUi(actions: UiActions) {
           element.type = 'button';
           element.textContent = label;
           element.addEventListener('pointerdown', (event) => {
+            if (paused) return;
             hold(event, element);
             actions.shortcut(id);
           });
           return element;
         }),
       );
+      paused = config.paused;
+      if (paused) forget();
+      showStatus();
     },
     status(text: string) {
-      status.textContent = text;
+      message = text;
+      showStatus();
     },
   };
 }

@@ -561,7 +561,13 @@ async fn rtt_is_measured_from_echoed_pings() {
     assert!(p95 >= median, "{p95} {median}");
     drop(socket);
     let status = server.status_when(|s| !s.connected).await;
-    assert_eq!(status, Status::default());
+    assert_eq!(
+        status,
+        Status {
+            phone_seen: true,
+            ..Status::default()
+        }
+    );
 }
 
 #[tokio::test]
@@ -676,4 +682,228 @@ async fn serves_index_html() {
     for missing in ["/nope", "/../Cargo.toml", "/assets/"] {
         assert_eq!(server.get(missing).await.0, 404, "{missing}");
     }
+}
+
+/// Messages read and pings echoed for `time`, as a live phone does. False once
+/// the server has closed the connection.
+async fn stays_open(socket: &mut Socket, time: Duration) -> bool {
+    let end = Instant::now() + time;
+    while Instant::now() < end {
+        match next_message(socket).await {
+            Some(Message::Binary(frame)) => send(socket, &frame).await,
+            Some(Message::Close(_)) | None => return false,
+            Some(_) => {}
+        }
+    }
+    true
+}
+
+/// Move, scroll, button down, click, shortcut 1, pinch and a gesture.
+const EVERY_INPUT: [&[u8]; 7] = [
+    &MOVE_10,
+    &[3, 0, 0, 160, 0],
+    &DOWN,
+    &[2, 1, 2],
+    &[6, 1, 0],
+    &[4, 0, 0xb6, 0x02],
+    &[4, 5, 0, 0],
+];
+
+#[tokio::test]
+async fn pausing_releases_what_is_held_and_drops_all_input() {
+    let mut server = start().await;
+    let mut socket = server.connect("a").await;
+    send(&mut socket, &DOWN).await;
+    assert_eq!(server.call().await, LEFT_DOWN);
+
+    server.hub.set_paused(true);
+    // Released before set_paused returned.
+    assert_eq!(server.calls.try_recv(), Ok(LEFT_UP));
+    assert!(server.hub.paused());
+    let status = server.hub.status();
+    assert!(status.paused && status.connected);
+    for frame in EVERY_INPUT {
+        send(&mut socket, frame).await;
+    }
+    server.no_call().await;
+
+    server.hub.set_paused(false);
+    assert!(!server.hub.status().paused);
+    // Nothing was kept from the pause, and the connection is the same one.
+    server.no_call().await;
+    send(&mut socket, &MOVE_10).await;
+    assert_eq!(server.call().await, MOVED_10);
+}
+
+#[tokio::test]
+async fn toggling_the_pause_switches_it_each_time() {
+    let server = start().await;
+    assert!(!server.hub.paused(), "every start is unpaused");
+    server.hub.toggle_pause();
+    assert!(server.hub.paused() && server.hub.status().paused);
+    server.hub.toggle_pause();
+    assert!(!server.hub.paused() && !server.hub.status().paused);
+}
+
+#[tokio::test]
+async fn a_paused_phone_is_still_pinged_and_kept() {
+    let server = start_with(Timing {
+        ping_interval: Duration::from_millis(20),
+        idle_timeout: Duration::from_millis(200),
+        ..Timing::default()
+    })
+    .await;
+    let mut socket = server.connect("a").await;
+    server.hub.set_paused(true);
+    // Three times the idle timeout with nothing but pongs.
+    assert!(stays_open(&mut socket, Duration::from_millis(600)).await);
+    assert!(server.hub.status().connected);
+}
+
+#[tokio::test]
+async fn the_phone_is_told_of_the_pause() {
+    let server = start().await;
+    let mut socket = server.connect("a").await;
+    assert_eq!(next_config(&mut socket).await["paused"], false);
+    server.hub.set_paused(true);
+    assert_eq!(next_config(&mut socket).await["paused"], true);
+
+    // A settings change does not end the pause.
+    let mut settings = server.hub.settings();
+    settings.show_buttons = true;
+    server.hub.update_settings(settings);
+    let config = next_config(&mut socket).await;
+    assert_eq!(
+        (&config["paused"], &config["showButtons"]),
+        (&true.into(), &true.into())
+    );
+
+    // Saying it again changes nothing.
+    server.hub.set_paused(true);
+    assert!(timeout(QUIET, next_config(&mut socket)).await.is_err());
+
+    server.hub.toggle_pause();
+    assert_eq!(next_config(&mut socket).await["paused"], false);
+}
+
+#[tokio::test]
+async fn one_phone_regenerate_and_shutdown_work_the_same_while_paused() {
+    let mut server = start().await;
+    server.hub.set_paused(true);
+    let mut socket = server.connect("a").await;
+    // A phone that connects while paused is told so.
+    assert_eq!(next_config(&mut socket).await["paused"], true);
+    assert_eq!(
+        server.try_connect(&server.hub.token(), "b").await.err(),
+        Some(409)
+    );
+
+    server.hub.regenerate();
+    closed(&mut socket).await;
+    assert!(!server.hub.status().connected);
+    assert!(server.hub.paused());
+    let mut socket = server.connect("b").await;
+    assert_eq!(next_config(&mut socket).await["paused"], true);
+    send(&mut socket, &DOWN).await;
+    server.no_call().await;
+
+    let token = server.hub.token();
+    server.hub.shutdown();
+    closed(&mut socket).await;
+    assert_eq!(server.try_connect(&token, "b").await.err(), Some(503));
+    assert!(server.calls.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_release_refused_at_the_pause_is_retried() {
+    let mut server = start_with(Timing {
+        release_retry: Duration::from_millis(20),
+        ..patient()
+    })
+    .await;
+    let mut socket = server.connect("a").await;
+    send(&mut socket, &DOWN).await;
+    assert_eq!(server.call().await, LEFT_DOWN);
+    server.faults.lock().unwrap().failing.push(LEFT_UP);
+    server.hub.set_paused(true);
+    for _ in 0..3 {
+        assert_eq!(server.call().await, LEFT_UP);
+    }
+}
+
+#[tokio::test]
+async fn the_receive_rate_counts_input_and_falls_back_to_zero() {
+    let server = start_with(Timing {
+        ping_interval: Duration::from_millis(100),
+        ..patient()
+    })
+    .await;
+    let mut socket = server.connect("a").await;
+    assert_eq!(server.hub.status().receive_rate, 0);
+
+    let mut status = server.hub.subscribe();
+    let found = timeout(PATIENCE, async {
+        loop {
+            send(&mut socket, &MOVE_10).await;
+            sleep(Duration::from_millis(10)).await;
+            let rate = status.borrow_and_update().receive_rate;
+            if rate > 0 {
+                return rate;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    // About 100 a second; loose, as the machine may be busy.
+    assert!((10..=200).contains(&found), "{found}");
+    server.status_when(|s| s.receive_rate == 0).await;
+}
+
+#[tokio::test]
+async fn pings_do_not_count_as_input() {
+    let server = start_with(Timing {
+        ping_interval: Duration::from_millis(20),
+        ..patient()
+    })
+    .await;
+    let mut socket = server.connect("a").await;
+    assert!(stays_open(&mut socket, Duration::from_millis(200)).await);
+    assert_eq!(server.hub.status().receive_rate, 0);
+}
+
+#[tokio::test]
+async fn only_a_request_for_the_page_counts_as_reaching_it() {
+    let server = start().await;
+    let token = server.hub.token();
+    for path in ["/favicon.ico", "/nothing", &format!("/auth?t={token}&c=a")] {
+        server.get(path).await;
+    }
+    assert!(!server.hub.status().page_reached);
+    server.get(&format!("/?t={token}")).await;
+    assert!(server.hub.status().page_reached);
+    assert!(
+        !server.hub.status().phone_seen,
+        "the page is not a phone yet"
+    );
+
+    server.hub.regenerate();
+    assert!(server.hub.status().page_reached, "it holds for the run");
+}
+
+#[tokio::test]
+async fn index_html_by_name_is_the_page_too() {
+    let server = start().await;
+    server.get("/index.html").await;
+    assert!(server.hub.status().page_reached);
+}
+
+#[tokio::test]
+async fn a_phone_that_connected_is_remembered() {
+    let server = start().await;
+    assert!(!server.hub.status().phone_seen);
+    let socket = server.connect("a").await;
+    server.status_when(|s| s.phone_seen).await;
+    drop(socket);
+    let status = server.status_when(|s| !s.connected).await;
+    assert!(status.phone_seen);
 }

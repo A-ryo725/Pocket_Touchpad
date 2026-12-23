@@ -3,9 +3,11 @@
 //! cargo run --example dev_server -- [--show-buttons] [--show-bar] [--port N] [--host IP]
 //!
 //! The first line of output is `URL http://...`, then one line per injected call.
+//! Typing `pause` or `resume` does what the hotkey of the app does.
 
-use std::io::{self, Write};
+use std::io::{self, BufRead, Write};
 use std::net::{IpAddr, Ipv4Addr};
+use std::thread;
 
 use pocketpad_lib::config::Settings;
 use pocketpad_lib::input::{InputBackend, InputEngine, InputError, Key, MouseButton};
@@ -93,6 +95,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let hub = Hub::new(engine, settings);
     let address = std::net::SocketAddr::new(host, listener.local_addr()?.port());
     line(format_args!("URL http://{address}/?t={}", hub.token()));
+    // A thread of its own, as reading a line blocks.
+    let control = hub.clone();
+    thread::spawn(move || {
+        for command in io::stdin().lock().lines().map_while(Result::ok) {
+            match command.as_str() {
+                "pause" => control.set_paused(true),
+                "resume" => control.set_paused(false),
+                _ => eprintln!("unknown command: {command}"),
+            }
+        }
+    });
     server::serve(listener, hub).await?;
     Ok(())
 }
