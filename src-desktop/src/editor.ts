@@ -1,10 +1,12 @@
 import type { Os, Settings, Shortcut } from './api';
+import { icon } from './icon';
 import {
   MAX_SHORTCUTS,
   autoLabel,
   format,
   fromKeyboardEvent,
   heldModifiers,
+  keyNames,
   move,
   nextId,
   presets,
@@ -39,10 +41,11 @@ export function createShortcutEditor(options: EditorOptions) {
   /** The key whose press recording took, so its release is taken too. */
   let taken: string | null = null;
 
-  function button(key: string, text: string, name: string, action: () => void) {
+  function button(key: string, image: string, name: string, action: () => void) {
     const element = document.createElement('button');
     element.type = 'button';
-    element.textContent = text;
+    element.className = 'quiet';
+    element.append(icon(image));
     element.title = name;
     element.setAttribute('aria-label', name);
     element.dataset.focus = key;
@@ -54,21 +57,26 @@ export function createShortcutEditor(options: EditorOptions) {
     const item = document.createElement('li');
     const title = document.createElement('span');
     title.textContent = shortcut.label;
-    const keys = document.createElement('kbd');
-    keys.textContent = format(shortcut, os);
+    const keys = document.createElement('p');
+    for (const key of keyNames(shortcut, os)) {
+      const cap = document.createElement('kbd');
+      cap.textContent = key;
+      // The space keeps the names apart when read aloud.
+      keys.append(cap, ' ');
+    }
     const actions = document.createElement('div');
     const reorder = (direction: -1 | 1) =>
       options.change({ shortcuts: move(shortcuts, index, direction) });
     const { id, label: name } = shortcut;
-    const up = button(`${id}:up`, '↑', `${name}を上へ`, () => reorder(-1));
+    const up = button(`${id}:up`, 'up', `${name}を上へ`, () => reorder(-1));
     up.disabled = index === 0;
-    const down = button(`${id}:down`, '↓', `${name}を下へ`, () => reorder(1));
+    const down = button(`${id}:down`, 'down', `${name}を下へ`, () => reorder(1));
     down.disabled = index === shortcuts.length - 1;
     actions.append(
       up,
       down,
-      button(`${id}:edit`, '編集', `${name}を編集`, () => open(shortcut)),
-      button(`${id}:delete`, '削除', `${name}を削除`, () =>
+      button(`${id}:edit`, 'edit', `${name}を編集`, () => open(shortcut)),
+      button(`${id}:delete`, 'delete', `${name}を削除`, () =>
         options.change({ shortcuts: shortcuts.filter((s) => s.id !== id) }),
       ),
     );

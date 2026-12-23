@@ -2,7 +2,7 @@
 import { beforeEach, expect, it } from 'vitest';
 import type { Settings } from './api';
 import { loadPage } from './dom';
-import { showSettings } from './settings';
+import { bindControls, showSettings } from './settings';
 
 beforeEach(loadPage);
 
@@ -22,4 +22,18 @@ it('shows the value of the PC even in the focused control', () => {
     showSettings(form, settings);
     expect(control.value).toBe(control === speed ? '1' : 'auto');
   }
+});
+
+it('keeps the filled part of a slider under its thumb', () => {
+  const form = document.getElementById('settings') as HTMLFormElement;
+  const speed = form.querySelector<HTMLInputElement>('[data-setting="pointerSpeed"]')!;
+  const fill = () => Number(speed.style.getPropertyValue('--fill'));
+  bindControls(form, () => {});
+
+  showSettings(form, { pointerSpeed: 2.6 } as Settings);
+  expect(fill()).toBeCloseTo(0.5);
+
+  speed.value = '5';
+  speed.dispatchEvent(new Event('input'));
+  expect(fill()).toBe(1);
 });

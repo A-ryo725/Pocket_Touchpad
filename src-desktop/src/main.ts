@@ -1,6 +1,7 @@
 import * as api from './api';
 import type { AppState } from './api';
 import { createShortcutEditor } from './editor';
+import { icon } from './icon';
 import { bindControls, createStore, showSettings } from './settings';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -20,15 +21,17 @@ function setText(id: string, text: string) {
 }
 
 function showNotices() {
-  const messages = [...(latest?.notices ?? []), ...(failure ? [failure] : [])];
+  const messages = (latest?.notices ?? []).map((text) => ({ text, kind: 'warning' }));
+  if (failure) messages.push({ text: failure, kind: 'error' });
   // Unchanged text must stay, or a screen reader announces it again.
   const signature = JSON.stringify(messages);
   if (signature === shownNotices) return;
   shownNotices = signature;
   $('notices').replaceChildren(
-    ...messages.map((message) => {
+    ...messages.map(({ text, kind }) => {
       const line = document.createElement('p');
-      line.textContent = message;
+      line.className = kind;
+      line.append(icon(kind), text);
       return line;
     }),
   );
@@ -46,6 +49,7 @@ function showConnection(state: AppState) {
   setText('problem-detail', problem?.detail ?? '');
 
   $('status').classList.toggle('connected', status.connected);
+  $('status').classList.toggle('failed', !status.connected && !!problem);
   setText('status', status.connected ? 'スマホ接続中' : problem ? '接続できません' : '接続待ち');
   setText(
     'hint',

@@ -105,6 +105,12 @@ function describe(key: Key, value: number): string {
 }
 
 function showAmount(control: Control): void {
+  if (control.type === 'range') {
+    // The style sheet colours the track up to the thumb from this.
+    const { value, min, max } = control as HTMLInputElement;
+    const fill = (Number(value) - Number(min)) / (Number(max) - Number(min));
+    control.style.setProperty('--fill', String(fill));
+  }
   const output = control.parentElement?.querySelector('output');
   if (output) output.value = describe(control.dataset.setting as Key, Number(control.value));
 }

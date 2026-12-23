@@ -17,7 +17,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::window::Color;
 use tauri::{
     generate_handler, AppHandle, Emitter, Manager, RunEvent, Theme, WebviewUrl,
-    WebviewWindowBuilder,
+    WebviewWindowBuilder, WindowEvent,
 };
 use tauri_plugin_notification::NotificationExt;
 use tokio::sync::{watch, Notify};
@@ -33,10 +33,8 @@ use crate::server::{self, Hub, Status};
 
 const WINDOW: &str = "main";
 const TRAY: &str = "main";
-const WINDOW_SIZE: (f64, f64) = (880.0, 640.0);
-const MIN_WINDOW_SIZE: (f64, f64) = (720.0, 480.0);
-/// The page's own background, so opening the window does not flash white.
-const BACKGROUND: Color = Color(0x21, 0x25, 0x2b, 0xff);
+const WINDOW_SIZE: (f64, f64) = (960.0, 680.0);
+const MIN_WINDOW_SIZE: (f64, f64) = (760.0, 560.0);
 /// How often the addresses are looked up while the window exists.
 const NETWORK_INTERVAL: Duration = Duration::from_secs(5);
 /// The window is sent the state at most this often.
@@ -219,14 +217,37 @@ fn open_window(app: &AppHandle) -> tauri::Result<()> {
         window.show()?;
         return window.set_focus();
     }
-    WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::default())
+    // No theme is set, so the title bar and the page follow the system's. The
+    // window shows before the page paints, so it stays hidden until it has the
+    // matching background.
+    let window = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::default())
         .title("PocketPad")
         .inner_size(WINDOW_SIZE.0, WINDOW_SIZE.1)
         .min_inner_size(MIN_WINDOW_SIZE.0, MIN_WINDOW_SIZE.1)
-        .theme(Some(Theme::Dark))
-        .background_color(BACKGROUND)
+        .visible(false)
         .build()?;
+    // Only looks: a failure must not keep the window from opening.
+    if let Ok(theme) = window.theme() {
+        let _ = window.set_background_color(Some(background(theme)));
+    }
+    let painted = window.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::ThemeChanged(theme) = event {
+            let _ = painted.set_background_color(Some(background(*theme)));
+        }
+    });
+    window.show()?;
+    // The window is open either way.
+    let _ = window.set_focus();
     Ok(())
+}
+
+/// The page's own background (`--window` in `style.css`).
+fn background(theme: Theme) -> Color {
+    match theme {
+        Theme::Dark => Color(0x20, 0x20, 0x20, 0xff),
+        _ => Color(0xf3, 0xf3, 0xf3, 0xff),
+    }
 }
 
 /// For event handlers: building a WebView inside one deadlocks on Windows.

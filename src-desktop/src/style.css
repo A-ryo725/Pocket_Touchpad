@@ -1,16 +1,88 @@
+/* The look of the Windows 11 Settings app, with the WinUI theme colours. */
 :root {
-  --ground: #21252b;
-  --side: #1b1e23;
-  --field: #2c313a;
-  --line: #3a404a;
-  --text: #e8ebef;
-  --muted: #9ea7b3;
-  --accent: #85b8dc;
-  --ok: #83c995;
-  --warn: #e6bc6c;
-  color-scheme: dark;
-  accent-color: var(--accent);
-  font: 13px/1.55 'Segoe UI', 'BIZ UDPGothic', 'Yu Gothic UI', 'Meiryo', sans-serif;
+  --window: #f3f3f3;
+  --card: #fbfbfb;
+  --stroke: rgb(0 0 0 / 5.78%);
+  --divider: rgb(0 0 0 / 8.03%);
+  --text: rgb(0 0 0 / 89.56%);
+  --text-2: rgb(0 0 0 / 60.63%);
+  --text-disabled: rgb(0 0 0 / 36.14%);
+  --accent: #005fb8;
+  --accent-hover: rgb(0 95 184 / 90%);
+  /* WinUI has 80%, which is under 4.5:1 with its white text. */
+  --accent-pressed: rgb(0 95 184 / 85%);
+  --on-accent: #fff;
+  --accent-disabled: rgb(0 0 0 / 21.69%);
+  --on-accent-disabled: #fff;
+  --accent-bottom: rgb(0 0 0 / 40%);
+  --control: rgb(255 255 255 / 70%);
+  --control-hover: rgb(249 249 249 / 50%);
+  --control-pressed: rgb(249 249 249 / 30%);
+  --control-top: rgb(0 0 0 / 5.78%);
+  --control-side: rgb(0 0 0 / 5.78%);
+  --control-bottom: rgb(0 0 0 / 16.22%);
+  --strong: rgb(0 0 0 / 44.58%);
+  --switch-off: rgb(0 0 0 / 2.41%);
+  --subtle-hover: rgb(0 0 0 / 3.73%);
+  --subtle-pressed: rgb(0 0 0 / 2.41%);
+  --thumb: #fff;
+  --input-active: #fff;
+  --flyout: #f9f9f9;
+  --dialog: #fff;
+  --dialog-footer: #f3f3f3;
+  --dialog-stroke: rgb(117 117 117 / 40%);
+  --scrollbar: rgb(0 0 0 / 44.58%);
+  --focus: rgb(0 0 0 / 89.56%);
+  --focus-inner: #fff;
+  --success: #0f7b0f;
+  --warning: #9d5d00;
+  --warning-ground: #fff4ce;
+  --error: #c42b1c;
+  --error-ground: #fde7e9;
+  color-scheme: light dark;
+  font: 14px/20px 'Segoe UI Variable Text', 'Segoe UI', 'Yu Gothic UI', 'Meiryo', sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --window: #202020;
+    --card: #2b2b2b;
+    --stroke: rgb(0 0 0 / 10%);
+    --divider: rgb(255 255 255 / 8.37%);
+    --text: #fff;
+    --text-2: rgb(255 255 255 / 78.6%);
+    --text-disabled: rgb(255 255 255 / 36.28%);
+    --accent: #60cdff;
+    --accent-hover: rgb(96 205 255 / 90%);
+    --accent-pressed: rgb(96 205 255 / 80%);
+    --on-accent: #000;
+    --accent-disabled: rgb(255 255 255 / 15.8%);
+    --on-accent-disabled: rgb(255 255 255 / 53%);
+    --accent-bottom: rgb(0 0 0 / 14%);
+    --control: rgb(255 255 255 / 6.05%);
+    --control-hover: rgb(255 255 255 / 8.37%);
+    --control-pressed: rgb(255 255 255 / 3.26%);
+    --control-top: rgb(255 255 255 / 9.3%);
+    --control-side: rgb(255 255 255 / 6.98%);
+    --control-bottom: rgb(255 255 255 / 6.98%);
+    --strong: rgb(255 255 255 / 54.42%);
+    --switch-off: rgb(0 0 0 / 10%);
+    --subtle-hover: rgb(255 255 255 / 6.05%);
+    --subtle-pressed: rgb(255 255 255 / 4.19%);
+    --thumb: #454545;
+    --input-active: #1f1f1f;
+    --flyout: #2c2c2c;
+    --dialog: #2b2b2b;
+    --dialog-footer: #202020;
+    --scrollbar: rgb(255 255 255 / 54.42%);
+    --focus: #fff;
+    --focus-inner: rgb(0 0 0 / 70%);
+    --success: #6ccb5f;
+    --warning: #fce100;
+    --warning-ground: #433519;
+    --error: #ff99a4;
+    --error-ground: #442726;
+  }
 }
 
 * {
@@ -23,10 +95,14 @@
 
 body {
   display: grid;
-  grid-template-columns: 304px minmax(0, 1fr);
+  /* The pane: a 245px QR, its padding, its border and the margin beside it. */
+  grid-template:
+    'notices connection' auto
+    'main connection' minmax(0, 1fr)
+    / minmax(0, 1fr) 299px;
   height: 100vh;
   margin: 0;
-  background: var(--ground);
+  background: var(--window);
   color: var(--text);
   user-select: none;
   /* Japanese lines break between phrases where the WebView can. */
@@ -35,76 +111,301 @@ body {
 
 h1,
 h2,
-p {
+p,
+dl,
+dd {
   margin: 0;
 }
 
-h2,
+h1,
+#status,
+dialog h2 {
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 28px;
+}
+
+#shortcuts h2,
 legend {
   padding: 0;
-  font-size: 15px;
-  font-weight: 700;
+  font-size: 14px;
+  font-weight: 600;
 }
 
 small {
   display: block;
-  color: var(--muted);
+  color: var(--text-2);
   font-size: 12px;
+  line-height: 16px;
 }
+
+.sprite {
+  position: absolute;
+  width: 0;
+  height: 0;
+}
+
+.icon {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+  box-shadow: 0 0 0 1px var(--focus-inner);
+}
+
+/* Controls */
 
 button,
 select,
 input:not([type]) {
-  min-height: 30px;
-  border: 1px solid var(--line);
+  min-height: 32px;
+  margin: 0;
+  border: 1px solid var(--control-side);
+  border-top-color: var(--control-top);
+  border-bottom-color: var(--control-bottom);
   border-radius: 4px;
-  background: var(--field);
+  background: var(--control);
   color: inherit;
   font: inherit;
+  transition: background-color 83ms;
 }
 
 button {
-  padding: 2px 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 4px 12px;
+
+  & .icon {
+    width: 16px;
+    height: 16px;
+  }
 
   &:hover:enabled {
-    border-color: var(--muted);
+    background: var(--control-hover);
+  }
+
+  &:active:enabled {
+    border-color: var(--control-side);
+    background: var(--control-pressed);
+    color: var(--text-2);
   }
 
   &:disabled {
-    opacity: 0.4;
+    border-color: var(--control-side);
+    color: var(--text-disabled);
   }
 
   &.primary {
-    border-color: var(--accent);
+    border-color: rgb(255 255 255 / 8%);
+    border-bottom-color: var(--accent-bottom);
     background: var(--accent);
-    color: var(--side);
-    font-weight: 700;
+    color: var(--on-accent);
+
+    &:hover:enabled {
+      background: var(--accent-hover);
+    }
+
+    &:active:enabled {
+      border-bottom-color: transparent;
+      background: var(--accent-pressed);
+    }
+
+    &:disabled {
+      border-color: transparent;
+      background: var(--accent-disabled);
+      color: var(--on-accent-disabled);
+    }
+  }
+
+  /* A button that shows only its icon until the pointer is on it. */
+  &.quiet {
+    width: 32px;
+    padding: 0;
+    border-color: transparent;
+    background: transparent;
+
+    &:hover:enabled {
+      background: var(--subtle-hover);
+    }
+
+    &:active:enabled {
+      background: var(--subtle-pressed);
+    }
   }
 }
 
-select,
+.combo {
+  display: inline-grid;
+  align-items: center;
+
+  & select {
+    grid-area: 1 / 1;
+    appearance: none;
+    width: 100%;
+    min-width: 0;
+    padding: 4px 32px 4px 11px;
+    text-overflow: ellipsis;
+
+    &:hover {
+      background: var(--control-hover);
+    }
+  }
+
+  & .chevron {
+    grid-area: 1 / 1;
+    justify-self: end;
+    width: 12px;
+    height: 12px;
+    margin-right: 11px;
+    color: var(--text-2);
+    pointer-events: none;
+  }
+}
+
+option {
+  background: var(--flyout);
+  color: var(--text);
+}
+
 input:not([type]) {
   width: 100%;
-  padding: 2px 6px;
+  padding: 4px 10px;
+  border-bottom-color: var(--strong);
+
+  &:focus {
+    border-bottom-color: var(--accent);
+    outline: none;
+    background: var(--input-active);
+    box-shadow: inset 0 -1px 0 var(--accent);
+  }
 }
 
-:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+input[type='range'] {
+  appearance: none;
+  height: 32px;
+  margin: 0;
+  border-radius: 4px;
+  background: transparent;
+
+  &::-webkit-slider-runnable-track {
+    height: 4px;
+    border-radius: 2px;
+    background: linear-gradient(
+      to right,
+      var(--accent) calc(10px + (100% - 20px) * var(--fill, 0.5)),
+      var(--strong) 0
+    );
+  }
+
+  /* The ring is the border, so the dot inside grows as the ring thins. */
+  &::-webkit-slider-thumb {
+    appearance: none;
+    width: 20px;
+    height: 20px;
+    margin-top: -8px;
+    border: 4px solid var(--thumb);
+    border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 0 1px var(--control-bottom);
+    transition: border-width 83ms;
+  }
+
+  &:hover::-webkit-slider-thumb {
+    border-width: 3px;
+  }
+
+  &:active::-webkit-slider-thumb {
+    border-width: 5px;
+  }
 }
 
-.field {
-  display: grid;
-  gap: 4px;
+input[role='switch'] {
+  appearance: none;
+  position: relative;
+  flex: none;
+  width: 40px;
+  height: 20px;
+  margin: 0;
+  border: 1px solid var(--strong);
+  border-radius: 10px;
+  background: var(--switch-off);
+  transition: background-color 83ms;
+
+  &::before {
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 12px;
+    height: 12px;
+    border-radius: 7px;
+    background: var(--text-2);
+    content: '';
+    transition:
+      top 167ms,
+      left 167ms,
+      width 167ms,
+      height 167ms;
+  }
+
+  &:hover::before {
+    top: 2px;
+    left: 2px;
+    width: 14px;
+    height: 14px;
+  }
+
+  &:active::before {
+    width: 17px;
+  }
+
+  &:checked {
+    border-color: var(--accent);
+    background: var(--accent);
+
+    &::before {
+      left: 23px;
+      background: var(--on-accent);
+    }
+
+    &:hover {
+      background: var(--accent-hover);
+
+      &::before {
+        left: 22px;
+      }
+    }
+
+    &:active::before {
+      left: 19px;
+    }
+  }
 }
+
+/* Connection pane */
 
 #connection {
+  grid-area: connection;
   display: flex;
   flex-direction: column;
   gap: 10px;
+  margin: 12px 12px 12px 0;
   overflow-y: auto;
-  padding: 24px;
-  background: var(--side);
+  padding: 20px;
+  border: 1px solid var(--stroke);
+  border-radius: 8px;
+  background: var(--card);
+  scrollbar-width: thin;
 
   & > * {
     flex: none;
@@ -113,56 +414,69 @@ input:not([type]) {
 
 #code {
   display: grid;
-  width: 256px;
-  aspect-ratio: 1;
+  min-height: 245px;
   place-items: center;
 }
 
+/* 49 modules with the quiet zone: 5px each, so every one is as wide. */
 #qr {
-  width: 100%;
-  border-radius: 6px;
+  width: 245px;
+  border-radius: 4px;
   background: #fff;
+  outline: 1px solid var(--divider);
 }
 
 #problem {
-  align-self: stretch;
-  justify-self: stretch;
   display: grid;
   align-content: center;
+  justify-self: stretch;
+  align-self: stretch;
+  justify-items: start;
   gap: 8px;
-  padding: 20px;
-  border: 1px solid var(--warn);
-  border-radius: 6px;
+  padding: 16px;
+  border: 1px solid var(--stroke);
+  border-radius: 4px;
+  background: var(--error-ground);
   overflow-wrap: anywhere;
 
+  & .icon {
+    color: var(--error);
+  }
+
   & strong {
-    color: var(--warn);
-    font-size: 15px;
+    font-weight: 600;
   }
 }
 
 #status {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   margin-top: 4px;
-  font-size: 17px;
 
   &::before {
+    flex: none;
     width: 10px;
     height: 10px;
-    border: 2px solid var(--muted);
+    border: 2px solid var(--strong);
     border-radius: 50%;
     content: '';
   }
 
   &.connected::before {
-    border-color: var(--ok);
-    background: var(--ok);
+    border-color: var(--success);
+    background: var(--success);
+  }
+
+  &.failed::before {
+    border-color: var(--error);
+    background: var(--error);
   }
 }
 
 #hint {
+  margin-top: -8px;
+  color: var(--text-2);
   white-space: pre-line;
 }
 
@@ -172,171 +486,432 @@ input:not([type]) {
 }
 
 #url {
-  color: var(--muted);
-  font: 11px/1.5 'Cascadia Mono', Consolas, monospace;
+  color: var(--text-2);
+  font: 12px/16px 'Cascadia Mono', Consolas, monospace;
   overflow-wrap: anywhere;
   user-select: text;
+  word-break: normal;
 }
 
 #rtt {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 8px 0;
+  border-block: 1px solid var(--divider);
   font-variant-numeric: tabular-nums;
+
+  & dt {
+    color: var(--text-2);
+    font-size: 12px;
+    line-height: 16px;
+  }
+
+  & dd {
+    font-size: 20px;
+    font-weight: 600;
+    line-height: 28px;
+  }
+}
+
+.field {
+  display: grid;
+  gap: 4px;
+}
+
+#regenerate {
+  width: 100%;
 }
 
 .note {
   margin-top: auto;
-  color: var(--muted);
+  color: var(--text-2);
   font-size: 12px;
+  line-height: 16px;
+}
+
+/* Settings */
+
+/* Outside the scrolling part: a failed save must not be missed. */
+#notices {
+  grid-area: notices;
+  padding: 0 24px;
+
+  & p {
+    display: flex;
+    gap: 12px;
+    max-width: 720px;
+    margin: 12px auto 0;
+    padding: 12px 16px;
+    border: 1px solid var(--stroke);
+    border-radius: 4px;
+    overflow-wrap: anywhere;
+  }
+
+  & .warning {
+    background: var(--warning-ground);
+
+    & .icon {
+      color: var(--warning);
+    }
+  }
+
+  & .error {
+    background: var(--error-ground);
+
+    & .icon {
+      color: var(--error);
+    }
+  }
 }
 
 main {
+  grid-area: main;
   overflow-y: auto;
-  padding: 0 28px 32px;
-}
+  padding: 12px 24px 32px;
+  scrollbar-color: var(--scrollbar) transparent;
+  scrollbar-width: thin;
 
-/* In view wherever the pane is scrolled to: a failed save must not be missed. */
-#notices {
-  display: flow-root;
-  position: sticky;
-  z-index: 1;
-  top: 0;
-  padding-top: 24px;
-  background: var(--ground);
-}
-
-#notices p {
-  margin-bottom: 16px;
-  padding: 8px 12px;
-  border: 1px solid var(--warn);
-  border-radius: 4px;
-  color: var(--warn);
-  overflow-wrap: anywhere;
-}
-
-main > *,
-#settings {
-  max-width: 560px;
+  & > * {
+    max-width: 720px;
+    margin-inline: auto;
+  }
 }
 
 fieldset {
   display: grid;
-  gap: 10px;
-  margin: 0 0 20px;
-  padding: 0 0 20px;
+  gap: 2px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
   border: 0;
-  border-bottom: 1px solid var(--line);
+}
+
+/* A legend ignores its own top margin, so the space goes above the group. */
+fieldset {
+  margin-top: 16px;
+}
+
+fieldset + fieldset {
+  margin-top: 24px;
 }
 
 legend {
-  margin-bottom: 12px;
+  margin-bottom: 8px;
 }
 
-.slider,
-.choice {
-  display: grid;
-  grid-template-columns: 112px minmax(0, 1fr) 44px;
+#shortcuts h2 {
+  margin-block: 24px 8px;
+}
+
+.card {
+  display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 16px;
+  min-height: 60px;
+  padding: 8px 16px;
+  border: 1px solid var(--stroke);
+  border-radius: 4px;
+  background: var(--card);
+}
+
+.text {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Columns that do not depend on the name, so the tracks line up. */
+.card.slider {
+  display: grid;
+  grid-template-columns: 20px minmax(8em, 1fr) minmax(96px, 200px) 40px;
 
   & input {
     width: 100%;
-    margin: 0;
   }
 
   & output {
-    color: var(--muted);
     font-variant-numeric: tabular-nums;
     text-align: right;
   }
 }
 
-.choice select {
+.choice .combo {
+  flex: none;
   width: 160px;
 }
 
-.check {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
+/* オン or オフ, to the left of its switch as in Windows. */
+.state {
+  order: 1;
+  min-width: 28px;
+  margin-right: -4px;
+  text-align: right;
 
-  & input {
-    width: 15px;
-    height: 15px;
-    margin: 2px 0 0;
+  &::before {
+    content: 'オフ';
   }
 }
 
-#shortcuts {
-  display: grid;
-  gap: 8px;
+.toggle {
+  & input {
+    order: 2;
+  }
+
+  & input:checked + .state::before {
+    content: 'オン';
+  }
 }
 
 #shortcut-list {
-  margin: 0;
+  margin-block: 0;
   padding: 0;
+  border: 1px solid var(--stroke);
+  border-radius: 4px;
+  background: var(--card);
   list-style: none;
+
+  &:empty {
+    display: none;
+  }
 
   & li {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
     align-items: center;
-    gap: 8px;
-    padding: 4px 0;
-    border-bottom: 1px solid var(--line);
+    gap: 12px;
+    min-height: 48px;
+    padding: 6px 8px 6px 16px;
+  }
+
+  & li + li {
+    border-top: 1px solid var(--divider);
   }
 
   & span {
     overflow-wrap: anywhere;
   }
 
-  & kbd {
-    color: var(--muted);
-    font: inherit;
+  & p {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
   }
 
   & div {
     display: flex;
-    gap: 4px;
-  }
-
-  & button {
-    min-height: 26px;
-    padding: 0 8px;
   }
 }
 
-.actions {
+kbd {
+  min-width: 26px;
+  padding: 1px 7px;
+  border: 1px solid var(--control-side);
+  border-bottom: 2px solid var(--control-bottom);
+  border-radius: 4px;
+  background: var(--control);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  text-align: center;
+}
+
+#shortcuts .actions {
   display: flex;
   gap: 8px;
+  margin-top: 8px;
 }
 
+/* Dialogs */
+
 dialog {
-  width: min(360px, calc(100vw - 32px));
-  padding: 20px;
-  border: 1px solid var(--line);
+  width: min(420px, calc(100vw - 32px));
+  padding: 0;
+  overflow: auto;
+  border: 1px solid var(--dialog-stroke);
   border-radius: 8px;
-  background: var(--ground);
+  background: var(--dialog);
+  box-shadow: 0 32px 64px rgb(0 0 0 / 28%);
   color: inherit;
 
   &::backdrop {
-    background: rgb(0 0 0 / 60%);
+    background: rgb(0 0 0 / 30%);
   }
 
-  & form {
+  & .content {
     display: grid;
-    gap: 14px;
+    gap: 16px;
+    padding: 24px;
   }
 
   & .actions {
-    justify-content: flex-end;
+    display: grid;
+    grid-auto-columns: 1fr;
+    grid-auto-flow: column;
+    gap: 8px;
+    padding: 24px;
+    border-top: 1px solid var(--stroke);
+    background: var(--dialog-footer);
   }
+}
+
+#confirm-reset .content {
+  gap: 12px;
 }
 
 /* Kept open so the dialog does not move when a hint appears. */
 #record-hint {
-  min-height: 1.55em;
+  min-height: 16px;
+  margin-bottom: -8px;
 }
 
-#record.recording {
-  border-color: var(--accent);
-  color: var(--accent);
+#record {
+  min-height: 40px;
+
+  &.recording {
+    border-color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent);
+    color: var(--accent);
+  }
+}
+
+/* The window cannot be made this narrow; this is for large text. */
+@media (width < 740px) {
+  body {
+    display: block;
+    height: auto;
+  }
+
+  #notices {
+    position: sticky;
+    z-index: 1;
+    top: 0;
+    background: var(--window);
+  }
+
+  #connection {
+    width: min(299px, calc(100% - 24px));
+    margin: 12px auto;
+    overflow: visible;
+  }
+
+  #code {
+    min-height: 0;
+  }
+
+  #qr {
+    max-width: 100%;
+  }
+
+  main {
+    overflow: visible;
+  }
+}
+
+/* Room for the whole pane in the smallest window. */
+@media (height < 640px) {
+  #connection {
+    gap: 8px;
+    margin-block: 8px;
+    padding-block: 12px;
+  }
+
+  /* 4.5px a module; still whole pixels at 200%. */
+  #code {
+    min-height: 221px;
+  }
+
+  #qr {
+    width: 221px;
+  }
+
+  #rtt {
+    padding-block: 4px;
+
+    & dd {
+      font-size: 14px;
+      line-height: 20px;
+    }
+  }
+
+  /* The phone is already there, so the pane has more to show. */
+  #status.connected ~ .note {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::-webkit-slider-thumb {
+    transition: none !important;
+  }
+}
+
+/* High contrast: the drawn controls need the system colours named. */
+@media (forced-colors: active) {
+  input[type='range'],
+  input[role='switch'],
+  #status::before {
+    forced-color-adjust: none;
+  }
+
+  input[type='range'] {
+    &::-webkit-slider-runnable-track {
+      background: linear-gradient(
+        to right,
+        Highlight calc(10px + (100% - 20px) * var(--fill, 0.5)),
+        CanvasText 0
+      );
+    }
+
+    &::-webkit-slider-thumb {
+      border-color: ButtonFace;
+      /* Highlight may be see-through, and the track lies behind. */
+      background: linear-gradient(Highlight 0 0), ButtonFace;
+      box-shadow: 0 0 0 1px ButtonText;
+    }
+  }
+
+  input[role='switch'] {
+    border-color: ButtonText;
+    background: ButtonFace;
+
+    &::before {
+      background: ButtonText;
+    }
+
+    &:checked,
+    &:checked:hover {
+      border-color: Highlight;
+      background: Highlight;
+
+      &::before {
+        background: HighlightText;
+      }
+    }
+  }
+
+  #status {
+    &::before {
+      border-color: CanvasText;
+    }
+
+    &.connected::before,
+    &.failed::before {
+      border-color: CanvasText;
+      background: CanvasText;
+    }
+  }
+
+  :focus-visible,
+  input:not([type]):focus {
+    outline: 2px solid Highlight;
+  }
+
+  .combo .chevron {
+    color: ButtonText;
+  }
+
+  kbd {
+    border-color: CanvasText;
+  }
 }

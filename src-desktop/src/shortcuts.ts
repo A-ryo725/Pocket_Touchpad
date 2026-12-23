@@ -69,11 +69,16 @@ export function fromKeyboardEvent(event: Pressed): Combo | null {
   return { modifiers: heldModifiers(event), key: event.code };
 }
 
-export function format(combo: Combo, os: Os): string {
+/** The name on each key of the combination. */
+export function keyNames(combo: Combo, os: Os): string[] {
   return [
     ...combo.modifiers.map((m) => MODIFIER_NAMES[os][m]),
     KEY_NAMES.get(combo.key) ?? combo.key,
-  ].join(' + ');
+  ];
+}
+
+export function format(combo: Combo, os: Os): string {
+  return keyNames(combo, os).join(' + ');
 }
 
 /** A name for a shortcut the user did not name. */
