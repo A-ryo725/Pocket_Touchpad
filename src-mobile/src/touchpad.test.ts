@@ -348,6 +348,79 @@ describe('one of two fingers leaves before scrolling', () => {
   });
 });
 
+describe('a third finger that leaves before anything moves', () => {
+  const third = () => {
+    twoFingers(0);
+    pad.down(3, 220, 200, 10);
+  };
+
+  it('leaves two fingers scrolling', () => {
+    third();
+    pad.up(3, 30);
+    pad.move(1, 100, 210, 40);
+    pad.move(2, 160, 210, 40);
+    expect(total('scroll')).toEqual([0, 10]);
+    expect(events.every((e) => e[0] === 'scroll')).toBe(true);
+  });
+
+  it('gives the cursor to the last finger when the others leave too', () => {
+    third();
+    pad.up(1, 30);
+    pad.up(2, 40);
+    pad.move(3, 230, 200, 50);
+    expect(events).toEqual([['move', 10, 0]]);
+  });
+
+  it('does the same when it is cancelled', () => {
+    third();
+    pad.cancel(3, 30);
+    pad.up(2, 40);
+    pad.move(1, 110, 200, 50);
+    expect(events).toEqual([['move', 10, 0]]);
+  });
+
+  it('measures the threshold again from where the fingers are', () => {
+    third();
+    pad.move(1, 103, 200, 20);
+    pad.up(3, 30);
+    pad.up(2, 40);
+    pad.move(1, 106, 200, 50);
+    expect(events).toEqual([]);
+    pad.move(1, 107, 200, 60);
+    expect(events).toEqual([['move', 4, 0]]);
+  });
+
+  it('still middle clicks a staggered three finger tap', () => {
+    third();
+    pad.up(1, 60);
+    pad.up(3, 90);
+    pad.up(2, 150);
+    pad.tick(1000);
+    expect(events).toEqual([['button', Button.Middle, ButtonState.Click]]);
+  });
+
+  it('does not bring motion back after four fingers', () => {
+    third();
+    pad.down(4, 280, 200, 20);
+    pad.up(4, 30);
+    pad.up(3, 40);
+    pad.up(2, 50);
+    pad.move(1, 140, 200, 60);
+    expect(events).toEqual([]);
+  });
+
+  it('does not restart a scroll it interrupted', () => {
+    twoFingers(0);
+    const end = flick(0, 2);
+    pad.down(3, 220, 200, end);
+    pad.up(3, end + 10);
+    events = [];
+    pad.move(1, 100, 260, end + 20);
+    pad.move(2, 160, 260, end + 20);
+    expect(events).toEqual([]);
+  });
+});
+
 describe('a touch that stops inertia', () => {
   let t: number;
 

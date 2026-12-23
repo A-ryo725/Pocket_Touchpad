@@ -35,7 +35,8 @@ export function createUi(actions: UiActions) {
   for (const element of zone.querySelectorAll('button')) {
     const button = element.dataset.button === 'right' ? Button.Right : Button.Left;
     element.addEventListener('pointerdown', (event) => {
-      if (!isHeld(button)) actions.press(button);
+      // Every finger presses: the first may have landed while disconnected.
+      actions.press(button);
       hold(event, element, button);
     });
   }

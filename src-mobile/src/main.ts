@@ -46,8 +46,7 @@ const machine = new TouchpadMachine({
   move: (dx, dy) => sender.move(dx, dy),
   scroll: (dx, dy) => sender.scroll(dx, dy),
   button(button, state) {
-    arbiter.set('pad', button, state);
-    if (state !== ButtonState.Up) vibrate();
+    if (arbiter.set('pad', button, state) && state !== ButtonState.Up) vibrate();
   },
   dragStart: vibrate,
 });
@@ -60,8 +59,7 @@ const ui = createUi({
   },
   press(button) {
     machine.stopInertia();
-    arbiter.set('zone', button, ButtonState.Down);
-    vibrate();
+    if (arbiter.set('zone', button, ButtonState.Down)) vibrate();
   },
   release: (button) => arbiter.set('zone', button, ButtonState.Up),
 });
