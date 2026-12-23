@@ -56,6 +56,10 @@ export function createUi(actions: UiActions) {
   }
 
   return {
+    /** Gives up one pointer, releasing what only it held. */
+    lift(pointerId: number) {
+      lift({ pointerId });
+    },
     /** The pointers held now; the function returned lifts those still held. */
     snapshot() {
       const taken = [...held];

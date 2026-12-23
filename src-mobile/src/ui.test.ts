@@ -97,6 +97,17 @@ describe('a lift that never arrived', () => {
     expect(calls).toEqual(['press', 'press', 'release']);
   });
 
+  it('can be given up for one pointer, as when it turns out to be a palm', () => {
+    left.dispatchEvent(pointer('pointerdown', 1));
+    left.dispatchEvent(pointer('pointerdown', 2));
+    ui.lift(1);
+    expect(calls).toEqual(['press', 'press']);
+    ui.lift(2);
+    ui.lift(3);
+    expect(calls).toEqual(['press', 'press', 'release']);
+    expect(left.classes.has('pressed')).toBe(false);
+  });
+
   it('keeps a new pointer under an old id', () => {
     left.dispatchEvent(pointer('pointerdown', 1));
     const release = ui.snapshot();

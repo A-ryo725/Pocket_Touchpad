@@ -45,6 +45,7 @@ export interface Settings {
   haptics: boolean;
   swipeNavigation: boolean;
   pinchZoom: boolean;
+  palmRejection: 'auto' | 'on' | 'off';
   gestures: Gestures;
   shortcuts: Shortcut[];
   preferredIp: string | null;

@@ -61,6 +61,12 @@ export interface GestureTuning {
   lostLiftMs: number;
   /** Length of the haptic pulse. */
   vibrateMs: number;
+  /** A touch whose longer side is this many px or more is a resting palm. */
+  palmContactPx: number;
+  /** Left to itself, the page looks for palms on screens this wide both ways. */
+  palmMinScreenPx: number;
+  /** How far apart a pointer event and its touch event may put one finger. */
+  palmMatchPx: number;
 }
 
 export const defaultTuning: GestureTuning = {
@@ -89,6 +95,9 @@ export const defaultTuning: GestureTuning = {
   tickMs: 8,
   lostLiftMs: 50,
   vibrateMs: 10,
+  palmContactPx: 60,
+  palmMinScreenPx: 600,
+  palmMatchPx: 10,
 };
 
 /**

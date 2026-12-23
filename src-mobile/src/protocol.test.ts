@@ -82,6 +82,7 @@ describe('parseConfig', () => {
     haptics: true,
     swipeNavigation: false,
     pinchZoom: true,
+    palmRejection: 'auto',
     gestures: [1, 5],
     shortcuts: [{ id: 3, label: 'コピー' }],
     paused: false,
@@ -91,6 +92,9 @@ describe('parseConfig', () => {
   it('reads a config frame without its type', () => {
     expect(parseConfig(frame())).toEqual(config);
     expect(parseConfig(frame({ paused: true }))).toEqual({ ...config, paused: true });
+    for (const palmRejection of ['on', 'off']) {
+      expect(parseConfig(frame({ palmRejection }))).toEqual({ ...config, palmRejection });
+    }
   });
 
   it('returns null for malformed input', () => {
@@ -104,6 +108,8 @@ describe('parseConfig', () => {
     expect(parseConfig(frame({ swipeNavigation: undefined }))).toBeNull();
     expect(parseConfig(frame({ pinchZoom: undefined }))).toBeNull();
     expect(parseConfig(frame({ paused: undefined }))).toBeNull();
+    expect(parseConfig(frame({ palmRejection: undefined }))).toBeNull();
+    expect(parseConfig(frame({ palmRejection: true }))).toBeNull();
     expect(parseConfig(frame({ gestures: undefined }))).toBeNull();
     expect(parseConfig(frame({ gestures: ['1'] }))).toBeNull();
     expect(parseConfig(frame({ orientation: 'sideways' }))).toBeNull();

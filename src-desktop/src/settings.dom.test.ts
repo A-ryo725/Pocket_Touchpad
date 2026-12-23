@@ -38,6 +38,21 @@ it('keeps the filled part of a slider under its thumb', () => {
   expect(fill()).toBe(1);
 });
 
+it('chooses when a resting palm is ignored', () => {
+  const form = document.getElementById('settings') as HTMLFormElement;
+  const palm = form.querySelector<HTMLSelectElement>('[data-setting="palmRejection"]')!;
+  const changes: Partial<Settings>[] = [];
+  bindControls(form, (patch) => changes.push(patch));
+
+  showSettings(form, { palmRejection: 'auto' } as Settings);
+  expect(palm.value).toBe('auto');
+  expect([...palm.options].map((o) => o.value)).toEqual(['auto', 'on', 'off']);
+  expect(palm.closest('fieldset')!.querySelector('legend')!.textContent).toBe('操作感');
+  palm.value = 'off';
+  palm.dispatchEvent(new Event('input'));
+  expect(changes.at(-1)).toEqual({ palmRejection: 'off' });
+});
+
 it('switches pinch to zoom', () => {
   const form = document.getElementById('settings') as HTMLFormElement;
   const pinch = form.querySelector<HTMLInputElement>('[data-setting="pinchZoom"]')!;

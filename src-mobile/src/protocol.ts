@@ -82,6 +82,9 @@ export interface Shortcut {
   label: string;
 }
 
+/** `auto` ignores palms on a tablet's screen only. */
+export type PalmRejection = 'auto' | 'on' | 'off';
+
 export interface ClientConfig {
   showButtons: boolean;
   showShortcutBar: boolean;
@@ -92,6 +95,7 @@ export interface ClientConfig {
   haptics: boolean;
   swipeNavigation: boolean;
   pinchZoom: boolean;
+  palmRejection: PalmRejection;
   /** The three finger gestures the PC has something to do for. */
   gestures: Gesture[];
   shortcuts: Shortcut[];
@@ -122,6 +126,7 @@ export function parseConfig(text: string): ClientConfig | null {
     flags.every((key) => typeof config[key] === 'boolean') &&
     ['top', 'bottom'].includes(config.shortcutBarPosition) &&
     ['auto', 'portrait', 'landscape'].includes(config.orientation) &&
+    ['auto', 'on', 'off'].includes(config.palmRejection) &&
     Array.isArray(config.gestures) &&
     config.gestures.every((g: any) => typeof g === 'number') &&
     Array.isArray(config.shortcuts) &&

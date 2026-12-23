@@ -1,6 +1,7 @@
 import { ButtonArbiter } from './buttons';
 import { Connection, Sender, checkAuth, clientId } from './connection';
 import { lostLiftCheck } from './lifts';
+import { createPalmFilter } from './palm';
 import { ButtonState, type ClientConfig } from './protocol';
 import { TouchpadMachine, defaultTuning } from './touchpad';
 import { createUi } from './ui';
@@ -26,6 +27,7 @@ const link = new Connection(
         arbiter.clear();
       }
       machine.setOptions(next);
+      palms.setMode(next.palmRejection);
       ui.apply(next);
       lockOrientation();
     },
@@ -93,6 +95,23 @@ function pump() {
   }, defaultTuning.tickMs);
 }
 
+/** A touch that has turned out to be a palm lets go of whatever it was doing. */
+const palms = createPalmFilter((pointerId) => {
+  machine.cancel(pointerId, performance.now());
+  ui.lift(pointerId);
+  pump();
+}, screen);
+
+// Ahead of the pad's and the buttons' own listeners, which never hear of a touch
+// that lands as a palm; what follows from it they do not know, and ignore.
+addEventListener('pointerdown', (e) => palms.down(e) || e.stopPropagation(), true);
+addEventListener('pointermove', (e) => palms.move(e), true);
+addEventListener('pointerup', (e) => palms.up(e), true);
+addEventListener('pointercancel', (e) => palms.up(e), true);
+for (const type of ['touchstart', 'touchmove'] as const) {
+  addEventListener(type, (e) => palms.touch(e.changedTouches), { capture: true, passive: true });
+}
+
 const pad = document.getElementById('pad')!;
 pad.addEventListener('pointerdown', (e) => {
   pad.setPointerCapture(e.pointerId);
@@ -117,7 +136,7 @@ const lostLifts = lostLiftCheck(
 );
 for (const type of ['touchend', 'touchcancel'] as const) {
   addEventListener(type, (e) => {
-    if (e.touches.length === 0) lostLifts.touchesEnded();
+    if (palms.touchesEnded(e.changedTouches, e.touches)) lostLifts.touchesEnded();
   });
 }
 

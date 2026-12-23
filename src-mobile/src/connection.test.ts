@@ -285,6 +285,7 @@ describe('Connection', () => {
         haptics: true,
         swipeNavigation: true,
         pinchZoom: true,
+        palmRejection: 'auto',
         gestures: [1, 2, 3, 4, 5],
         shortcuts: [],
         paused: false,

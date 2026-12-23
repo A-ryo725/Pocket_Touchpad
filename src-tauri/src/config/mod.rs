@@ -34,6 +34,16 @@ pub enum Orientation {
     Landscape,
 }
 
+/// Whether the phone ignores touches as broad as a resting palm. `Auto` leaves
+/// it to the phone, which does so on a tablet's screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PalmRejection {
+    Auto,
+    On,
+    Off,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -51,6 +61,7 @@ pub struct Settings {
     /// A quick sideways swipe of two fingers goes back or forward.
     pub swipe_navigation: bool,
     pub pinch_zoom: bool,
+    pub palm_rejection: PalmRejection,
     /// What three fingers do.
     pub gestures: Gestures,
     pub shortcuts: Vec<Shortcut>,
@@ -74,6 +85,7 @@ impl Default for Settings {
             haptics: true,
             swipe_navigation: true,
             pinch_zoom: true,
+            palm_rejection: PalmRejection::Auto,
             gestures: Gestures::default(),
             shortcuts: default_shortcuts(TargetOs::current()),
             preferred_ip: None,
@@ -140,6 +152,7 @@ impl Settings {
             haptics: self.haptics,
             swipe_navigation: self.swipe_navigation,
             pinch_zoom: self.pinch_zoom,
+            palm_rejection: self.palm_rejection,
             gestures: Gesture::ALL
                 .into_iter()
                 .filter(|&g| *self.gestures.get(g) != Action::Nothing)
@@ -182,6 +195,7 @@ struct ClientConfig<'a> {
     haptics: bool,
     swipe_navigation: bool,
     pinch_zoom: bool,
+    palm_rejection: PalmRejection,
     /// The ids of the gestures that do something.
     gestures: Vec<u8>,
     shortcuts: Vec<ClientShortcut<'a>>,
@@ -319,6 +333,7 @@ mod tests {
             haptics: false,
             swipe_navigation: false,
             pinch_zoom: false,
+            palm_rejection: PalmRejection::Off,
             gestures: Gestures {
                 swipe_up: Action::Nothing,
                 swipe_down: Action::MiddleClick,
@@ -380,6 +395,7 @@ mod tests {
         assert_eq!(value["shortcutBarPosition"], json!("top"));
         assert_eq!(value["orientation"], json!("landscape"));
         assert_eq!(value["preferredIp"], json!("192.168.1.20"));
+        assert_eq!(value["palmRejection"], json!("off"));
         assert_eq!(
             value["shortcuts"][0],
             json!({"id": 3, "label": "閉じる", "modifiers": ["primary"], "key": "KeyW"})
@@ -430,6 +446,39 @@ mod tests {
         };
         assert_eq!(SettingsStore::load(&path).1, expected);
         assert_eq!(dir.files(), ["settings.json"]);
+    }
+
+    #[test]
+    fn a_file_from_before_palm_rejection_takes_auto() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        let mut older = serde_json::to_value(changed()).unwrap();
+        older.as_object_mut().unwrap().remove("palmRejection");
+        fs::write(&path, older.to_string()).unwrap();
+        let expected = Settings {
+            palm_rejection: PalmRejection::Auto,
+            ..changed()
+        };
+        assert_eq!(SettingsStore::load(&path).1, expected);
+        assert_eq!(dir.files(), ["settings.json"]);
+    }
+
+    #[test]
+    fn palm_rejection_is_auto_by_default_and_named_in_lower_case() {
+        assert_eq!(Settings::default().palm_rejection, PalmRejection::Auto);
+        for (value, name) in [
+            (PalmRejection::Auto, "auto"),
+            (PalmRejection::On, "on"),
+            (PalmRejection::Off, "off"),
+        ] {
+            let settings = Settings {
+                palm_rejection: value,
+                ..Settings::default()
+            };
+            let text = settings.client_config_json(false);
+            let sent: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(sent["palmRejection"], json!(name));
+        }
     }
 
     /// Loads `changed()` with its gestures replaced.
@@ -693,6 +742,7 @@ mod tests {
                 "haptics": false,
                 "swipeNavigation": false,
                 "pinchZoom": false,
+                "palmRejection": "off",
                 "gestures": [2, 3],
                 "shortcuts": [{"id": 3, "label": "閉じる"}],
                 "paused": false,
