@@ -479,7 +479,7 @@ describe('stopInertia', () => {
     pad.tick(t + 16);
     expect(events).toEqual([]);
     expect(pad.needsTick()).toBe(false);
-    tap(t + 30, 3);
+    tap(t + defaultTuning.scrollTapGuardMs, 3);
     expect(events).toEqual([down]);
   });
 });
@@ -644,5 +644,242 @@ describe('glide', () => {
     const t = swipe(1.5);
     lift(t + 100);
     expect(pad.needsTick()).toBe(false);
+  });
+});
+
+describe('no click around a scroll', () => {
+  const guard = defaultTuning.scrollTapGuardMs;
+
+  /** Scrolls, then rests before lifting, so nothing glides. Returns the lift time. */
+  function scrollStroke(t = 0) {
+    twoFingers(t);
+    const lifted = flick(t) + 100;
+    pad.up(1, lifted);
+    pad.up(2, lifted);
+    return lifted;
+  }
+
+  /** Flicks and lets the glide end; returns the time of its last step. */
+  function glideOut() {
+    twoFingers(0);
+    let t = flick(0);
+    pad.up(1, t);
+    pad.up(2, t);
+    while (pad.needsTick()) pad.tick((t += defaultTuning.tickMs));
+    return t;
+  }
+
+  it('ignores a brief touch just after a scroll lifts', () => {
+    const lifted = scrollStroke();
+    tap(lifted + 60, 3);
+    pad.tick(lifted + 1000);
+    expect(buttons()).toEqual([]);
+  });
+
+  it('ignores a brief touch just after the glide has ended', () => {
+    const end = glideOut();
+    tap(end + 80, 3);
+    pad.tick(end + 1000);
+    expect(buttons()).toEqual([]);
+  });
+
+  it('ignores a brief touch just after a glide stopped from outside', () => {
+    twoFingers(0);
+    let t = flick(0);
+    pad.up(1, t);
+    pad.up(2, t);
+    for (let i = 0; i < 40; i++) pad.tick((t += defaultTuning.tickMs));
+    pad.stopInertia();
+    tap(t + 80, 3);
+    expect(buttons()).toEqual([]);
+  });
+
+  it('clicks again once the guard has passed', () => {
+    const lifted = scrollStroke();
+    tap(lifted + guard - 1, 3);
+    expect(buttons()).toEqual([]);
+    tap(lifted + guard, 4);
+    expect(buttons()).toEqual([down]);
+  });
+
+  it('counts the guard from the last finger to leave the scroll', () => {
+    twoFingers(0);
+    const t = flick(0) + 100;
+    pad.up(1, t);
+    pad.up(2, t + 200);
+    tap(t + 400, 3);
+    expect(buttons()).toEqual([]);
+  });
+
+  it('also ignores a two finger touch inside the guard', () => {
+    const lifted = scrollStroke();
+    twoFingers(lifted + 60);
+    pad.up(1, lifted + 120);
+    pad.up(2, lifted + 120);
+    expect(buttons()).toEqual([]);
+  });
+
+  it('still moves and scrolls at once inside the guard', () => {
+    const lifted = scrollStroke();
+    events = [];
+    pad.down(3, 100, 100, lifted + 10);
+    pad.move(3, 105, 100, lifted + 11);
+    pad.down(4, 160, 100, lifted + 12);
+    pad.move(3, 105, 110, lifted + 13);
+    expect(events).toEqual([
+      ['move', 5, 0],
+      ['scroll', 0, 5],
+    ]);
+  });
+
+  it('sends no button for quick strokes with brief touches between', () => {
+    let t = 0;
+    for (let i = 0; i < 5; i++) {
+      twoFingers(t);
+      t = flick(t);
+      pad.up(1, t);
+      pad.up(2, t);
+      pad.tick(t + 8);
+      tap(t + 20, 3);
+      pad.tick(t + 90);
+      tap(t + 100, 4);
+      t += 200;
+    }
+    pad.tick(t + 1000);
+    expect(buttons()).toEqual([]);
+  });
+
+  it('forgets the scroll on reset', () => {
+    const lifted = scrollStroke();
+    pad.reset();
+    events = [];
+    tap(lifted + 10, 3);
+    expect(buttons()).toEqual([down]);
+  });
+
+  it('leaves tap-drag and drag lock as before after the guard', () => {
+    const t = scrollStroke() + guard;
+    events = [];
+    startDrag(t);
+    pad.up(2, t + 200);
+    pad.tick(t + 200 + defaultTuning.dragLockMs);
+    expect(events).toEqual([down, ['dragStart'], ['move', 20, 0], up]);
+  });
+});
+
+describe('two finger tap slop', () => {
+  const rightClick: Event = ['button', Button.Right, ButtonState.Click];
+
+  function liftBoth() {
+    pad.up(1, 100);
+    pad.up(2, 100);
+  }
+
+  it('does not right click after both fingers nudge 3px together', () => {
+    twoFingers(0);
+    pad.move(1, 100, 203, 10);
+    pad.move(2, 160, 203, 10);
+    liftBoth();
+    expect(events).toEqual([]);
+  });
+
+  it.each([
+    [2.4, [rightClick]],
+    [2.5, []],
+  ])('judges a mean travel of %f px', (px, expected) => {
+    twoFingers(0);
+    pad.move(1, 100 + px, 200, 10);
+    pad.move(2, 160 + px, 200, 10);
+    liftBoth();
+    expect(events).toEqual(expected);
+  });
+
+  it('still right clicks through opposite jitter', () => {
+    twoFingers(0);
+    pad.move(1, 100, 203.9, 10);
+    pad.move(2, 160, 196.1, 10);
+    liftBoth();
+    expect(events).toEqual([rightClick]);
+  });
+
+  it('still right clicks through one finger jitter', () => {
+    twoFingers(0);
+    pad.move(1, 103.9, 200, 10);
+    liftBoth();
+    expect(events).toEqual([rightClick]);
+  });
+});
+
+describe('movement first reported by the lift', () => {
+  const rightClick: Event = ['button', Button.Right, ButtonState.Click];
+
+  it('scrolls instead of right clicking', () => {
+    twoFingers(0);
+    pad.up(1, 60, 100, 210);
+    pad.up(2, 60, 160, 210);
+    pad.tick(1000);
+    expect(buttons()).toEqual([]);
+    expect(total('scroll')).toEqual([0, 10]);
+    expect(events.every((e) => e[0] === 'scroll')).toBe(true);
+  });
+
+  it('does not right click after a small shared nudge', () => {
+    twoFingers(0);
+    pad.up(1, 60, 100, 203);
+    pad.up(2, 60, 160, 203);
+    expect(events).toEqual([]);
+  });
+
+  it('does not right click when only the last finger to lift moved', () => {
+    twoFingers(0);
+    pad.up(1, 60, 100, 200);
+    pad.up(2, 60, 160, 210);
+    expect(events).toEqual([]);
+  });
+
+  it('still right clicks with a little jitter', () => {
+    twoFingers(0);
+    pad.up(1, 60, 101, 201);
+    pad.up(2, 60, 159, 199);
+    expect(events).toEqual([rightClick]);
+  });
+
+  it('still middle clicks with a little jitter', () => {
+    twoFingers(0);
+    pad.down(3, 220, 200, 10);
+    pad.up(1, 60, 101, 200);
+    pad.up(2, 60, 160, 201);
+    pad.up(3, 60, 220, 200);
+    expect(events).toEqual([['button', Button.Middle, ButtonState.Click]]);
+  });
+
+  it('adds nothing to a scroll whose lifts repeat the last positions', () => {
+    twoFingers(0);
+    const end = flick(0);
+    events = [];
+    pad.up(1, end, 100, 250);
+    pad.up(2, end, 160, 250);
+    expect(events).toEqual([]);
+    expect(pad.needsTick()).toBe(true);
+  });
+
+  it('never moves the cursor or loses the click for one finger', () => {
+    pad.down(1, 100, 100, 0);
+    pad.up(1, 50, 110, 100);
+    expect(events).toEqual([down]);
+  });
+
+  it('does not jump the cursor at the end of a move', () => {
+    pad.down(1, 100, 100, 0);
+    pad.move(1, 120, 100, 10);
+    pad.up(1, 20, 130, 100);
+    expect(events).toEqual([['move', 20, 0]]);
+  });
+
+  it('does not move the cursor for the finger left from a pair', () => {
+    twoFingers(0);
+    pad.up(2, 30, 160, 200);
+    pad.up(1, 60, 110, 200);
+    expect(events).toEqual([]);
   });
 });

@@ -13,6 +13,10 @@ export interface GestureTuning {
   tapMaxMs: number;
   tapReleaseMs: number;
   dragLockMs: number;
+  /** A touch landing this soon after scrolling is never a tap. */
+  scrollTapGuardMs: number;
+  /** Mean travel of two fingers at which they are no longer a tap. */
+  twoFingerTapSlopPx: number;
   /** Speed in px/ms a scroll needs at lift to keep going. */
   inertiaStart: number;
   /** Share of the speed left after 1ms. */
@@ -36,6 +40,8 @@ export const defaultTuning: GestureTuning = {
   tapMaxMs: 250,
   tapReleaseMs: 180,
   dragLockMs: 400,
+  scrollTapGuardMs: 300,
+  twoFingerTapSlopPx: 2.5,
   inertiaStart: 0.15,
   inertiaFriction: 0.998,
   inertiaStop: 0.03,
@@ -81,6 +87,14 @@ export class TouchpadMachine {
   private dragId = 0;
   /** A third finger stopped the gesture before anything moved: it can be taken back. */
   private undoable = false;
+  /** The fingers now down have scrolled. */
+  private scrolled = false;
+  /** When a scroll, its lift or its glide was last seen. */
+  private lastScrollT = -Infinity;
+  /** How far the first of a pair had travelled, when it left before scrolling. */
+  private gone: { x: number; y: number } | null = null;
+  /** The other finger of a pair whose first finger has ended its scroll. */
+  private partner: Finger | null = null;
 
   /** Delayed left Up after a tap or a drag lift. */
   private release: { at: number; kind: 'tap' | 'lock' } | null = null;
@@ -111,10 +125,13 @@ export class TouchpadMachine {
       this.noTap = false;
       this.active = false;
       this.undoable = false;
+      this.scrolled = false;
+      this.gone = null;
+      this.partner = null;
       this.mode = 'single';
     }
-    // A touch that only stops the scroll must not click.
-    this.noTap ||= stopsInertia;
+    // A touch that only stops the scroll, or follows it closely, must not click.
+    this.noTap ||= stopsInertia || t - this.lastScrollT < this.tuning.scrollTapGuardMs;
 
     if (this.release) {
       // Only a tap or a drag leaves a release behind: this touch may continue it.
@@ -152,6 +169,8 @@ export class TouchpadMachine {
         this.out.move(travelX, travelY);
       }
     } else if (this.mode === 'two' && this.fingers.size === 2) {
+      const [a, b] = [...this.fingers.values()] as [Finger, Finger];
+      this.judgePair(a.x - a.anchorX + b.x - b.anchorX, a.y - a.anchorY + b.y - b.anchorY);
       if (this.active) {
         this.scrollBy(dx / 2, dy / 2, t);
       } else if (past) {
@@ -167,8 +186,17 @@ export class TouchpadMachine {
     }
   }
 
-  up(id: number, t: number): void {
-    if (!this.fingers.delete(id)) return;
+  /** `x` and `y` are where the finger left the pad, if known. */
+  up(id: number, t: number, x?: number, y?: number): void {
+    const finger = this.fingers.get(id);
+    if (!finger) return;
+    // The browser may hold back moves inside its touch slop, leaving the lift to
+    // report them. A lone finger's are ignored: the cursor must not jump.
+    if (this.maxFingers > 1 && x !== undefined && y !== undefined) {
+      this.settle(id, finger, x, y, t);
+    }
+    this.fingers.delete(id);
+    if (this.scrolled) this.lastScrollT = t;
 
     if (this.mode === 'tapDrag') {
       if (t - this.startT > this.tuning.tapMaxMs) {
@@ -185,7 +213,9 @@ export class TouchpadMachine {
       if (this.active) {
         this.startInertia(t);
         this.mode = 'none';
+        this.partner = [...this.fingers.values()][0] ?? null;
       } else {
+        this.gone = { x: finger.x - finger.anchorX, y: finger.y - finger.anchorY };
         this.leaveTwo();
       }
     } else if (this.undoable) {
@@ -225,6 +255,7 @@ export class TouchpadMachine {
     if (dt <= 0) return;
     const decay = this.tuning.inertiaFriction ** dt;
     this.inertia = { vx: vx * decay, vy: vy * decay, t };
+    this.lastScrollT = t;
     this.out.scroll(this.inertia.vx * dt, this.inertia.vy * dt);
     if (Math.hypot(this.inertia.vx, this.inertia.vy) < this.tuning.inertiaStop) {
       this.inertia = null;
@@ -245,6 +276,29 @@ export class TouchpadMachine {
     this.undoable = false;
     this.release = null;
     this.inertia = null;
+    this.scrolled = false;
+    this.lastScrollT = -Infinity;
+  }
+
+  /** Takes in the last position of a finger of a multi finger gesture. */
+  private settle(id: number, finger: Finger, x: number, y: number, t: number): void {
+    const dx = x - finger.x;
+    const dy = y - finger.y;
+    if (this.mode === 'two') {
+      if (dx !== 0 || dy !== 0) this.move(id, x, y, t);
+      return;
+    }
+    // The rest of a scroll whose other finger left first.
+    if (finger === this.partner && (dx !== 0 || dy !== 0)) this.out.scroll(dx / 2, dy / 2);
+    const travelX = x - finger.anchorX;
+    const travelY = y - finger.anchorY;
+    this.moved ||= Math.hypot(travelX, travelY) >= this.tuning.moveThresholdPx;
+    if (this.gone) this.judgePair(this.gone.x + travelX, this.gone.y + travelY);
+  }
+
+  /** `x` and `y` are the summed travel of two fingers. */
+  private judgePair(x: number, y: number): void {
+    this.noTap ||= Math.hypot(x, y) / 2 >= this.tuning.twoFingerTapSlopPx;
   }
 
   /** Runs the timers that are due. */
@@ -300,6 +354,7 @@ export class TouchpadMachine {
 
   private startTwo(): void {
     this.undoable = false;
+    this.gone = null;
     this.mode = 'two';
     this.active = false;
     this.samples = [];
@@ -328,6 +383,8 @@ export class TouchpadMachine {
     while (this.samples.length > 2 && this.samples[1]!.t <= t - this.tuning.velocityWindowMs) {
       this.samples.shift();
     }
+    this.scrolled = true;
+    this.lastScrollT = t;
     this.out.scroll(dx, dy);
   }
 

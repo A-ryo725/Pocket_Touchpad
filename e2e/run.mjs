@@ -329,6 +329,28 @@ async function main(browser, binary, host) {
     assert.ok(dy >= -555 && dy <= -245, `dy ${dy}`);
   });
 
+  await step('a brief touch right after a short scroll clicks nothing', async (from) => {
+    const both = (dy) => [
+      [x, y - dy, 1],
+      [x + 80, y - dy, 2],
+    ];
+    await phone.start(...both(0));
+    for (const dy of [10, 20]) await phone.move(...both(dy));
+    await server.wait(from, isScroll);
+    // Rested, so there is no glide whose stopping would explain the silence.
+    await sleep(150);
+    await phone.end();
+    await phone.tap(pad);
+    assert.deepEqual(others(await settle(from), isScroll), []);
+    // Past the guard after a scroll (300ms) a tap clicks again, and the next
+    // step's taps are not covered by it.
+    await sleep(350);
+    const again = server.mark();
+    await phone.tap(pad);
+    await server.wait(again, 'button left up');
+    assert.deepEqual(await settle(again), ['button left down', 'button left up']);
+  });
+
   await step('the left button holds while another finger moves and taps', async (from) => {
     const buzzes = () => phone.page.evaluate(() => window.vibrations);
     const before = await buzzes();

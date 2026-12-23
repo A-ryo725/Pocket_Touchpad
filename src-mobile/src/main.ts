@@ -90,7 +90,7 @@ pad.addEventListener('pointermove', (e) => {
   machine.move(e.pointerId, e.clientX, e.clientY, performance.now());
 });
 pad.addEventListener('pointerup', (e) => {
-  machine.up(e.pointerId, performance.now());
+  machine.up(e.pointerId, performance.now(), e.clientX, e.clientY);
   pump();
 });
 pad.addEventListener('pointercancel', (e) => {
