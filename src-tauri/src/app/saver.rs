@@ -108,7 +108,7 @@ mod tests {
     use tokio::time::sleep;
 
     use super::*;
-    use crate::app::testing::TempDir;
+    use crate::testing::TempDir;
 
     fn speed(pointer_speed: f32) -> Settings {
         Settings {

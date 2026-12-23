@@ -76,6 +76,12 @@ export function format(combo: Combo, os: Os): string {
   ].join(' + ');
 }
 
+/** A name for a shortcut the user did not name. */
+export function autoLabel(combo: Combo, os: Os): string {
+  const full = format(combo, os);
+  return full.length <= MAX_LABEL ? full : format({ modifiers: [], key: combo.key }, os);
+}
+
 export function move(list: Shortcut[], index: number, direction: -1 | 1): Shortcut[] {
   const next = [...list];
   const other = index + direction;

@@ -1,7 +1,7 @@
 //! One WebSocket connection, from upgrade to release.
 
 use axum::extract::ws::{Message, WebSocket};
-use tokio::time::{interval, sleep, timeout, Instant, MissedTickBehavior};
+use tokio::time::{interval, sleep, timeout_at, Instant, MissedTickBehavior};
 
 use super::hub::Claim;
 use crate::protocol;
@@ -52,8 +52,9 @@ pub(super) async fn run(mut socket: WebSocket, mut claim: Claim) {
                 continue;
             }
         };
-        // A phone that has stopped reading must not hold up the release.
-        let sent = timeout(timing.idle_timeout, socket.send(outgoing)).await;
+        // A phone that has stopped reading must not hold up the release, which
+        // is due at the same moment whether or not a send is under way.
+        let sent = timeout_at(heard + timing.idle_timeout, socket.send(outgoing)).await;
         if !matches!(sent, Ok(Ok(()))) {
             break;
         }

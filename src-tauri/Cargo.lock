@@ -2528,6 +2528,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-notification",
  "tauri-plugin-single-instance",
+ "tauri-runtime",
  "tokio",
  "tokio-tungstenite",
  "tower",

@@ -8,9 +8,9 @@ export interface StoreOptions {
 }
 
 /**
- * Keeps what the window shows in step with the PC. Commands run one at a time,
- * changes made while one is on its way are sent together, and until they are
- * answered an incoming state does not undo them.
+ * Keeps what the window shows in step with the PC. Commands run one at a time
+ * and changes made while one is on its way are sent together. Settings come
+ * from command answers only: an event may be older than what was saved since.
  */
 export function createStore(options: StoreOptions) {
   let current: AppState | null = null;
@@ -21,14 +21,32 @@ export function createStore(options: StoreOptions) {
   let outstanding = 0;
   let queue = Promise.resolve();
 
-  function adopt(next: AppState) {
-    if (outstanding === 0 || !current) {
-      confirmed = next.settings;
-      current = next;
-    } else {
-      current = { ...next, settings: current.settings };
+  function show() {
+    // A window that cannot draw one state must still send the next change.
+    try {
+      options.show(current!);
+    } catch (error) {
+      options.fail(`画面を更新できませんでした。(${error})`);
     }
-    options.show(current);
+  }
+
+  /** The answer to a command. */
+  function adopt(next: AppState) {
+    // The user's own edits stay until every command has been answered.
+    current =
+      outstanding === 0 || !current ? next : { ...next, settings: current.settings };
+    show();
+  }
+
+  /** A `state` event: everything but the settings, once there are some. */
+  function receive(event: AppState) {
+    if (current) {
+      current = { ...event, settings: current.settings };
+    } else {
+      confirmed = event.settings;
+      current = event;
+    }
+    show();
   }
 
   function enqueue(command: () => Promise<AppState>) {
@@ -54,11 +72,11 @@ export function createStore(options: StoreOptions) {
   }
 
   return {
-    receive: adopt,
+    receive,
     change(patch: Partial<Settings>): void {
       if (!current) return;
       current = { ...current, settings: { ...current.settings, ...patch } };
-      options.show(current);
+      show();
       if (waiting) {
         Object.assign(waiting.patch, patch);
         return;
@@ -114,9 +132,11 @@ export function bindControls(
 export function showSettings(form: HTMLFormElement, settings: Settings): void {
   for (const control of controls(form)) {
     const value = settings[control.dataset.setting as Key];
+    // The focused control too: the store holds what the user is editing, so
+    // anything else here is what the PC really has.
     if (control.type === 'checkbox') {
       (control as HTMLInputElement).checked = value === true;
-    } else if (control !== document.activeElement) {
+    } else {
       control.value = String(value);
     }
     showAmount(control);

@@ -68,8 +68,17 @@ function showNetworks(state: AppState) {
   const chosen = settings.preferredIp;
   const signature = JSON.stringify([candidates, ip, chosen]);
   // An open list must not be rebuilt under the pointer; `blur` catches up.
-  if (signature === shownNetworks || document.activeElement === network) return;
-  shownNetworks = signature;
+  if (signature !== shownNetworks && document.activeElement !== network) {
+    shownNetworks = signature;
+    rebuildNetworks(state);
+  }
+  // Also when focused, so a refused choice does not stay on screen.
+  const value = chosen ?? '';
+  if (network.value !== value) network.value = value;
+}
+
+function rebuildNetworks({ candidates, ip, settings }: AppState) {
+  const chosen = settings.preferredIp;
   const options = [
     new Option(!chosen && ip ? `自動（${ip}）` : '自動', ''),
     ...candidates.map(
@@ -80,7 +89,6 @@ function showNetworks(state: AppState) {
     options.push(new Option(`${chosen}（見つかりません）`, chosen));
   }
   network.replaceChildren(...options);
-  network.value = chosen ?? '';
 }
 
 function render(state: AppState) {
@@ -117,7 +125,8 @@ $('regenerate').addEventListener('click', () => store.run(api.regenerate));
 
 async function start() {
   await api.onState(store.receive);
-  store.receive(await api.getState());
+  // As a command, so that its settings are taken.
+  store.run(api.getState);
 }
 
 start().catch((error) => {

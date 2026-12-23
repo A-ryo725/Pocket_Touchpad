@@ -6,8 +6,8 @@ use futures_util::{SinkExt, StreamExt};
 use pocketpad_lib::config::Settings;
 use pocketpad_lib::input::{InputBackend, InputEngine, InputError, Key, MouseButton};
 use pocketpad_lib::server::{self, Hub, Status, Timing};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::mpsc;
 use tokio::time::{sleep, timeout};
 use tokio_tungstenite::tungstenite::{Error, Message};
@@ -175,7 +175,10 @@ impl Server {
     }
 }
 
-async fn send(socket: &mut Socket, frame: &[u8]) {
+async fn send<S>(socket: &mut WebSocketStream<S>, frame: &[u8])
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     socket.send(Message::binary(frame.to_vec())).await.unwrap();
 }
 
@@ -317,6 +320,59 @@ async fn silent_client_times_out_and_releases() {
     assert!(waited < Duration::from_secs(2), "{waited:?}");
     server.status_when(|s| !s.connected).await;
     closed(&mut socket).await;
+}
+
+#[tokio::test]
+async fn a_phone_that_stops_reading_is_released_by_its_deadline() {
+    let idle = Duration::from_secs(1);
+    let mut server = start_with(Timing {
+        idle_timeout: idle,
+        ..Timing::default()
+    })
+    .await;
+    // A small window, so that the server's sends soon have nowhere to go.
+    let phone = TcpSocket::new_v4().unwrap();
+    phone.set_recv_buffer_size(4096).unwrap();
+    let stream = phone.connect(server.addr).await.unwrap();
+    let url = format!("ws://{}/ws?t={}&c=a", server.addr, server.hub.token());
+    let (mut socket, _) = tokio_tungstenite::client_async(url, stream).await.unwrap();
+    send(&mut socket, &DOWN).await;
+    assert_eq!(server.call().await, LEFT_DOWN);
+    let heard = Instant::now();
+
+    // Late in the idle time, so a send timed from its own start would overrun.
+    sleep(idle * 7 / 10).await;
+    let mut settings = server.hub.settings();
+    let release = loop {
+        if let Ok(call) = server.calls.try_recv() {
+            break call;
+        }
+        assert!(heard.elapsed() < PATIENCE, "never released");
+        // Large configs that differ, until the connection is full.
+        let fill = if settings.shortcuts[0].label.starts_with('あ') {
+            "い"
+        } else {
+            "あ"
+        };
+        for shortcut in &mut settings.shortcuts {
+            shortcut.label = fill.repeat(20);
+        }
+        server.hub.update_settings(settings.clone());
+        tokio::task::yield_now().await;
+    };
+    let waited = heard.elapsed();
+    assert_eq!(release, LEFT_UP);
+    assert!(waited < idle + Duration::from_millis(350), "{waited:?}");
+}
+
+#[tokio::test]
+async fn an_empty_client_id_is_a_bad_request() {
+    let server = start().await;
+    let token = server.hub.token();
+    assert_eq!(server.auth(&token, "").await, 400);
+    assert_eq!(server.get(&format!("/auth?t={token}")).await.0, 400);
+    assert_eq!(server.try_connect(&token, "").await.err(), Some(400));
+    assert!(!server.hub.status().connected);
 }
 
 #[tokio::test]

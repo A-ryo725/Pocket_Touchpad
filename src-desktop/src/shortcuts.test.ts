@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { Shortcut } from './api';
-import { MAX_SHORTCUTS, format, fromKeyboardEvent, move, nextId, presets } from './shortcuts';
+import {
+  MAX_SHORTCUTS,
+  autoLabel,
+  format,
+  fromKeyboardEvent,
+  move,
+  nextId,
+  presets,
+} from './shortcuts';
 
 const press = (code: string, held: Partial<Record<'ctrl' | 'shift' | 'alt' | 'meta', true>> = {}) => ({
   code,
@@ -62,6 +70,19 @@ describe('format', () => {
     expect(format({ modifiers: ['primary', 'alt'], key: 'Tab' }, 'macos')).toBe(
       'Cmd + Option + Tab',
     );
+  });
+});
+
+describe('autoLabel', () => {
+  it('writes the keys out while they fit', () => {
+    expect(autoLabel({ modifiers: ['ctrl', 'shift'], key: 'KeyT' }, 'windows')).toBe(
+      'Ctrl + Shift + T',
+    );
+  });
+
+  it('names only the key when the whole combination is too long', () => {
+    const combo = { modifiers: ['meta', 'ctrl', 'alt', 'shift'] as const, key: 'PageDown' };
+    expect(autoLabel({ ...combo, modifiers: [...combo.modifiers] }, 'windows')).toBe('Page Down');
   });
 });
 

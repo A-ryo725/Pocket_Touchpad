@@ -5,7 +5,7 @@ use std::net::Ipv4Addr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::saver::Saver;
-use super::view::{self, AppState};
+use super::view::{self, AppState, QrCache};
 use crate::config::{default_shortcuts, Settings};
 use crate::input::TargetOs;
 use crate::network::Candidate;
@@ -18,6 +18,7 @@ pub struct Controller {
     server: Mutex<Result<u16, String>>,
     /// The latest address lookup.
     network: Mutex<Result<Vec<Candidate>, String>>,
+    qr: Mutex<QrCache>,
 }
 
 impl Controller {
@@ -27,6 +28,7 @@ impl Controller {
             saver,
             server: Mutex::new(server),
             network: Mutex::new(Ok(Vec::new())),
+            qr: Mutex::default(),
         }
     }
 
@@ -37,6 +39,7 @@ impl Controller {
             &lock(&self.network),
             settings.preferred_ip,
             &self.hub.token(),
+            &mut lock(&self.qr),
         );
         AppState {
             connection,
@@ -104,9 +107,9 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::testing::TempDir;
     use crate::config::SettingsStore;
     use crate::input::{platform_backend, InputEngine};
+    use crate::testing::TempDir;
 
     fn controller(dir: &TempDir) -> Controller {
         let (store, settings) = SettingsStore::load(dir.0.join("settings.json"));

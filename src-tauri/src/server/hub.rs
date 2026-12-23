@@ -178,10 +178,11 @@ impl Hub {
 
     pub fn update_settings(&self, settings: Settings) {
         let settings = settings.sanitized();
+        // Built before locking, as input waits for the lock.
+        let json = settings.client_config_json();
         self.update(|state| {
             state.engine.apply_settings(&settings);
             if let Some(phone) = &state.phone {
-                let json = settings.client_config_json();
                 phone.config.send_if_modified(|current| {
                     let changed = *current != json;
                     *current = json;
@@ -196,6 +197,8 @@ impl Hub {
         self.status.borrow().clone()
     }
 
+    /// Clone a value and drop the borrow before calling back into the hub: it
+    /// publishes while locked, so holding a borrow across a call can deadlock.
     pub fn subscribe(&self) -> watch::Receiver<Status> {
         self.status.subscribe()
     }
@@ -394,6 +397,14 @@ mod tests {
     /// A copy, so a failing assert does not poison the recorder.
     fn recorded(calls: &Mutex<Vec<bool>>) -> Vec<bool> {
         calls.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn default_timing_is_the_designed_one() {
+        let timing = Timing::default();
+        assert_eq!(timing.ping_interval, Duration::from_millis(500));
+        assert_eq!(timing.idle_timeout, Duration::from_secs(2));
+        assert_eq!(timing.release_retry, Duration::from_millis(200));
     }
 
     #[test]

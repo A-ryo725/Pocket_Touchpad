@@ -83,8 +83,58 @@ describe('store', () => {
     sent[0].answer.resolve(state(5));
     await settle();
     expect(last().settings.pointerSpeed).toBe(5);
-    store.receive(state(3));
+  });
+
+  it('keeps a saved setting when an older state arrives late', async () => {
+    store.change({ pointerSpeed: 2 });
+    await settle();
+    sent[0].answer.resolve(state(2));
+    await settle();
+    store.receive(state(1, true));
+    expect(last().settings.pointerSpeed).toBe(2);
+    expect(last().status.connected).toBe(true);
+    // And the next change builds on it.
+    store.change({ orientation: 'portrait' });
+    await settle();
+    expect(sent[1].settings).toEqual({ pointerSpeed: 2, orientation: 'portrait' });
+  });
+
+  it('takes the settings of the first load, even after an early event', async () => {
+    shown = [];
+    store = createStore({
+      update: async () => state(0),
+      reload: async () => state(0),
+      show: (next) => shown.push(next),
+      fail: () => {},
+    });
+    store.receive(state(1));
+    store.run(async () => state(4));
+    await settle();
+    expect(last().settings.pointerSpeed).toBe(4);
+  });
+
+  it('keeps working after the window fails to show a state', async () => {
+    let broken = true;
+    store = createStore({
+      update: async (settings) => ({ ...state(0), settings }),
+      reload: async () => reloaded,
+      show: (next) => {
+        if (broken && next.status.connected) throw new Error('drawing failed');
+        shown.push(next);
+      },
+      fail: (message) => errors.push(message),
+    });
+    store.receive(state(1));
+
+    store.run(async () => state(2, true));
+    await settle();
+    expect(errors.at(-1)).toContain('drawing failed');
+
+    broken = false;
+    store.run(async () => state(3));
+    await settle();
     expect(last().settings.pointerSpeed).toBe(3);
+    expect(errors.at(-1)).toBeNull();
   });
 
   it('runs commands and updates in the order they were made', async () => {

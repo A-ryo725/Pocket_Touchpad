@@ -13,7 +13,7 @@ use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use axum::serve::ListenerExt;
+use axum::serve::{ListenerExt, TapIo};
 use axum::Router;
 use serde::Deserialize;
 use tokio::net::{TcpListener, TcpStream};
@@ -42,11 +42,16 @@ pub fn setup_socket(stream: &mut TcpStream) {
     let _ = stream.set_nodelay(true);
 }
 
+/// The listener `serve` accepts phones through.
+fn tuned(listener: TcpListener) -> TapIo<TcpListener, fn(&mut TcpStream)> {
+    listener.tap_io(setup_socket)
+}
+
 /// Serves phones until dropped, and retries failed releases meanwhile.
 pub async fn serve(listener: TcpListener, hub: Arc<Hub>) -> io::Result<()> {
     let app = router(hub.clone()).into_make_service_with_connect_info::<SocketAddr>();
     tokio::select! {
-        result = axum::serve(listener.tap_io(setup_socket), app) => result,
+        result = axum::serve(tuned(listener), app) => result,
         never = hub.retry_releases() => match never {},
     }
 }
@@ -95,6 +100,10 @@ impl Refusal {
 }
 
 async fn auth(State(hub): State<Arc<Hub>>, Query(who): Query<Credentials>) -> StatusCode {
+    // Without an id a reconnecting phone could not be told from another one.
+    if who.c.is_empty() {
+        return StatusCode::BAD_REQUEST;
+    }
     match hub.check(&who.t, &who.c) {
         Ok(()) => StatusCode::NO_CONTENT,
         Err(refusal) => refusal.status(),
@@ -106,6 +115,9 @@ async fn ws(
     State(hub): State<Arc<Hub>>,
     Query(who): Query<Credentials>,
 ) -> Response {
+    if who.c.is_empty() {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
     match hub.claim(&who.t, &who.c) {
         // A failed upgrade drops the callback, and the claim with it.
         Ok(claim) => upgrade
@@ -121,16 +133,17 @@ async fn ws(
 mod tests {
     use axum::body::Body;
     use axum::extract::connect_info::MockConnectInfo;
+    use axum::serve::Listener;
     use tower::ServiceExt;
 
     use super::*;
     use crate::config::Settings;
     use crate::input::{platform_backend, InputEngine};
 
-    async fn status_for(peer: &str) -> StatusCode {
+    async fn status_for(peer: &str, path: &str) -> StatusCode {
         let engine = InputEngine::new(platform_backend(), &Settings::default());
         let hub = Hub::new(engine, Settings::default());
-        let path = format!("/auth?t={}&c=a", hub.token());
+        let path = path.replace("TOKEN", &hub.token());
         router(hub)
             .layer(MockConnectInfo(SocketAddr::new(peer.parse().unwrap(), 5)))
             .oneshot(Request::get(path).body(Body::empty()).unwrap())
@@ -141,9 +154,25 @@ mod tests {
 
     #[tokio::test]
     async fn only_local_peers_are_served() {
-        assert_eq!(status_for("192.168.1.9").await, StatusCode::NO_CONTENT);
-        // Documentation addresses, on no interface of this PC.
-        assert_eq!(status_for("203.0.113.9").await, StatusCode::FORBIDDEN);
-        assert_eq!(status_for("2001:db8::9").await, StatusCode::FORBIDDEN);
+        for path in ["/", "/ws?t=TOKEN&c=a", "/auth?t=TOKEN&c=a"] {
+            // Documentation addresses, on no interface of this PC.
+            for peer in ["203.0.113.9", "::ffff:203.0.113.9", "2001:db8::9"] {
+                let status = status_for(peer, path).await;
+                assert_eq!(status, StatusCode::FORBIDDEN, "{peer} {path}");
+            }
+            for peer in ["192.168.1.9", "::ffff:192.168.1.9"] {
+                let status = status_for(peer, path).await;
+                assert_ne!(status, StatusCode::FORBIDDEN, "{peer} {path}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn accepted_connections_have_nodelay() {
+        let mut listener = tuned(TcpListener::bind("127.0.0.1:0").await.unwrap());
+        let address = listener.local_addr().unwrap();
+        let _phone = TcpStream::connect(address).await.unwrap();
+        let (accepted, _) = listener.accept().await;
+        assert!(accepted.nodelay().unwrap());
     }
 }

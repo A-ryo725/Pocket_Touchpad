@@ -1,10 +1,14 @@
 //! The desktop app around the server: settings window, tray and notifications.
 
+mod alert;
 mod controller;
 mod saver;
+#[cfg(windows)]
+mod toast;
 mod view;
 
-use std::sync::Arc;
+use std::error::Error;
+use std::sync::{Arc, Mutex, TryLockError};
 use std::time::Duration;
 
 use tauri::async_runtime::{block_on, spawn, spawn_blocking};
@@ -47,10 +51,14 @@ struct App {
 type Shared<'a> = tauri::State<'a, Arc<App>>;
 
 #[tauri::command]
-fn get_state(app: Shared) -> AppState {
-    // The window has just opened, so look the addresses up now.
-    app.controller.set_network(candidates());
-    app.controller.state()
+async fn get_state(app: AppHandle) -> AppState {
+    let shared = app.state::<Arc<App>>().inner().clone();
+    // The window has just opened, so look the addresses up now. Listing
+    // adapters blocks, so not on the main thread.
+    if let Ok(found) = spawn_blocking(candidates).await {
+        shared.controller.set_network(found);
+    }
+    shared.controller.state()
 }
 
 #[tauri::command]
@@ -68,17 +76,22 @@ fn reset_shortcuts(app: Shared) -> AppState {
 #[tauri::command]
 fn regenerate(app: Shared) -> AppState {
     app.controller.hub.regenerate();
+    // So that an event still on its way is not the last word on the QR.
+    app.changed.notify_one();
     app.controller.state()
 }
 
 #[tauri::command]
 fn select_ip(app: Shared, ip: Option<std::net::Ipv4Addr>) -> AppState {
     app.controller.select_ip(ip);
+    app.changed.notify_one();
     app.controller.state()
 }
 
+const START_FAILED: &str = "PocketPadを起動できませんでした。";
+
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         // First, so a second launch exits before it starts a server.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             reopen_window(app);
@@ -91,24 +104,63 @@ pub fn run() {
             regenerate,
             select_ip
         ])
-        .setup(setup)
-        .build(tauri::generate_context!())
-        .expect("PocketPad could not start")
-        .run(|app, event| match event {
-            // Closing the window leaves the app in the tray; 終了 gives a code.
-            RunEvent::ExitRequested {
-                code: None, api, ..
-            } => api.prevent_exit(),
-            RunEvent::Exit => {
-                if let Some(app) = app.try_state::<Arc<App>>() {
-                    app.controller.shutdown();
-                }
+        .setup(|app| {
+            // A returned error would only make Tauri panic, with nothing shown.
+            if let Err(error) = start(app) {
+                give_up(app.handle(), error.as_ref());
             }
-            _ => {}
-        });
+            Ok(())
+        })
+        .build(tauri::generate_context!());
+    let app = match app {
+        Ok(app) => app,
+        Err(error) => {
+            report(START_FAILED, &error);
+            std::process::exit(1);
+        }
+    };
+    app.run(|app, event| match event {
+        // Closing the window leaves the app in the tray; 終了 gives a code.
+        RunEvent::ExitRequested {
+            code: None, api, ..
+        } => api.prevent_exit(),
+        RunEvent::Exit => shut_down(app),
+        _ => {}
+    });
 }
 
-fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+fn shut_down(app: &AppHandle) {
+    if let Some(app) = app.try_state::<Arc<App>>() {
+        app.controller.shutdown();
+    }
+}
+
+fn give_up(app: &AppHandle, error: &(dyn Error + 'static)) -> ! {
+    report(START_FAILED, error);
+    shut_down(app);
+    // Takes the tray icon away.
+    app.cleanup_before_exit();
+    std::process::exit(1);
+}
+
+fn report(what: &str, error: &(dyn Error + 'static)) {
+    if let Some(text) = failure_message(what, error) {
+        alert::show(&text);
+    }
+}
+
+/// What to tell the user about `error`, unless Tauri has already told them.
+fn failure_message(what: &str, error: &(dyn Error + 'static)) -> Option<String> {
+    let no_runtime = matches!(
+        error.downcast_ref::<tauri::Error>(),
+        Some(tauri::Error::Runtime(
+            tauri_runtime::Error::WebviewRuntimeNotInstalled
+        ))
+    );
+    (!no_runtime).then(|| format!("{what}\n\n{error}"))
+}
+
+fn start(app: &tauri::App) -> Result<(), Box<dyn Error>> {
     let (store, settings) = match app.path().app_config_dir() {
         Ok(dir) => {
             let (store, settings) = SettingsStore::load(dir.join("settings.json"));
@@ -132,6 +184,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     });
     app.manage(shared.clone());
     build_tray(app)?;
+    // Windows drops the toasts of a sender it does not know. Without them the
+    // app still works, so a failure is ignored.
+    #[cfg(windows)]
+    let _ = toast::register(&app.config().identifier);
 
     let handle = app.handle().clone();
     // Subscribed before serving, so the first phone is not missed.
@@ -176,9 +232,18 @@ fn open_window(app: &AppHandle) -> tauri::Result<()> {
 /// For event handlers: building a WebView inside one deadlocks on Windows.
 fn reopen_window(app: &AppHandle) {
     let app = app.clone();
-    spawn(async move {
-        // There is no window to report to, and the next click tries again.
-        let _ = open_window(&app);
+    // A blocking thread, as both building the window and the box wait.
+    spawn_blocking(move || {
+        static OPENING: Mutex<()> = Mutex::new(());
+        // A second click must not build the window twice or stack boxes.
+        let _opening = match OPENING.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
+        };
+        if let Err(error) = open_window(&app) {
+            report("設定画面を開けませんでした。", &error);
+        }
     });
 }
 
@@ -232,26 +297,49 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
 }
 
 /// Keeps the tray and the window up to date with the connection.
-async fn watch_status(app: AppHandle, shared: Arc<App>, mut status: watch::Receiver<Status>) {
+async fn watch_status(app: AppHandle, shared: Arc<App>, status: watch::Receiver<Status>) {
+    follow_status(
+        status,
+        move |connected| announce(&app, connected),
+        || shared.changed.notify_one(),
+    )
+    .await;
+}
+
+/// Calls `changed` for every status and `announce` when the phone comes or
+/// goes. Tray and toast calls wait for the main thread while these workers
+/// carry the input, so `announce` runs as a blocking job, one at a time to stay
+/// in order.
+async fn follow_status(
+    mut status: watch::Receiver<Status>,
+    announce: impl Fn(bool) + Clone + Send + 'static,
+    changed: impl Fn(),
+) {
     let mut connected = false;
     while status.changed().await.is_ok() {
         let now = status.borrow_and_update().connected;
+        changed();
         if now != connected {
             connected = now;
-            // Neither is essential: a failure leaves the window correct.
-            if let Some(tray) = app.tray_by_id(TRAY) {
-                let _ = tray.set_tooltip(Some(tooltip(connected)));
-            }
-            if connected {
-                let _ = app
-                    .notification()
-                    .builder()
-                    .title("PocketPad")
-                    .body("スマホが接続しました")
-                    .show();
-            }
+            let announce = announce.clone();
+            // Only a panic fails this, and the next change tries again.
+            let _ = spawn_blocking(move || announce(now)).await;
         }
-        shared.changed.notify_one();
+    }
+}
+
+fn announce(app: &AppHandle, connected: bool) {
+    // Neither is essential: a failure leaves the window correct.
+    if let Some(tray) = app.tray_by_id(TRAY) {
+        let _ = tray.set_tooltip(Some(tooltip(connected)));
+    }
+    if connected {
+        let _ = app
+            .notification()
+            .builder()
+            .title("PocketPad")
+            .body("スマホが接続しました")
+            .show();
     }
 }
 
@@ -283,29 +371,81 @@ async fn watch_network(app: AppHandle, shared: Arc<App>) {
 }
 
 #[cfg(test)]
-mod testing {
-    use std::fs;
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU32, Ordering};
+mod tests {
+    use std::sync::{mpsc, Mutex};
+    use std::time::Instant;
 
-    /// A fresh directory removed on drop.
-    pub struct TempDir(pub PathBuf);
+    use super::*;
 
-    impl TempDir {
-        pub fn new() -> Self {
-            static COUNT: AtomicU32 = AtomicU32::new(0);
-            let n = COUNT.fetch_add(1, Ordering::Relaxed);
-            let dir =
-                std::env::temp_dir().join(format!("pocketpad-app-{}-{n}", std::process::id()));
-            let _ = fs::remove_dir_all(&dir);
-            fs::create_dir_all(&dir).unwrap();
-            Self(dir)
+    fn connected(connected: bool) -> Status {
+        Status {
+            connected,
+            ..Status::default()
         }
     }
 
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
+    /// Runs on one worker thread, as `announce` waiting for the main thread
+    /// would otherwise stall whatever else that thread carries.
+    #[tokio::test]
+    async fn announcing_holds_up_no_worker_and_stays_in_order() {
+        let (status, receiver) = watch::channel(Status::default());
+        let (entered, entries) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let released = Arc::new(Mutex::new(released));
+        let announce = move |now| {
+            entered.send(now).unwrap();
+            // As long as the main thread is busy; bounded so a failure ends.
+            let _ = released
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(3));
+        };
+        tokio::spawn(follow_status(receiver, announce, || {}));
+
+        let start = Instant::now();
+        status.send(connected(true)).unwrap();
+        let next = || async {
+            loop {
+                if let Ok(now) = entries.try_recv() {
+                    return now;
+                }
+                sleep(Duration::from_millis(5)).await;
+            }
+        };
+        assert!(next().await);
+        sleep(Duration::from_millis(20)).await;
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            start.elapsed()
+        );
+
+        // The disconnect waits its turn behind the connect.
+        status.send(connected(false)).unwrap();
+        sleep(Duration::from_millis(50)).await;
+        assert!(entries.try_recv().is_err());
+        release.send(()).unwrap();
+        assert!(!next().await);
+        release.send(()).unwrap();
+    }
+
+    #[test]
+    fn failures_are_told_in_japanese_with_the_cause() {
+        let error = tauri::Error::WindowLabelAlreadyExists("main".into());
+        let text = failure_message("PocketPadを起動できませんでした。", &error).unwrap();
+        assert!(
+            text.starts_with("PocketPadを起動できませんでした。"),
+            "{text}"
+        );
+        assert!(text.contains("already exists"), "{text}");
+    }
+
+    #[test]
+    fn a_missing_webview_runtime_has_its_own_dialog() {
+        let error = tauri::Error::Runtime(tauri_runtime::Error::WebviewRuntimeNotInstalled);
+        assert_eq!(failure_message("x", &error), None);
+        // Boxed, as the setup hook passes errors on.
+        let error: Box<dyn Error> = Box::new(error);
+        assert_eq!(failure_message("x", error.as_ref()), None);
     }
 }

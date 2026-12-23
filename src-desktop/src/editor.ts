@@ -1,7 +1,7 @@
 import type { Os, Settings, Shortcut } from './api';
 import {
-  MAX_LABEL,
   MAX_SHORTCUTS,
+  autoLabel,
   format,
   fromKeyboardEvent,
   heldModifiers,
@@ -36,6 +36,8 @@ export function createShortcutEditor(options: EditorOptions) {
   let editing = 0;
   let combo: Combo | null = null;
   let recording = false;
+  /** The key whose press recording took, so its release is taken too. */
+  let taken: string | null = null;
 
   function button(key: string, text: string, name: string, action: () => void) {
     const element = document.createElement('button');
@@ -117,10 +119,15 @@ export function createShortcutEditor(options: EditorOptions) {
     if (recording) stopRecording();
   });
   record.addEventListener('keydown', (event) => {
-    if (!recording) return;
+    if (!recording) {
+      // Its release never came, or this press would not be here.
+      if (event.code === taken) taken = null;
+      return;
+    }
     // Otherwise the WebView would act on Ctrl+F, F5, Tab and the like.
     event.preventDefault();
     event.stopPropagation();
+    taken = event.code;
     if (event.repeat) return;
     const held = heldModifiers(event);
     if (event.code === 'Escape' && held.length === 0) return stopRecording();
@@ -132,7 +139,12 @@ export function createShortcutEditor(options: EditorOptions) {
     const modifierOnly = /^(Control|Shift|Alt|Meta)(Left|Right)$/.test(event.code);
     hint.textContent = modifierOnly ? '続けて、もう1つのキーを押してください' : 'このキーは使えません';
   });
-  record.addEventListener('keyup', (event) => event.preventDefault());
+  // A released Space clicks the button, which would start recording again.
+  record.addEventListener('keyup', (event) => {
+    if (event.code !== taken) return;
+    taken = null;
+    event.preventDefault();
+  });
   // Escape ends the recording, not the dialog.
   dialog.addEventListener('cancel', (event) => {
     if (recording) event.preventDefault();
@@ -151,7 +163,7 @@ export function createShortcutEditor(options: EditorOptions) {
     if (dialog.returnValue !== 'save' || !combo) return;
     const saved: Shortcut = {
       id: editing,
-      label: label.value.trim() || format(combo, os).slice(0, MAX_LABEL),
+      label: label.value.trim() || autoLabel(combo, os),
       ...combo,
     };
     const exists = shortcuts.some((s) => s.id === editing);
@@ -161,6 +173,22 @@ export function createShortcutEditor(options: EditorOptions) {
         : [...shortcuts, saved],
     });
   });
+
+  /**
+   * Gives the focus back after the rows are rebuilt: to the same button, to the
+   * same action on the row now in its place, or to 追加.
+   */
+  function refocus(key: string, at: number) {
+    const [id, action] = key.split(':');
+    const row =
+      list.querySelector(`[data-focus="${id}:edit"]`)?.closest('li') ??
+      list.children[Math.min(at, list.children.length - 1)];
+    const buttons = [...(row?.querySelectorAll('button') ?? [])];
+    const same = buttons.find((b) => b.dataset.focus?.endsWith(`:${action}`));
+    // An arrow is disabled at the end of the list; the other one is first then.
+    const target = same && !same.disabled ? same : buttons.find((b) => !b.disabled);
+    (target ?? add).focus();
+  }
 
   $('cancel').addEventListener('click', () => dialog.close());
   add.addEventListener('click', () => open(null));
@@ -181,12 +209,12 @@ export function createShortcutEditor(options: EditorOptions) {
       if (signature === listed) return;
       listed = signature;
       // Rebuilding the rows would otherwise drop the keyboard focus.
-      const focused = (document.activeElement as HTMLElement | null)?.dataset.focus;
+      const focused = document.activeElement as HTMLElement | null;
+      const key = focused && list.contains(focused) ? focused.dataset.focus : undefined;
+      const at = key ? [...list.children].indexOf(focused!.closest('li')!) : -1;
       list.replaceChildren(...next.map(row));
       $('shortcut-empty').hidden = next.length > 0;
-      if (focused) {
-        list.querySelector<HTMLElement>(`[data-focus="${focused}"]`)?.focus();
-      }
+      if (key) refocus(key, at);
     },
   };
 }

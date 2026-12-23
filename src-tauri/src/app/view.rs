@@ -38,6 +38,23 @@ pub struct AppState {
     pub notices: Vec<String>,
 }
 
+/// The QR image of the last URL, which is asked for twice a second.
+#[derive(Default)]
+pub struct QrCache(Option<(String, String)>);
+
+impl QrCache {
+    pub fn svg(&mut self, url: &str, render: impl FnOnce(&str) -> String) -> String {
+        match &self.0 {
+            Some((drawn, svg)) if drawn == url => svg.clone(),
+            _ => {
+                let svg = render(url);
+                self.0 = Some((url.into(), svg.clone()));
+                svg
+            }
+        }
+    }
+}
+
 /// `server` is the port being served and `network` the address lookup, each
 /// with the error text if it failed.
 pub fn connection(
@@ -45,6 +62,7 @@ pub fn connection(
     network: &Result<Vec<Candidate>, String>,
     preferred: Option<Ipv4Addr>,
     token: &str,
+    qr: &mut QrCache,
 ) -> Connection {
     let candidates = network.as_ref().map_or_else(|_| Vec::new(), Vec::clone);
     let ip = candidates
@@ -83,7 +101,7 @@ pub fn connection(
         (Ok(port), Ok(_), Some(ip)) => (Some(format!("http://{ip}:{port}/?t={token}")), None),
     };
     Connection {
-        qr_svg: url.as_deref().map(qr_svg),
+        qr_svg: url.as_deref().map(|url| qr.svg(url, qr_svg)),
         ip: url.as_ref().and(ip),
         url,
         candidates,
@@ -110,8 +128,22 @@ mod tests {
     }
 
     #[test]
+    fn the_qr_is_drawn_once_per_url() {
+        let mut cache = QrCache::default();
+        let mut drawn = Vec::new();
+        for url in ["a", "a", "b", "b", "a"] {
+            let svg = cache.svg(url, |url| {
+                drawn.push(url.to_string());
+                format!("<svg>{url}</svg>")
+            });
+            assert_eq!(svg, format!("<svg>{url}</svg>"));
+        }
+        assert_eq!(drawn, ["a", "b", "a"]);
+    }
+
+    #[test]
     fn url_and_qr_use_the_best_address() {
-        let shown = connection(&Ok(47800), &found(), None, "abc");
+        let shown = connection(&Ok(47800), &found(), None, "abc", &mut QrCache::default());
         let url = "http://192.168.1.2:47800/?t=abc";
         assert_eq!(shown.url.as_deref(), Some(url));
         assert_eq!(shown.qr_svg, Some(crate::network::qr_svg(url)));
@@ -123,11 +155,11 @@ mod tests {
     #[test]
     fn the_chosen_address_is_used_while_it_exists() {
         let chosen = Some(candidate(3).ip);
-        let shown = connection(&Ok(5000), &found(), chosen, "abc");
+        let shown = connection(&Ok(5000), &found(), chosen, "abc", &mut QrCache::default());
         assert_eq!(shown.url.as_deref(), Some("http://192.168.1.3:5000/?t=abc"));
 
         let gone = Some(candidate(9).ip);
-        let shown = connection(&Ok(5000), &found(), gone, "abc");
+        let shown = connection(&Ok(5000), &found(), gone, "abc", &mut QrCache::default());
         assert_eq!(shown.ip, Some(candidate(2).ip));
     }
 
@@ -135,7 +167,7 @@ mod tests {
         server: Result<u16, String>,
         network: Result<Vec<Candidate>, String>,
     ) -> (Connection, Problem) {
-        let shown = connection(&server, &network, None, "abc");
+        let shown = connection(&server, &network, None, "abc", &mut QrCache::default());
         assert_eq!((&shown.url, &shown.qr_svg, shown.ip), (&None, &None, None));
         let problem = shown.problem.clone().expect("a problem");
         (shown, problem)
@@ -162,7 +194,7 @@ mod tests {
     #[test]
     fn serializes_with_the_names_the_window_reads() {
         let state = AppState {
-            connection: connection(&Ok(47800), &found(), None, "abc"),
+            connection: connection(&Ok(47800), &found(), None, "abc", &mut QrCache::default()),
             settings: Settings::default(),
             status: Status::default(),
             os: TargetOs::Windows,
