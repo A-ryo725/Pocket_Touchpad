@@ -5,6 +5,8 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -69,6 +71,10 @@ const MAX_SHORTCUTS: usize = 24;
 const MAX_LABEL_CHARS: usize = 20;
 const SPEED_RANGE: (f32, f32) = (0.2, 5.0);
 const ACCELERATION_RANGE: (f32, f32) = (0.0, 1.0);
+/// A scanner or sync client may hold the settings file for a moment.
+const READ_ATTEMPTS: u32 = 3;
+const READ_RETRY_DELAY: Duration = Duration::from_millis(50);
+const UTF8_BOM: &[u8] = b"\xef\xbb\xbf";
 
 impl Settings {
     /// Brings values from a file or the UI into range.
@@ -155,38 +161,73 @@ struct ClientShortcut<'a> {
 
 pub struct SettingsStore {
     path: PathBuf,
+    /// The file on disk has neither been read nor copied to `.bak`.
+    needs_backup: bool,
 }
 
 impl SettingsStore {
-    /// An unreadable file is set aside as `.bak` and defaults are used.
+    /// An unparsable file is set aside as `.bak`; an unreadable one is left in
+    /// place until `save` can back it up. Both give defaults.
     pub fn load(path: impl Into<PathBuf>) -> (Self, Settings) {
         let path = path.into();
-        let settings = match fs::read(&path) {
-            Ok(bytes) => match serde_json::from_slice::<Settings>(&bytes) {
-                Ok(settings) => settings.sanitized(),
-                Err(_) => {
-                    // Defaults are still usable if the copy cannot be kept.
-                    let _ = fs::rename(&path, with_suffix(&path, ".bak"));
-                    Settings::default()
+        let mut needs_backup = false;
+        let settings = match read_with_retry(&path) {
+            Ok(bytes) => {
+                // Some Windows editors add a byte order mark.
+                let json = bytes.strip_prefix(UTF8_BOM).unwrap_or(&bytes);
+                match serde_json::from_slice::<Settings>(json) {
+                    Ok(settings) => settings.sanitized(),
+                    Err(_) => {
+                        needs_backup = back_up(&path).is_err();
+                        Settings::default()
+                    }
                 }
-            },
-            Err(_) => Settings::default(),
+            }
+            Err(error) => {
+                needs_backup = error.kind() != io::ErrorKind::NotFound;
+                Settings::default()
+            }
         };
-        (Self { path }, settings)
+        (Self { path, needs_backup }, settings)
     }
 
     /// Replaces the file in one step, so a crash cannot leave half of it.
-    pub fn save(&self, settings: &Settings) -> io::Result<()> {
+    /// Fails rather than lose a file that could not be read or backed up.
+    pub fn save(&mut self, settings: &Settings) -> io::Result<()> {
+        if self.needs_backup {
+            if self.path.try_exists()? {
+                back_up(&self.path)?;
+            }
+            self.needs_backup = false;
+        }
         if let Some(dir) = self.path.parent() {
             fs::create_dir_all(dir)?;
         }
         let temp = with_suffix(&self.path, ".tmp");
         let mut file = File::create(&temp)?;
-        file.write_all(&serde_json::to_vec_pretty(settings)?)?;
+        file.write_all(&serde_json::to_vec_pretty(&settings.clone().sanitized())?)?;
         file.sync_all()?;
         drop(file);
         fs::rename(&temp, &self.path)
     }
+}
+
+fn read_with_retry(path: &Path) -> io::Result<Vec<u8>> {
+    for _ in 1..READ_ATTEMPTS {
+        match fs::read(path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                thread::sleep(READ_RETRY_DELAY);
+            }
+            result => return result,
+        }
+    }
+    fs::read(path)
+}
+
+/// Moves the file to `.bak`, or copies it there if it cannot be moved.
+fn back_up(path: &Path) -> io::Result<()> {
+    let backup = with_suffix(path, ".bak");
+    fs::rename(path, &backup).or_else(|_| fs::copy(path, &backup).map(drop))
 }
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -264,7 +305,7 @@ mod tests {
     fn saves_and_loads_the_same_settings() {
         let dir = TempDir::new();
         let path = dir.0.join("sub").join("settings.json");
-        let (store, first) = SettingsStore::load(&path);
+        let (mut store, first) = SettingsStore::load(&path);
         assert_eq!(first, Settings::default());
         store.save(&Settings::default()).unwrap();
         store.save(&changed()).unwrap();
@@ -467,5 +508,76 @@ mod tests {
                 "shortcuts": [{"id": 3, "label": "閉じる"}],
             })
         );
+    }
+
+    /// Makes `.bak` impossible to write, so no backup can succeed.
+    fn block_backup(dir: &TempDir) -> PathBuf {
+        let bak = dir.0.join("settings.json.bak");
+        fs::create_dir_all(bak.join("occupied")).unwrap();
+        bak
+    }
+
+    #[test]
+    fn unread_file_is_not_overwritten_without_a_backup() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        // Reading a directory fails with something other than NotFound.
+        fs::create_dir_all(path.join("original")).unwrap();
+        let bak = block_backup(&dir);
+
+        let (mut store, settings) = SettingsStore::load(&path);
+        assert_eq!(settings, Settings::default());
+        assert!(store.save(&changed()).is_err());
+        assert!(path.join("original").is_dir());
+
+        fs::remove_dir_all(&bak).unwrap();
+        store.save(&changed()).unwrap();
+        assert!(bak.join("original").is_dir());
+        assert_eq!(SettingsStore::load(&path).1, changed());
+    }
+
+    #[test]
+    fn corrupt_file_is_not_overwritten_without_a_backup() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        fs::write(&path, b"{oops").unwrap();
+        let bak = block_backup(&dir);
+
+        let (mut store, settings) = SettingsStore::load(&path);
+        assert_eq!(settings, Settings::default());
+        assert!(store.save(&changed()).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"{oops");
+
+        fs::remove_dir_all(&bak).unwrap();
+        store.save(&changed()).unwrap();
+        assert_eq!(fs::read(&bak).unwrap(), b"{oops");
+        store.save(&Settings::default()).unwrap();
+        assert_eq!(fs::read(&bak).unwrap(), b"{oops");
+    }
+
+    #[test]
+    fn leading_bom_is_accepted() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        fs::write(&path, "\u{feff}{\"pointerSpeed\": 2}").unwrap();
+        assert_eq!(SettingsStore::load(&path).1.pointer_speed, 2.0);
+        assert_eq!(dir.files(), ["settings.json"]);
+    }
+
+    #[test]
+    fn saved_values_are_sanitized() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        let (mut store, _) = SettingsStore::load(&path);
+        store
+            .save(&Settings {
+                pointer_speed: f32::NAN,
+                scroll_speed: 100.0,
+                ..Settings::default()
+            })
+            .unwrap();
+        let (_, loaded) = SettingsStore::load(&path);
+        assert_eq!((loaded.pointer_speed, loaded.scroll_speed), (1.0, 5.0));
+        assert_eq!(dir.files(), ["settings.json"]);
     }
 }

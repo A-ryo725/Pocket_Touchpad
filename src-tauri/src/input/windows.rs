@@ -75,10 +75,11 @@ fn scroll_inputs(dx: i32, dy: i32) -> [Option<INPUT>; 2] {
 }
 
 fn key_input(key: Key, down: bool) -> INPUT {
-    let mut flags = KEYBD_EVENT_FLAGS(0);
-    if is_extended(key) {
-        flags |= KEYEVENTF_EXTENDEDKEY;
-    }
+    let (vk, scan, mut flags) = match key_code(key) {
+        Code::Virtual(vk) if is_extended(key) => (vk, 0, KEYEVENTF_EXTENDEDKEY),
+        Code::Virtual(vk) => (vk, 0, KEYBD_EVENT_FLAGS(0)),
+        Code::Scan(scan) => (VIRTUAL_KEY(0), scan, KEYEVENTF_SCANCODE),
+    };
     if !down {
         flags |= KEYEVENTF_KEYUP;
     }
@@ -86,8 +87,8 @@ fn key_input(key: Key, down: bool) -> INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
-                wVk: virtual_key(key),
-                wScan: 0,
+                wVk: vk,
+                wScan: scan,
                 dwFlags: flags,
                 time: 0,
                 dwExtraInfo: 0,
@@ -122,103 +123,111 @@ fn is_extended(key: Key) -> bool {
     )
 }
 
-fn virtual_key(key: Key) -> VIRTUAL_KEY {
+/// How a key is named to `SendInput`.
+enum Code {
+    Virtual(VIRTUAL_KEY),
+    /// A physical position, for keys whose virtual code depends on the layout.
+    Scan(u16),
+}
+
+fn key_code(key: Key) -> Code {
+    use Code::{Scan, Virtual};
     match key {
-        Key::KeyA => VK_A,
-        Key::KeyB => VK_B,
-        Key::KeyC => VK_C,
-        Key::KeyD => VK_D,
-        Key::KeyE => VK_E,
-        Key::KeyF => VK_F,
-        Key::KeyG => VK_G,
-        Key::KeyH => VK_H,
-        Key::KeyI => VK_I,
-        Key::KeyJ => VK_J,
-        Key::KeyK => VK_K,
-        Key::KeyL => VK_L,
-        Key::KeyM => VK_M,
-        Key::KeyN => VK_N,
-        Key::KeyO => VK_O,
-        Key::KeyP => VK_P,
-        Key::KeyQ => VK_Q,
-        Key::KeyR => VK_R,
-        Key::KeyS => VK_S,
-        Key::KeyT => VK_T,
-        Key::KeyU => VK_U,
-        Key::KeyV => VK_V,
-        Key::KeyW => VK_W,
-        Key::KeyX => VK_X,
-        Key::KeyY => VK_Y,
-        Key::KeyZ => VK_Z,
-        Key::Digit0 => VK_0,
-        Key::Digit1 => VK_1,
-        Key::Digit2 => VK_2,
-        Key::Digit3 => VK_3,
-        Key::Digit4 => VK_4,
-        Key::Digit5 => VK_5,
-        Key::Digit6 => VK_6,
-        Key::Digit7 => VK_7,
-        Key::Digit8 => VK_8,
-        Key::Digit9 => VK_9,
-        Key::F1 => VK_F1,
-        Key::F2 => VK_F2,
-        Key::F3 => VK_F3,
-        Key::F4 => VK_F4,
-        Key::F5 => VK_F5,
-        Key::F6 => VK_F6,
-        Key::F7 => VK_F7,
-        Key::F8 => VK_F8,
-        Key::F9 => VK_F9,
-        Key::F10 => VK_F10,
-        Key::F11 => VK_F11,
-        Key::F12 => VK_F12,
-        Key::F13 => VK_F13,
-        Key::F14 => VK_F14,
-        Key::F15 => VK_F15,
-        Key::F16 => VK_F16,
-        Key::F17 => VK_F17,
-        Key::F18 => VK_F18,
-        Key::F19 => VK_F19,
-        Key::F20 => VK_F20,
-        Key::F21 => VK_F21,
-        Key::F22 => VK_F22,
-        Key::F23 => VK_F23,
-        Key::F24 => VK_F24,
-        Key::ArrowUp => VK_UP,
-        Key::ArrowDown => VK_DOWN,
-        Key::ArrowLeft => VK_LEFT,
-        Key::ArrowRight => VK_RIGHT,
-        Key::Home => VK_HOME,
-        Key::End => VK_END,
-        Key::PageUp => VK_PRIOR,
-        Key::PageDown => VK_NEXT,
-        Key::Insert => VK_INSERT,
-        Key::Delete => VK_DELETE,
-        Key::Backspace => VK_BACK,
-        Key::Tab => VK_TAB,
-        Key::Enter => VK_RETURN,
-        Key::Escape => VK_ESCAPE,
-        Key::Space => VK_SPACE,
-        Key::Minus => VK_OEM_MINUS,
-        Key::Equal => VK_OEM_PLUS,
-        Key::Comma => VK_OEM_COMMA,
-        Key::Period => VK_OEM_PERIOD,
-        Key::Slash => VK_OEM_2,
-        Key::Semicolon => VK_OEM_1,
-        Key::BracketLeft => VK_OEM_4,
-        Key::BracketRight => VK_OEM_6,
-        Key::AudioVolumeUp => VK_VOLUME_UP,
-        Key::AudioVolumeDown => VK_VOLUME_DOWN,
-        Key::AudioVolumeMute => VK_VOLUME_MUTE,
-        Key::MediaPlayPause => VK_MEDIA_PLAY_PAUSE,
-        Key::MediaTrackNext => VK_MEDIA_NEXT_TRACK,
-        Key::MediaTrackPrevious => VK_MEDIA_PREV_TRACK,
-        Key::BrowserBack => VK_BROWSER_BACK,
-        Key::BrowserForward => VK_BROWSER_FORWARD,
-        Key::ControlLeft => VK_LCONTROL,
-        Key::ShiftLeft => VK_LSHIFT,
-        Key::AltLeft => VK_LMENU,
-        Key::MetaLeft => VK_LWIN,
+        Key::KeyA => Virtual(VK_A),
+        Key::KeyB => Virtual(VK_B),
+        Key::KeyC => Virtual(VK_C),
+        Key::KeyD => Virtual(VK_D),
+        Key::KeyE => Virtual(VK_E),
+        Key::KeyF => Virtual(VK_F),
+        Key::KeyG => Virtual(VK_G),
+        Key::KeyH => Virtual(VK_H),
+        Key::KeyI => Virtual(VK_I),
+        Key::KeyJ => Virtual(VK_J),
+        Key::KeyK => Virtual(VK_K),
+        Key::KeyL => Virtual(VK_L),
+        Key::KeyM => Virtual(VK_M),
+        Key::KeyN => Virtual(VK_N),
+        Key::KeyO => Virtual(VK_O),
+        Key::KeyP => Virtual(VK_P),
+        Key::KeyQ => Virtual(VK_Q),
+        Key::KeyR => Virtual(VK_R),
+        Key::KeyS => Virtual(VK_S),
+        Key::KeyT => Virtual(VK_T),
+        Key::KeyU => Virtual(VK_U),
+        Key::KeyV => Virtual(VK_V),
+        Key::KeyW => Virtual(VK_W),
+        Key::KeyX => Virtual(VK_X),
+        Key::KeyY => Virtual(VK_Y),
+        Key::KeyZ => Virtual(VK_Z),
+        Key::Digit0 => Virtual(VK_0),
+        Key::Digit1 => Virtual(VK_1),
+        Key::Digit2 => Virtual(VK_2),
+        Key::Digit3 => Virtual(VK_3),
+        Key::Digit4 => Virtual(VK_4),
+        Key::Digit5 => Virtual(VK_5),
+        Key::Digit6 => Virtual(VK_6),
+        Key::Digit7 => Virtual(VK_7),
+        Key::Digit8 => Virtual(VK_8),
+        Key::Digit9 => Virtual(VK_9),
+        Key::F1 => Virtual(VK_F1),
+        Key::F2 => Virtual(VK_F2),
+        Key::F3 => Virtual(VK_F3),
+        Key::F4 => Virtual(VK_F4),
+        Key::F5 => Virtual(VK_F5),
+        Key::F6 => Virtual(VK_F6),
+        Key::F7 => Virtual(VK_F7),
+        Key::F8 => Virtual(VK_F8),
+        Key::F9 => Virtual(VK_F9),
+        Key::F10 => Virtual(VK_F10),
+        Key::F11 => Virtual(VK_F11),
+        Key::F12 => Virtual(VK_F12),
+        Key::F13 => Virtual(VK_F13),
+        Key::F14 => Virtual(VK_F14),
+        Key::F15 => Virtual(VK_F15),
+        Key::F16 => Virtual(VK_F16),
+        Key::F17 => Virtual(VK_F17),
+        Key::F18 => Virtual(VK_F18),
+        Key::F19 => Virtual(VK_F19),
+        Key::F20 => Virtual(VK_F20),
+        Key::F21 => Virtual(VK_F21),
+        Key::F22 => Virtual(VK_F22),
+        Key::F23 => Virtual(VK_F23),
+        Key::F24 => Virtual(VK_F24),
+        Key::ArrowUp => Virtual(VK_UP),
+        Key::ArrowDown => Virtual(VK_DOWN),
+        Key::ArrowLeft => Virtual(VK_LEFT),
+        Key::ArrowRight => Virtual(VK_RIGHT),
+        Key::Home => Virtual(VK_HOME),
+        Key::End => Virtual(VK_END),
+        Key::PageUp => Virtual(VK_PRIOR),
+        Key::PageDown => Virtual(VK_NEXT),
+        Key::Insert => Virtual(VK_INSERT),
+        Key::Delete => Virtual(VK_DELETE),
+        Key::Backspace => Virtual(VK_BACK),
+        Key::Tab => Virtual(VK_TAB),
+        Key::Enter => Virtual(VK_RETURN),
+        Key::Escape => Virtual(VK_ESCAPE),
+        Key::Space => Virtual(VK_SPACE),
+        Key::Minus => Scan(0x0C),
+        Key::Equal => Scan(0x0D),
+        Key::Comma => Scan(0x33),
+        Key::Period => Scan(0x34),
+        Key::Slash => Scan(0x35),
+        Key::Semicolon => Scan(0x27),
+        Key::BracketLeft => Scan(0x1A),
+        Key::BracketRight => Scan(0x1B),
+        Key::AudioVolumeUp => Virtual(VK_VOLUME_UP),
+        Key::AudioVolumeDown => Virtual(VK_VOLUME_DOWN),
+        Key::AudioVolumeMute => Virtual(VK_VOLUME_MUTE),
+        Key::MediaPlayPause => Virtual(VK_MEDIA_PLAY_PAUSE),
+        Key::MediaTrackNext => Virtual(VK_MEDIA_NEXT_TRACK),
+        Key::MediaTrackPrevious => Virtual(VK_MEDIA_PREV_TRACK),
+        Key::BrowserBack => Virtual(VK_BROWSER_BACK),
+        Key::BrowserForward => Virtual(VK_BROWSER_FORWARD),
+        Key::ControlLeft => Virtual(VK_LCONTROL),
+        Key::ShiftLeft => Virtual(VK_LSHIFT),
+        Key::AltLeft => Virtual(VK_LMENU),
+        Key::MetaLeft => Virtual(VK_LWIN),
     }
 }
 
@@ -233,11 +242,11 @@ mod tests {
         (mi.dx, mi.dy, mi.mouseData as i32, mi.dwFlags)
     }
 
-    fn keyboard(input: INPUT) -> (u16, KEYBD_EVENT_FLAGS) {
+    fn keyboard(input: INPUT) -> (u16, u16, KEYBD_EVENT_FLAGS) {
         assert_eq!(input.r#type, INPUT_KEYBOARD);
         // SAFETY: a keyboard input holds `ki`.
         let ki = unsafe { input.Anonymous.ki };
-        (ki.wVk.0, ki.dwFlags)
+        (ki.wVk.0, ki.wScan, ki.dwFlags)
     }
 
     #[test]
@@ -287,11 +296,6 @@ mod tests {
             (Key::ArrowLeft, 0x25),
             (Key::PageDown, 0x22),
             (Key::Enter, 0x0D),
-            (Key::Semicolon, 0xBA),
-            (Key::Equal, 0xBB),
-            (Key::Slash, 0xBF),
-            (Key::BracketLeft, 0xDB),
-            (Key::BracketRight, 0xDD),
             (Key::AudioVolumeUp, 0xAF),
             (Key::MediaPlayPause, 0xB3),
             (Key::BrowserBack, 0xA6),
@@ -300,7 +304,33 @@ mod tests {
             (Key::AltLeft, 0xA4),
             (Key::MetaLeft, 0x5B),
         ] {
-            assert_eq!(keyboard(key_input(key, true)).0, code, "{key:?}");
+            let (vk, scan, _) = keyboard(key_input(key, true));
+            assert_eq!((vk, scan), (code, 0), "{key:?}");
+        }
+    }
+
+    #[test]
+    fn punctuation_is_sent_by_physical_position() {
+        for (key, scan) in [
+            (Key::Minus, 0x0C),
+            (Key::Equal, 0x0D),
+            (Key::BracketLeft, 0x1A),
+            (Key::BracketRight, 0x1B),
+            (Key::Semicolon, 0x27),
+            (Key::Comma, 0x33),
+            (Key::Period, 0x34),
+            (Key::Slash, 0x35),
+        ] {
+            assert_eq!(
+                keyboard(key_input(key, true)),
+                (0, scan, KEYEVENTF_SCANCODE),
+                "{key:?}"
+            );
+            assert_eq!(
+                keyboard(key_input(key, false)),
+                (0, scan, KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP),
+                "{key:?}"
+            );
         }
     }
 
@@ -319,12 +349,12 @@ mod tests {
             Key::MetaLeft,
         ] {
             assert_eq!(
-                keyboard(key_input(key, true)).1,
+                keyboard(key_input(key, true)).2,
                 KEYEVENTF_EXTENDEDKEY,
                 "{key:?}"
             );
             assert_eq!(
-                keyboard(key_input(key, false)).1,
+                keyboard(key_input(key, false)).2,
                 KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP,
                 "{key:?}"
             );
@@ -336,8 +366,8 @@ mod tests {
             Key::ControlLeft,
             Key::AltLeft,
         ] {
-            assert_eq!(keyboard(key_input(key, true)).1, KEYBD_EVENT_FLAGS(0));
-            assert_eq!(keyboard(key_input(key, false)).1, KEYEVENTF_KEYUP);
+            assert_eq!(keyboard(key_input(key, true)).2, KEYBD_EVENT_FLAGS(0));
+            assert_eq!(keyboard(key_input(key, false)).2, KEYEVENTF_KEYUP);
         }
     }
 }

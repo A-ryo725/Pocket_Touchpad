@@ -14,12 +14,15 @@ pub struct Tuning {
     pub accel_fast: f64,
     pub speed_slow: f64,
     pub speed_fast: f64,
-    /// Weight of the newest sample in the smoothed speed.
+    /// Weight of the newest packet in the averaged distance and interval.
     pub smoothing: f64,
-    /// Bounds on the packet interval, so Wi-Fi bursts do not read as flicks.
+    /// Bounds on the averaged packet interval, so bunched packets do not read
+    /// as flicks. `dt_max` cannot apply to single packets: four frames held
+    /// back arrive further apart than that.
     pub dt_min: Duration,
     pub dt_max: Duration,
-    /// Interval assumed for the first packet of a motion.
+    /// Interval assumed for the first packet of a motion, and the least one
+    /// assumed until that long has passed.
     pub dt_first: Duration,
     /// A pause this long forgets the speed.
     pub speed_reset: Duration,
@@ -35,7 +38,7 @@ impl Default for Tuning {
             accel_fast: 2.4,
             speed_slow: 0.05,
             speed_fast: 1.5,
-            smoothing: 0.5,
+            smoothing: 0.2,
             dt_min: Duration::from_millis(6),
             dt_max: Duration::from_millis(50),
             dt_first: Duration::from_millis(16),
@@ -59,26 +62,46 @@ impl Tuning {
 /// Wire motion is in 1/16 finger px.
 const WIRE_SCALE: f64 = 16.0;
 
+#[derive(Clone, Copy, PartialEq)]
+enum Hold {
+    Up,
+    Down,
+    /// Down on the OS although it should not be: the release failed.
+    ReleasePending,
+}
+
 /// The OS side, with what is currently held down on it.
 struct Device {
     backend: Box<dyn InputBackend>,
-    buttons: [bool; 3],
-    /// In press order.
+    buttons: [Hold; 3],
+    /// In press order. Shortcuts release their keys at once, so any key left
+    /// here between events is waiting for a release.
     keys: Vec<Key>,
 }
 
 impl Device {
     fn press_button(&mut self, button: MouseButton) {
-        if !self.buttons[button as usize] && self.backend.button(button, true).is_ok() {
-            self.buttons[button as usize] = true;
+        let hold = &mut self.buttons[button as usize];
+        match *hold {
+            Hold::Down => {}
+            // Already down on the OS; wanted again, so no longer to be released.
+            Hold::ReleasePending => *hold = Hold::Down,
+            Hold::Up => {
+                if self.backend.button(button, true).is_ok() {
+                    *hold = Hold::Down;
+                }
+            }
         }
     }
 
-    /// Stays held if the OS call fails, so a later release retries it.
     fn release_button(&mut self, button: MouseButton) {
-        if self.buttons[button as usize] && self.backend.button(button, false).is_ok() {
-            self.buttons[button as usize] = false;
+        if self.buttons[button as usize] == Hold::Up {
+            return;
         }
+        self.buttons[button as usize] = match self.backend.button(button, false) {
+            Ok(()) => Hold::Up,
+            Err(_) => Hold::ReleasePending,
+        };
     }
 
     fn press_key(&mut self, key: Key) -> bool {
@@ -99,12 +122,27 @@ impl Device {
             }
         }
     }
+
+    fn has_pending(&self) -> bool {
+        !self.keys.is_empty() || self.buttons.contains(&Hold::ReleasePending)
+    }
+}
+
+const BUTTONS: [MouseButton; 3] = [MouseButton::Left, MouseButton::Right, MouseButton::Middle];
+
+#[derive(Clone, Copy)]
+struct Speed {
+    /// First and latest packet of this motion.
+    since: Instant,
+    at: Instant,
+    /// Moving averages per packet, in finger px and ms.
+    distance: f64,
+    interval: f64,
 }
 
 #[derive(Default)]
 struct Motion {
-    /// Time and smoothed speed of the last move.
-    speed: Option<(Instant, f64)>,
+    speed: Option<Speed>,
     move_rest: [f64; 2],
     scroll_rest: [f64; 2],
 }
@@ -128,7 +166,7 @@ impl InputEngine {
         let mut engine = Self {
             device: Device {
                 backend,
-                buttons: [false; 3],
+                buttons: [Hold::Up; 3],
                 keys: Vec::with_capacity(8),
             },
             tuning: Tuning::default(),
@@ -145,13 +183,13 @@ impl InputEngine {
         engine
     }
 
-    /// `settings` must already be sanitized.
     pub fn apply_settings(&mut self, settings: &Settings) {
+        let settings = settings.clone().sanitized();
         self.pointer_speed = settings.pointer_speed.into();
         self.acceleration = settings.acceleration.into();
         self.scroll_speed = settings.scroll_speed.into();
         self.natural_scroll = settings.natural_scroll;
-        self.shortcuts.clone_from(&settings.shortcuts);
+        self.shortcuts = settings.shortcuts;
     }
 
     /// Releases everything and makes any earlier session stale.
@@ -163,14 +201,33 @@ impl InputEngine {
         self.last_session
     }
 
-    pub fn end_session(&mut self, session: u64) {
+    /// Returns false while a release is still outstanding; call
+    /// `retry_pending` until it succeeds.
+    pub fn end_session(&mut self, session: u64) -> bool {
         if self.session == Some(session) {
             self.release_all();
             self.session = None;
         }
+        !self.device.has_pending()
+    }
+
+    /// Retries releases that failed, leaving what the user holds alone.
+    /// Returns true when none is outstanding.
+    pub fn retry_pending(&mut self) -> bool {
+        if !self.device.has_pending() {
+            return true;
+        }
+        for button in BUTTONS {
+            if self.device.buttons[button as usize] == Hold::ReleasePending {
+                self.device.release_button(button);
+            }
+        }
+        self.device.release_keys();
+        !self.device.has_pending()
     }
 
     pub fn handle(&mut self, session: u64, event: &ClientEvent, now: Instant) {
+        self.retry_pending();
         if self.session != Some(session) {
             return;
         }
@@ -181,7 +238,7 @@ impl InputEngine {
                 ButtonState::Down => self.device.press_button(button),
                 ButtonState::Up => self.device.release_button(button),
                 ButtonState::Click => {
-                    if !self.device.buttons[button as usize] {
+                    if self.device.buttons[button as usize] == Hold::Up {
                         self.device.press_button(button);
                         self.device.release_button(button);
                     }
@@ -192,11 +249,13 @@ impl InputEngine {
         }
     }
 
-    pub fn release_all(&mut self) {
-        for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+    /// Returns true when everything has been released.
+    pub fn release_all(&mut self) -> bool {
+        for button in BUTTONS {
             self.device.release_button(button);
         }
         self.device.release_keys();
+        !self.device.has_pending()
     }
 
     fn move_by(&mut self, dx: i16, dy: i16, now: Instant) {
@@ -216,16 +275,32 @@ impl InputEngine {
         let previous = self
             .motion
             .speed
-            .map(|(at, speed)| (now.saturating_duration_since(at), speed))
-            .filter(|&(since, _)| since <= t.speed_reset);
-        let speed = match previous {
-            Some((since, smoothed)) => {
-                let raw = distance / millis(since.clamp(t.dt_min, t.dt_max));
-                smoothed + t.smoothing * (raw - smoothed)
+            .filter(|p| now.saturating_duration_since(p.at) <= t.speed_reset);
+        let next = match previous {
+            Some(p) => {
+                let interval = millis(now.saturating_duration_since(p.at));
+                Speed {
+                    at: now,
+                    distance: p.distance + t.smoothing * (distance - p.distance),
+                    interval: p.interval + t.smoothing * (interval - p.interval),
+                    ..p
+                }
             }
-            None => distance / millis(t.dt_first),
+            None => Speed {
+                since: now,
+                at: now,
+                distance,
+                interval: millis(t.dt_first),
+            },
         };
-        self.motion.speed = Some((now, speed));
+        self.motion.speed = Some(next);
+        // Packets right behind the first are a burst, not a faster finger.
+        let floor = if now.saturating_duration_since(next.since) < t.dt_first {
+            t.dt_first
+        } else {
+            t.dt_min
+        };
+        let speed = next.distance / next.interval.clamp(millis(floor), millis(t.dt_max));
         self.pointer_speed * t.base_gain * t.accel(speed, self.acceleration)
     }
 
@@ -248,8 +323,10 @@ impl InputEngine {
             return;
         };
         let device = &mut self.device;
-        // A key left stuck by an earlier failure would change this combination.
-        device.release_keys();
+        // A key stuck by an earlier failure would change this combination.
+        if !device.keys.is_empty() {
+            return;
+        }
         let os = TargetOs::current();
         if shortcut
             .modifiers
@@ -259,6 +336,12 @@ impl InputEngine {
             device.press_key(shortcut.key);
         }
         device.release_keys();
+    }
+}
+
+impl Drop for InputEngine {
+    fn drop(&mut self) {
+        self.release_all();
     }
 }
 
@@ -357,6 +440,11 @@ mod tests {
 
         fn at(&mut self, ms: u64, event: ClientEvent) {
             let now = self.start + Duration::from_millis(ms);
+            self.engine.handle(self.session, &event, now);
+        }
+
+        fn at_us(&mut self, us: u64, event: ClientEvent) {
+            let now = self.start + Duration::from_micros(us);
             self.engine.handle(self.session, &event, now);
         }
 
@@ -503,27 +591,83 @@ mod tests {
 
     #[test]
     fn burst_does_not_spike() {
-        // Packets delivered all at once count as 6ms apart, not as infinitely fast.
-        let run = |interval: u64| {
-            let mut rig = Rig::new(settings(1.0));
-            for i in 0..20 {
-                rig.at(i * interval, move_x(64));
-            }
-            rig.moves()
-        };
-        assert_eq!(run(0), run(6));
+        // Packets delivered together count as no closer than 6ms apart.
+        let mut steady = Rig::new(settings(1.0));
+        for i in 0..40 {
+            steady.at(i * 6, move_x(64));
+        }
+        let settled = steady.moves().last().unwrap().0;
+
+        let mut rig = Rig::new(settings(1.0));
+        for i in 0..10 {
+            rig.at(i * 16, move_x(64));
+        }
+        rig.moves();
+        for _ in 0..40 {
+            rig.at(160, move_x(64));
+        }
+        let burst = rig.moves();
+        assert!(
+            burst.iter().all(|m| m.0 <= settled + 1),
+            "{settled} {burst:?}"
+        );
     }
 
     #[test]
     fn long_intervals_are_capped() {
         let run = |interval: u64| {
             let mut rig = Rig::new(settings(1.0));
-            for i in 0..20 {
+            for i in 0..40 {
                 rig.at(i * interval, move_x(640));
             }
-            rig.moves()
+            rig.moves();
+            for i in 40..50 {
+                rig.at(i * interval, move_x(640));
+            }
+            total_x(&rig.moves())
         };
-        assert_eq!(run(90), run(50));
+        assert!((run(90) - run(50)).abs() <= 1, "{} {}", run(90), run(50));
+    }
+
+    const FRAME_US: u64 = 16_667;
+
+    #[test]
+    fn bunched_packets_travel_like_even_ones() {
+        // A 60Hz path, held back and delivered `group` packets at a time.
+        let total = |dx: i16, group: u64| {
+            let mut rig = Rig::new(settings(0.5));
+            for i in 0..120 {
+                let delivered = i / group * group + group - 1;
+                rig.at_us(delivered * FRAME_US, move_x(dx));
+            }
+            f64::from(total_x(&rig.moves()))
+        };
+        for dx in [32, 80, 160, 224, 320, 480] {
+            let even = total(dx, 1);
+            for group in 2..=4 {
+                let off = total(dx, group) / even - 1.0;
+                assert!(off.abs() <= 0.12, "dx {dx} group {group}: {off:+.3}");
+            }
+        }
+    }
+
+    #[test]
+    fn first_packets_after_a_reset_neither_spike_nor_stall() {
+        let lone = {
+            let mut rig = Rig::new(settings(1.0));
+            rig.send(move_x(320));
+            total_x(&rig.moves())
+        };
+        for (name, spacing) in [("burst", 0), ("even", FRAME_US)] {
+            let mut rig = Rig::new(settings(1.0));
+            for start in [0, 1_000_000] {
+                for i in 0..4 {
+                    rig.at_us(start + i * spacing, move_x(320));
+                    let moved = total_x(&rig.moves());
+                    assert!((moved - lone).abs() <= 2, "{name} {i}: {moved} vs {lone}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -744,6 +888,116 @@ mod tests {
         rig.send(move_x(160));
         rig.button(MouseButton::Left, ButtonState::Down);
         assert_eq!(rig.rec.take(), []);
+    }
+
+    #[test]
+    fn click_with_a_failed_up_is_retried_before_the_next_event() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.rec.fail(&[LEFT_UP]);
+        rig.button(MouseButton::Left, ButtonState::Click);
+        assert_eq!(rig.rec.take(), [LEFT_DOWN, LEFT_UP]);
+        rig.send(move_x(160));
+        assert_eq!(rig.rec.take(), [LEFT_UP, Call::Move(15, 0)]);
+
+        rig.rec.fail(&[]);
+        rig.send(move_x(160));
+        assert_eq!(rig.rec.take(), [LEFT_UP, Call::Move(15, 0)]);
+        rig.button(MouseButton::Left, ButtonState::Click);
+        assert_eq!(rig.rec.take(), [LEFT_DOWN, LEFT_UP]);
+    }
+
+    #[test]
+    fn pressing_again_cancels_the_pending_release() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.rec.fail(&[LEFT_UP]);
+        rig.button(MouseButton::Left, ButtonState::Click);
+        rig.button(MouseButton::Left, ButtonState::Down);
+        rig.rec.take();
+
+        rig.rec.fail(&[]);
+        rig.send(move_x(160));
+        assert!(rig.engine.retry_pending());
+        assert_eq!(rig.rec.take(), [Call::Move(15, 0)]);
+        rig.button(MouseButton::Left, ButtonState::Up);
+        assert_eq!(rig.rec.take(), [LEFT_UP]);
+    }
+
+    #[test]
+    fn shortcut_is_abandoned_while_a_modifier_is_stuck() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.rec.fail(&[CTRL_UP]);
+        rig.send(ClientEvent::Shortcut { id: 7 });
+        rig.rec.take();
+        rig.send(ClientEvent::Shortcut { id: 7 });
+        assert_eq!(rig.rec.take(), [CTRL_UP]);
+    }
+
+    #[test]
+    fn failed_release_at_session_end_is_reported_and_retried() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.button(MouseButton::Left, ButtonState::Down);
+        rig.rec.take();
+        rig.rec.fail(&[LEFT_UP]);
+        assert!(!rig.engine.end_session(rig.session));
+        assert_eq!(rig.rec.take(), [LEFT_UP]);
+        assert!(!rig.engine.retry_pending());
+        assert_eq!(rig.rec.take(), [LEFT_UP]);
+
+        rig.rec.fail(&[]);
+        assert!(rig.engine.retry_pending());
+        assert_eq!(rig.rec.take(), [LEFT_UP]);
+        assert!(rig.engine.retry_pending());
+        assert_eq!(rig.rec.take(), []);
+    }
+
+    #[test]
+    fn release_results_are_reported() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.button(MouseButton::Right, ButtonState::Down);
+        rig.rec.fail(&[RIGHT_UP]);
+        assert!(!rig.engine.release_all());
+        rig.rec.fail(&[]);
+        assert!(rig.engine.release_all());
+        assert!(rig.engine.end_session(rig.session));
+    }
+
+    #[test]
+    fn retry_pending_leaves_a_held_button_alone() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.button(MouseButton::Left, ButtonState::Down);
+        rig.rec.take();
+        assert!(rig.engine.retry_pending());
+        assert_eq!(rig.rec.take(), []);
+    }
+
+    #[test]
+    fn dropping_the_engine_releases_everything() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.button(MouseButton::Left, ButtonState::Down);
+        rig.rec.take();
+        let rec = rig.rec.clone();
+        drop(rig);
+        assert_eq!(rec.take(), [LEFT_UP]);
+    }
+
+    #[test]
+    fn unsanitized_settings_are_tamed() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.engine.apply_settings(&Settings {
+            pointer_speed: 100.0,
+            ..settings(0.0)
+        });
+        rig.send(move_x(160));
+        assert_eq!(rig.rec.take(), [Call::Move(75, 0)]);
+
+        rig.engine.apply_settings(&Settings {
+            pointer_speed: f32::NAN,
+            scroll_speed: f32::NAN,
+            ..settings(0.0)
+        });
+        rig.send(move_x(160));
+        rig.send(ClientEvent::Scroll { dx: 0, dy: 160 });
+        assert_eq!(rig.rec.take(), [Call::Move(15, 0), Call::Scroll(0, 20)]);
     }
 
     #[test]

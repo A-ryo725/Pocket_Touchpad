@@ -86,10 +86,15 @@ pub fn rank(mut list: Vec<Candidate>, default_route: Option<Ipv4Addr>) -> Vec<Ca
             [192, 168, ..] => 0,
             [10, ..] => 1,
             [172, 16..=31, ..] => 2,
-            [169, 254, ..] => 4,
             _ => 3,
         };
-        (c.is_virtual, Some(c.ip) != default_route, range)
+        // A link-local address means no DHCP, so nothing is worse.
+        (
+            c.ip.is_link_local(),
+            c.is_virtual,
+            Some(c.ip) != default_route,
+            range,
+        )
     });
     list
 }
@@ -220,6 +225,19 @@ mod tests {
                 "172.32.0.1",
                 "169.254.3.4"
             ]
+        );
+    }
+
+    #[test]
+    fn link_local_is_last_even_after_virtual_adapters() {
+        let list = [
+            candidate("169.254.3.4", "Wi-Fi"),
+            candidate("192.168.50.1", "vEthernet (WSL)"),
+            candidate("10.0.0.2", "Ethernet"),
+        ];
+        assert_eq!(
+            order(&list, Some("169.254.3.4")),
+            ["10.0.0.2", "192.168.50.1", "169.254.3.4"]
         );
     }
 
