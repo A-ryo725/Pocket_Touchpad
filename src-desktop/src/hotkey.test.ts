@@ -10,6 +10,7 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 const standard: PauseHotkey = { enabled: true, modifiers: ['ctrl', 'alt'], key: 'KeyP' };
 
 let sent: PauseHotkey[];
+let held: boolean[];
 let editor: ReturnType<typeof createShortcutEditor>;
 let view: ReturnType<typeof createHotkeySettings>;
 
@@ -23,7 +24,8 @@ function state(
 beforeEach(() => {
   loadPage();
   sent = [];
-  editor = createShortcutEditor({ change() {}, reset() {} });
+  held = [];
+  editor = createShortcutEditor({ change() {}, reset() {}, recording: (on) => held.push(on) });
   view = createHotkeySettings({ set: (hotkey) => sent.push(hotkey), record: editor.record });
   view.show(state());
 });
@@ -76,6 +78,22 @@ describe('the hotkey row', () => {
     press('KeyL', 'ctrlKey', 'shiftKey');
     confirm();
     expect(sent).toEqual([{ enabled: true, modifiers: ['ctrl', 'shift'], key: 'KeyL' }]);
+  });
+
+  it('has the PC let go of the hotkey while the current one is recorded', () => {
+    record();
+    expect(held).toEqual([true]);
+    press('KeyP', 'ctrlKey', 'altKey');
+    confirm();
+    expect(held).toEqual([true, false]);
+    expect(sent).toEqual([standard]);
+  });
+
+  it('keeps it let go while a refused key is followed by another', () => {
+    record();
+    press('KeyA');
+    $('record').dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyA', bubbles: true }));
+    expect(held).toEqual([true]);
   });
 
   it('refuses a key without a modifier, and takes a function key alone', () => {

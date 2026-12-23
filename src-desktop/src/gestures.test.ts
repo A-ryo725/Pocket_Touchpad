@@ -37,7 +37,7 @@ beforeEach(() => {
   gestures = defaults;
   shortcuts = registered;
   changes = 0;
-  editor = createShortcutEditor({ change() {}, reset() {} });
+  editor = createShortcutEditor({ change() {}, reset() {}, recording() {} });
   view = createGestureSettings({
     change(patch) {
       changes++;

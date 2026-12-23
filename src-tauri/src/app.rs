@@ -16,6 +16,7 @@ use std::time::Duration;
 use tauri::async_runtime::{block_on, spawn, spawn_blocking};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::webview::PageLoadEvent;
 use tauri::window::Color;
 use tauri::{
     generate_handler, AppHandle, Emitter, Manager, RunEvent, Theme, WebviewUrl,
@@ -84,6 +85,28 @@ fn set_paused(app: Shared, paused: bool) -> AppState {
     app.controller.state()
 }
 
+/// Sent while the window records a key combination: the hotkey is let go of, so
+/// that pressing it is recorded. On the main thread, as below.
+#[tauri::command]
+fn set_recording(handle: AppHandle, app: Shared, recording: bool) {
+    let os = PluginHotkeys(handle);
+    if recording {
+        app.controller.suspend_hotkey(&os);
+    } else {
+        app.controller.resume_hotkey(&os);
+        // Another program may have taken it, which the window says.
+        app.changed.notify_one();
+    }
+}
+
+/// Takes the hotkey back when the window cannot say that it is done with it.
+fn resume_hotkey(app: &AppHandle) {
+    if let Some(shared) = app.try_state::<Arc<App>>() {
+        shared.controller.resume_hotkey(&PluginHotkeys(app.clone()));
+        shared.changed.notify_one();
+    }
+}
+
 /// Not async, so that it runs on the main thread, where the OS takes hotkeys.
 #[tauri::command]
 fn set_pause_hotkey(handle: AppHandle, app: Shared, hotkey: PauseHotkey) -> AppState {
@@ -136,7 +159,8 @@ pub fn run() {
             regenerate,
             select_ip,
             set_paused,
-            set_pause_hotkey
+            set_pause_hotkey,
+            set_recording
         ])
         .setup(|app| {
             // A returned error would only make Tauri panic, with nothing shown.
@@ -280,16 +304,25 @@ fn open_window(app: &AppHandle) -> tauri::Result<()> {
         // On a small or scaled screen it would otherwise reach under the taskbar.
         .prevent_overflow()
         .visible(false)
+        // A page loaded again has forgotten that it was recording.
+        .on_page_load(|window, payload| {
+            if payload.event() == PageLoadEvent::Started {
+                resume_hotkey(window.app_handle());
+            }
+        })
         .build()?;
     // Only looks: a failure must not keep the window from opening.
     if let Ok(theme) = window.theme() {
         let _ = window.set_background_color(Some(background(theme)));
     }
     let painted = window.clone();
-    window.on_window_event(move |event| {
-        if let WindowEvent::ThemeChanged(theme) = event {
+    window.on_window_event(move |event| match event {
+        WindowEvent::ThemeChanged(theme) => {
             let _ = painted.set_background_color(Some(background(*theme)));
         }
+        // Closed while recording.
+        WindowEvent::Destroyed => resume_hotkey(painted.app_handle()),
+        _ => {}
     });
     window.show()?;
     // The window is open either way.

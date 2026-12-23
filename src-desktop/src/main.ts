@@ -145,9 +145,20 @@ const store = createStore({
   },
 });
 
+/** One after the other, so that taking the hotkey back cannot overtake letting go. */
+let told = Promise.resolve();
+
 const shortcuts = createShortcutEditor({
   change: store.change,
   reset: () => store.run(api.resetShortcuts),
+  recording(on) {
+    told = told
+      .then(() => api.setRecording(on))
+      .catch((error) => {
+        failure = `操作を完了できませんでした。(${error})`;
+        showNotices();
+      });
+  },
 });
 
 const gestures = createGestureSettings({ change: store.change, record: shortcuts.record });

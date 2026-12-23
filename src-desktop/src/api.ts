@@ -85,6 +85,9 @@ export const updateSettings = (settings: Settings) =>
 export const resetShortcuts = () => invoke<AppState>('reset_shortcuts');
 export const regenerate = () => invoke<AppState>('regenerate');
 export const selectIp = (ip: string | null) => invoke<AppState>('select_ip', { ip });
+/** While a key is being read, so that the pause hotkey reaches the window. */
+export const setRecording = (recording: boolean) =>
+  invoke<void>('set_recording', { recording });
 export const setPaused = (paused: boolean) => invoke<AppState>('set_paused', { paused });
 export const setPauseHotkey = (hotkey: PauseHotkey) =>
   invoke<AppState>('set_pause_hotkey', { hotkey });

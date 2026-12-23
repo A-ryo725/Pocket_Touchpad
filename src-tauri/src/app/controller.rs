@@ -28,12 +28,15 @@ pub struct Controller {
 struct Registration {
     registered: Option<KeyCombo>,
     refused: Option<KeyCombo>,
+    /// The OS has been told to let go of `registered` for a while.
+    suspended: bool,
 }
 
 impl Registration {
     /// Registers `wanted` in place of what there was. If the OS will not give
     /// it, what there was stays.
     fn change(&mut self, os: &dyn Hotkeys, wanted: Option<KeyCombo>) -> bool {
+        self.resume(os);
         self.refused = None;
         if wanted == self.registered {
             return true;
@@ -48,6 +51,28 @@ impl Registration {
             os.unregister(&old);
         }
         true
+    }
+
+    /// Lets go of the combination for now, so that its keys reach the window.
+    fn suspend(&mut self, os: &dyn Hotkeys) {
+        if !self.suspended {
+            self.suspended = true;
+            if let Some(combo) = &self.registered {
+                os.unregister(combo);
+            }
+        }
+    }
+
+    /// Takes it back. Another program may have taken it meanwhile.
+    fn resume(&mut self, os: &dyn Hotkeys) {
+        if !std::mem::take(&mut self.suspended) {
+            return;
+        }
+        if let Some(combo) = &self.registered {
+            if os.register(combo).is_err() {
+                self.refused = self.registered.take();
+            }
+        }
     }
 }
 
@@ -113,6 +138,15 @@ impl Controller {
 
     pub fn release_hotkey(&self, os: &dyn Hotkeys) {
         lock(&self.hotkey).change(os, None);
+    }
+
+    /// While the window records a key, the hotkey must not act on it.
+    pub fn suspend_hotkey(&self, os: &dyn Hotkeys) {
+        lock(&self.hotkey).suspend(os);
+    }
+
+    pub fn resume_hotkey(&self, os: &dyn Hotkeys) {
+        lock(&self.hotkey).resume(os);
     }
 
     /// Stores an address lookup. True if it differs from the last one.
@@ -429,6 +463,88 @@ mod tests {
         // The window may still hold settings from before the change.
         app.update_settings(Settings::default());
         assert_eq!(app.state().settings.pause_hotkey, on(Key::KeyL));
+    }
+
+    /// While the window records a key, the hotkey must reach the window.
+    #[test]
+    fn suspending_lets_go_of_the_hotkey_until_resumed() {
+        let dir = TempDir::new();
+        let app = controller(&dir);
+        let os = Fake::default();
+        app.start_hotkey(&os);
+        app.suspend_hotkey(&os);
+        assert!(os.held.borrow().is_empty());
+        // It is still the hotkey, so the window says nothing of it.
+        assert_eq!(shown(&app), (true, None));
+        app.suspend_hotkey(&os);
+        app.resume_hotkey(&os);
+        assert_eq!(*os.held.borrow(), [combo(Key::KeyP)]);
+        app.resume_hotkey(&os);
+        assert_eq!(*os.held.borrow(), [combo(Key::KeyP)]);
+        assert_eq!(app.state().settings.pause_hotkey, on(Key::KeyP));
+        app.release_hotkey(&os);
+        assert!(os.held.borrow().is_empty());
+    }
+
+    #[test]
+    fn with_no_hotkey_suspending_and_resuming_register_nothing() {
+        let dir = TempDir::new();
+        let app = controller(&dir);
+        let os = Fake::default();
+        app.suspend_hotkey(&os);
+        app.resume_hotkey(&os);
+        assert!(os.held.borrow().is_empty());
+        assert_eq!(shown(&app), (false, None));
+    }
+
+    #[test]
+    fn a_hotkey_taken_while_suspended_is_told() {
+        let dir = TempDir::new();
+        let app = controller(&dir);
+        let mut os = Fake::default();
+        app.start_hotkey(&os);
+        app.suspend_hotkey(&os);
+        os.taken = vec![combo(Key::KeyP)];
+        app.resume_hotkey(&os);
+        assert_eq!(shown(&app), (false, Some(combo(Key::KeyP))));
+        // It is tried again when chosen again.
+        os.taken.clear();
+        app.set_hotkey(&os, on(Key::KeyP));
+        assert_eq!(*os.held.borrow(), [combo(Key::KeyP)]);
+        assert_eq!(shown(&app), (true, None));
+    }
+
+    #[test]
+    fn a_change_while_suspended_ends_the_suspension() {
+        let dir = TempDir::new();
+        let app = controller(&dir);
+        let os = Fake::default();
+        app.start_hotkey(&os);
+        for (chosen, held) in [
+            (on(Key::KeyL), vec![combo(Key::KeyL)]),
+            (off(Key::KeyL), Vec::new()),
+            (on(Key::KeyM), vec![combo(Key::KeyM)]),
+            // The same one again must not stay let go.
+            (on(Key::KeyM), vec![combo(Key::KeyM)]),
+        ] {
+            app.suspend_hotkey(&os);
+            app.set_hotkey(&os, chosen.clone());
+            assert_eq!(*os.held.borrow(), held, "{chosen:?}");
+            app.resume_hotkey(&os);
+            assert_eq!(*os.held.borrow(), held, "{chosen:?}");
+        }
+    }
+
+    #[test]
+    fn exiting_while_suspended_leaves_nothing_registered() {
+        let dir = TempDir::new();
+        let app = controller(&dir);
+        let os = Fake::default();
+        app.start_hotkey(&os);
+        app.suspend_hotkey(&os);
+        app.release_hotkey(&os);
+        app.resume_hotkey(&os);
+        assert!(os.held.borrow().is_empty());
     }
 
     #[test]

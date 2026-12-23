@@ -39,7 +39,11 @@ const state = {
 } as unknown as AppState;
 
 /** What the app would emit, and what it was asked. */
-const app = vi.hoisted(() => ({ emit: (_: unknown) => {}, paused: [] as boolean[] }));
+const app = vi.hoisted(() => ({
+  emit: (_: unknown) => {},
+  paused: [] as boolean[],
+  recording: [] as boolean[],
+}));
 
 vi.mock('./api', () => ({
   getState: async () => state,
@@ -55,6 +59,9 @@ vi.mock('./api', () => ({
     return { ...state, status: { ...state.status, paused } };
   },
   setPauseHotkey: async () => state,
+  setRecording: async (recording: boolean) => {
+    app.recording.push(recording);
+  },
   selectIp: async () => {
     throw 'refused';
   },
@@ -141,4 +148,15 @@ it('says at the top that the hotkey was refused', () => {
   expect($('notices').textContent).toContain('Ctrl + Alt + P は登録できませんでした');
   app.emit(state);
   expect($('notices').textContent).not.toContain('登録できません');
+});
+
+it('tells the PC when a key is being recorded, in order', async () => {
+  app.emit(state);
+  $('add').click();
+  $('record').click();
+  $('record').click();
+  $('record').click();
+  (document.getElementById('editor') as HTMLDialogElement).close();
+  await settle();
+  expect(app.recording).toEqual([true, false, true, false]);
 });

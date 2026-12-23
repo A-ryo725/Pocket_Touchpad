@@ -29,6 +29,11 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 export interface EditorOptions {
   change(patch: Partial<Settings>): void;
   reset(): void;
+  /**
+   * True while a key is being read, when the PC must let go of the pause hotkey
+   * or it would never arrive here.
+   */
+  recording(on: boolean): void;
 }
 
 /** The shortcut list and its dialogs. */
@@ -51,6 +56,8 @@ export function createShortcutEditor(options: EditorOptions) {
   let combo: Combo | null = null;
   let reject: RecordOptions['reject'];
   let recording = false;
+  /** What the PC was last told about reading a key. */
+  let told = false;
   /** The key whose press recording took, so its release is taken too. */
   let taken: string | null = null;
 
@@ -107,10 +114,18 @@ export function createShortcutEditor(options: EditorOptions) {
     save.disabled = !combo;
   }
 
-  function stopRecording() {
+  function tell(on: boolean) {
+    if (on === told) return;
+    told = on;
+    options.recording(on);
+  }
+
+  /** With the recorded key still down, the PC is told once it has been let go. */
+  function stopRecording(keyDown = false) {
     recording = false;
     hint.textContent = '';
     showCombo();
+    if (!keyDown) tell(false);
   }
 
   function open(
@@ -153,13 +168,16 @@ export function createShortcutEditor(options: EditorOptions) {
   record.addEventListener('click', () => {
     if (recording) return stopRecording();
     recording = true;
+    tell(true);
     hint.textContent = '';
     preset.value = '';
     showCombo();
     record.focus();
   });
+  // Also the end of the wait for a release, which would not arrive here.
   record.addEventListener('blur', () => {
     if (recording) stopRecording();
+    tell(false);
   });
   record.addEventListener('keydown', (event) => {
     if (!recording) {
@@ -167,7 +185,10 @@ export function createShortcutEditor(options: EditorOptions) {
         // Still held since it was recorded: a repeat must not press the button.
         if (event.repeat) event.preventDefault();
         // A new press: the release never came.
-        else taken = null;
+        else {
+          taken = null;
+          tell(false);
+        }
       }
       return;
     }
@@ -186,7 +207,7 @@ export function createShortcutEditor(options: EditorOptions) {
         return;
       }
       combo = pressed;
-      return stopRecording();
+      return stopRecording(true);
     }
     const modifierOnly = /^(Control|Shift|Alt|Meta)(Left|Right)$/.test(event.code);
     hint.textContent = modifierOnly ? '続けて、もう1つのキーを押してください' : 'このキーは使えません';
@@ -196,6 +217,7 @@ export function createShortcutEditor(options: EditorOptions) {
     if (event.code !== taken) return;
     taken = null;
     event.preventDefault();
+    if (!recording) tell(false);
   });
   // Escape ends the recording, not the dialog.
   dialog.addEventListener('cancel', (event) => {
@@ -212,6 +234,8 @@ export function createShortcutEditor(options: EditorOptions) {
 
   dialog.addEventListener('close', () => {
     recording = false;
+    // Before what was recorded is saved.
+    tell(false);
     if (dialog.returnValue !== 'save' || !combo) return;
     done({ label: label.value.trim() || autoLabel(combo, os), ...combo });
   });
