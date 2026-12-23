@@ -172,7 +172,7 @@ describe('the hotkey that opens the window', () => {
     expect(openKey().textContent).toBe('Ctrl + Alt + O');
     expect(openKey().getAttribute('aria-label')).toContain('Ctrl + Alt + O');
     expect(openEnabled().checked).toBe(true);
-    expect($('open-hotkey-state').textContent).toContain('QRコード');
+    expect($('open-hotkey-state').textContent).toBe('どのアプリからも使えます');
     openEnabled().click();
     expect(roles).toEqual(['open']);
     expect(sent).toEqual([{ ...opener, enabled: false }]);

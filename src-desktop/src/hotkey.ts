@@ -28,7 +28,7 @@ const ROWS = {
     id: 'open-hotkey',
     title: 'QRコードを開くホットキー',
     name: '「QRコードを開く」のホットキー',
-    works: 'どのアプリからもQRコードを開けます',
+    works: 'どのアプリからも使えます',
     taken: '一時停止と同じキーです',
   },
 } as const;
