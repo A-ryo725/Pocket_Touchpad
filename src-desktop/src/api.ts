@@ -56,6 +56,7 @@ export interface Settings {
   swipeNavigation: boolean;
   pinchZoom: boolean;
   palmRejection: 'auto' | 'on' | 'off';
+  textInput: boolean;
   gestures: Gestures;
   shortcuts: Shortcut[];
   preferredIp: string | null;

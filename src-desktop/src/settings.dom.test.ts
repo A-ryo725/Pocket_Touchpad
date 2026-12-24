@@ -65,3 +65,19 @@ it('switches pinch to zoom', () => {
   pinch.dispatchEvent(new Event('input'));
   expect(changes.at(-1)).toEqual({ pinchZoom: false });
 });
+
+it('switches typing from the phone, under the phone screen', () => {
+  const form = document.getElementById('settings') as HTMLFormElement;
+  const typing = form.querySelector<HTMLInputElement>('[data-setting="textInput"]')!;
+  const changes: Partial<Settings>[] = [];
+  bindControls(form, (patch) => changes.push(patch));
+
+  showSettings(form, { textInput: false } as Settings);
+  expect(typing.checked).toBe(false);
+  expect(typing.closest('fieldset')!.querySelector('legend')!.textContent).toBe('スマホの画面');
+  const card = typing.closest('label')!;
+  expect(card.querySelector('.text')!.childNodes[0]!.textContent).toBe('スマホから文字入力');
+  typing.click();
+  typing.dispatchEvent(new Event('input'));
+  expect(changes.at(-1)).toEqual({ textInput: true });
+});

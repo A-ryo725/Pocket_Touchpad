@@ -95,11 +95,11 @@
 
 body {
   display: grid;
-  /* The pane: a 245px QR, its padding, its border and the margin beside it. */
+  /* The pane: a 265px QR, its padding, its border and the margin beside it. */
   grid-template:
     'notices connection' auto
     'main connection' minmax(0, 1fr)
-    / minmax(0, 1fr) 299px;
+    / minmax(0, 1fr) 319px;
   height: 100vh;
   margin: 0;
   background: var(--window);
@@ -418,13 +418,13 @@ input[role='switch'] {
 
 #code {
   display: grid;
-  min-height: 245px;
+  min-height: 265px;
   place-items: center;
 }
 
-/* 49 modules with the quiet zone: 5px each, so every one is as wide. */
+/* 53 modules with the quiet zone: 5px each, so every one is as wide. */
 #qr {
-  width: 245px;
+  width: 265px;
   border-radius: 4px;
   background: #fff;
   outline: 1px solid var(--divider);
@@ -1058,7 +1058,7 @@ dialog {
   }
 
   #connection {
-    width: min(299px, calc(100% - 24px));
+    width: min(319px, calc(100% - 24px));
     margin: 12px auto;
     overflow: visible;
   }
@@ -1106,22 +1106,22 @@ dialog {
   .note span {
     display: none;
   }
+
+  /* The phone is already there, so the pane has more to show. */
+  #status-row:has(.connected) ~ .note {
+    display: none;
+  }
 }
 
 /* Near the smallest window, where the pane no longer fits. */
 @media (height < 620px) {
-  /* 4.5px a module; still whole pixels at 200%. */
+  /* 4px a module. */
   #code {
-    min-height: 221px;
+    min-height: 212px;
   }
 
   #qr {
-    width: 221px;
-  }
-
-  /* The phone is already there, so the pane has more to show. */
-  #status.connected ~ .note {
-    display: none;
+    width: 212px;
   }
 }
 
