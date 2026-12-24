@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { connect, createServer } from 'node:net';
 import { networkInterfaces } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -118,6 +119,23 @@ async function startServer(binary, host, flags) {
       );
     },
   };
+}
+
+/** Forwards to the server at `url`, keeping every byte a browser sends it. */
+async function recordingProxy(url) {
+  const to = new URL(url);
+  const chunks = [];
+  const server = createServer((from) => {
+    const upstream = connect(Number(to.port), to.hostname);
+    from.on('data', (chunk) => chunks.push(chunk));
+    from.pipe(upstream).pipe(from);
+    for (const socket of [from, upstream]) socket.on('error', () => {});
+  });
+  await new Promise((done) => server.listen(0, to.hostname, done));
+  server.unref();
+  const through = new URL(url);
+  through.port = String(server.address().port);
+  return { url: through.href, received: () => Buffer.concat(chunks) };
 }
 
 const isMove = (text) => text.startsWith('move ');
@@ -944,7 +962,181 @@ async function main(browser, binary, host) {
     },
     plain,
   );
+
+  await typing(browser, binary, host, step);
 }
+
+/** Typing from the phone, on a server of its own that allows it. */
+async function typing(browser, binary, host, step) {
+  const server = await startServer(binary, host, ['--text-input']);
+  const proxy = await recordingProxy(server.url);
+  const key = new URL(server.url).hash.slice('#k='.length);
+  const phone = await openPhone(await newContext(browser), proxy.url);
+  const pad = [80, 200, 1];
+  const [x, y] = pad;
+  const box = phone.page.locator('#text-box');
+  const tapOn = async (selector) => phone.tap(await phone.center(selector));
+  const open = () => phone.page.locator('#text').isVisible();
+  const focused = () => phone.page.evaluate(() => document.activeElement.id);
+  const boxHolds = (value) =>
+    phone.page.waitForFunction(
+      (wanted) => document.getElementById('text-box').value === wanted,
+      value,
+      { timeout: WAIT_MS },
+    );
+  const typed = (lines) => lines.filter((l) => l.startsWith('text ')).map((l) => l.slice(5));
+  const run = (name, body) => step(name, body, server);
+  /** Until every text frame has its result: the next cannot go before. */
+  const answered = () => {
+    const count = (frames) => frames.filter((f) => typeof f !== 'string' && f[0] === 9).length;
+    return until(
+      () => count(phone.received) === count(phone.sent) || undefined,
+      'the result of every frame',
+    );
+  };
+
+  await run('typing alone is offered as a bar of its own', async () => {
+    await phone.status('');
+    await phone.page.locator('#bar button').waitFor();
+    assert.match(key, /^[A-Za-z0-9_-]{43}$/);
+    assert.deepEqual(await phone.controls(), ['文字入力']);
+  });
+
+  await run('a tap opens the box, focused, and the pad keeps working', async (from) => {
+    await tapOn('#bar button');
+    await box.waitFor();
+    assert.equal(await focused(), 'text-box');
+    assert.deepEqual(await phone.controls(), ['×', '', '削除', 'Enter']);
+    await phone.start(pad);
+    await phone.slide(pad, 5);
+    await phone.end();
+    await server.wait(from, isMove);
+    assert.equal(await focused(), 'text-box', 'the pad took the focus');
+    assert.ok(await open());
+  });
+
+  await run('Japanese and emoji arrive as typed, and leave the box', async (from) => {
+    const words = '明日の会議は10時から 😀👨‍👩‍👧';
+    await phone.page.keyboard.insertText(words);
+    await tapOn('#text-send');
+    await server.wait(from, `text ${words}`);
+    await boxHolds('');
+    assert.equal(await focused(), 'text-box');
+  });
+
+  await run('a composition is committed by 送信, and Enter only confirms it', async (from) => {
+    const cdp = await phone.context.newCDPSession(phone.page);
+    const compose = (text) =>
+      cdp.send('Input.imeSetComposition', {
+        text,
+        selectionStart: text.length,
+        selectionEnd: text.length,
+      });
+    await compose('にほん');
+    // What a keyboard sends for the Enter that confirms.
+    await cdp.send('Input.dispatchKeyEvent', {
+      type: 'rawKeyDown',
+      key: 'Enter',
+      windowsVirtualKeyCode: 229,
+    });
+    await sleep(100);
+    assert.deepEqual(typed(server.since(from)), []);
+    await tapOn('#text-send');
+    await server.wait(from, 'text にほん');
+    await boxHolds('');
+    assert.equal(await focused(), 'text-box', 'committing lost the focus');
+    assert.ok(await open());
+  });
+
+  await run('an empty box gives Enter and Backspace, by button and key', async (from) => {
+    for (const [act, line] of [
+      [() => tapOn('#text-send'), 'tap Enter'],
+      [() => tapOn('#text-delete'), 'tap Backspace'],
+      [() => phone.page.keyboard.press('Enter'), 'tap Enter'],
+      [() => phone.page.keyboard.press('Backspace'), 'tap Backspace'],
+    ]) {
+      const before = server.mark();
+      await act();
+      await server.wait(before, line);
+      await answered();
+    }
+    assert.equal(server.since(from).filter((l) => l.startsWith('tap ')).length, 4);
+  });
+
+  await run('a long text arrives whole, in parts', async (from) => {
+    const long = 'あいうえお'.repeat(150);
+    await box.fill(long);
+    await phone.page.keyboard.press('Enter');
+    await boxHolds('');
+    const parts = typed(server.since(from));
+    assert.equal(parts.length, 3);
+    assert.equal(parts.join(''), long);
+  });
+
+  await run('a pause keeps the text, which is sent by hand afterwards', async (from) => {
+    await box.fill('あとで');
+    server.tell('pause');
+    await phone.status('一時停止中');
+    await tapOn('#text-send');
+    await sleep(200);
+    assert.equal(await box.inputValue(), 'あとで');
+    server.tell('resume');
+    await phone.status('');
+    assert.deepEqual(typed(server.since(from)), []);
+    await tapOn('#text-send');
+    await server.wait(from, 'text あとで');
+    await boxHolds('');
+  });
+
+  await run('a disconnect keeps the text and sends nothing by itself', async (from) => {
+    await box.fill('切れても残る');
+    await phone.setHidden(true);
+    await phone.status('接続中…');
+    await tapOn('#text-send');
+    assert.equal(await box.inputValue(), '切れても残る');
+    await phone.setHidden(false);
+    await phone.status('');
+    await sleep(200);
+    assert.deepEqual(typed(server.since(from)), []);
+    assert.equal(await box.inputValue(), '切れても残る');
+  });
+
+  await run('× closes and keeps the text for the next time', async () => {
+    await tapOn('#text-close');
+    assert.equal(await open(), false);
+    assert.deepEqual(await phone.controls(), ['文字入力']);
+    await tapOn('#bar button');
+    await box.waitFor();
+    assert.equal(await box.inputValue(), '切れても残る');
+  });
+
+  await run('the box stays above a keyboard, and putting it away closes it', async () => {
+    const screen = { width: 390, height: 760 };
+    await phone.page.setViewportSize({ ...screen, height: 430 });
+    await phone.page.waitForFunction(() =>
+      document.getElementById('app').classList.contains('keyboard'),
+    );
+    const row = await phone.page.locator('#text-row').boundingBox();
+    assert.ok(row.y + row.height <= 430, `the box ends at ${row.y + row.height}px`);
+    const area = await phone.page.locator('#pad').boundingBox();
+    assert.ok(area.height >= 250, `the pad is ${area.height}px high`);
+    await phone.page.setViewportSize(screen);
+    await phone.page.locator('#text').waitFor({ state: 'hidden' });
+  });
+
+  await run('neither the key nor the text travels in the clear', async () => {
+    const bytes = proxy.received();
+    assert.ok(bytes.includes('GET /?t='), 'the page was not fetched through the proxy');
+    assert.equal(bytes.includes(key), false, 'the key reached the server');
+    // Unmasked, as the server reads them.
+    const frames = Buffer.concat(phone.sent.filter((f) => typeof f !== 'string'));
+    assert.equal(frames.includes(key), false);
+    assert.equal(frames.includes('明日の会議'), false);
+    assert.deepEqual(phone.errors, []);
+  });
+  await phone.context.close();
+}
+
 
 const binary = buildServer();
 const started = performance.now();

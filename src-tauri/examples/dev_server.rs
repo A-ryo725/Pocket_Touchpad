@@ -1,6 +1,6 @@
 //! Runs the server with a backend that prints instead of injecting input.
 //!
-//! cargo run --example dev_server -- [--show-buttons] [--show-bar] [--bar-top] [--ignore-palms] [--port N] [--host IP]
+//! cargo run --example dev_server -- [--show-buttons] [--show-bar] [--bar-top] [--ignore-palms] [--text-input] [--port N] [--host IP]
 //!
 //! The first line of output is `URL http://...`, then one line per injected call.
 //! Typing `pause` or `resume` does what the hotkey of the app does.
@@ -87,6 +87,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--show-bar" => settings.show_shortcut_bar = true,
             "--bar-top" => settings.shortcut_bar_position = BarPosition::Top,
             "--ignore-palms" => settings.palm_rejection = PalmRejection::Auto,
+            "--text-input" => settings.text_input = true,
             "--port" => port = Some(args.next().ok_or("--port needs a number")?.parse()?),
             "--host" => host = Some(args.next().ok_or("--host needs an IP address")?.parse()?),
             _ => return Err(format!("unknown argument: {arg}").into()),
