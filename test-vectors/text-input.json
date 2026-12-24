@@ -1,0 +1,68 @@
+{
+  "key": "ff24496e93b8dd02274c7196bbe0052a4f7499bee3082d52779cc1e60b30557a",
+  "keyInUrl": "_yRJbpO43QInTHGWu-AFKk90mb7jCC1Sd5zB5gswVXo",
+  "frames": [
+    {
+      "name": "Japanese",
+      "seq": 1,
+      "nonce": "010c17222d38434e59646f7a85909ba6b1bcc7d2dde8f3fe",
+      "kind": "text",
+      "text": "明日の会議は10時からです。",
+      "frame": "090100010c17222d38434e59646f7a85909ba6b1bcc7d2dde8f3fef380b691b76668da6014aa629ff61b06a3e831ddd993dbc8aebe05353c8c5529e898d3ce2d57bcb47f98fb5760031b798eb2cec679b207"
+    },
+    {
+      "name": "emoji",
+      "seq": 258,
+      "nonce": "020d18232e39444f5a65707b86919ca7b2bdc8d3dee9f4ff",
+      "kind": "text",
+      "text": "ok 👍 👨‍👩‍👧‍👦 🇯🇵",
+      "frame": "090201020d18232e39444f5a65707b86919ca7b2bdc8d3dee9f4ffc52d34cbe59d58b96a283abf05101343c1797fadde28f9395360fd06da987d459d9a496de4cf5c537ad3aa2e9900c9bdee90ecc9572aec32a44144"
+    },
+    {
+      "name": "900 bytes, the most there can be",
+      "seq": 32768,
+      "nonce": "030e19242f3a45505b66717c87929da8b3bec9d4dfeaf500",
+      "kind": "text",
+      "text": "ああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああ",
+      "frame": "090080030e19242f3a45505b66717c87929da8b3bec9d4dfeaf500a1fb759aff685e804d73a780f94b0afadd31c3cc6ebfd61a0b20af25dc7b0fd2dd082d0a46ff50d7cc2065f3f7600bef1b6b5c47131c95f7dec6aeef288762437a851b0638fb5604e7a7327366c82f6f9845533b6ed4e8b10ce52ef8f7205bf8be785043ed3bc2e6d9faa9b40c6601c6f239c413e710a2c8d979e8aa3aba7f549e5d85857b15147981fc3f9dfbedc5dd04585a2300edc0aaaab4fe7f631740aa03a122595531fb6e03e6f8d0400bac57077d3ca6d7098713740ae0151e4c54dc52e965e365c381288bee785e5ef6811f75632fefac0161f1fc642f2e679fadeb4705da7b2d6bcc7f19dcb617a89b1302451a308bda3a630a497b407e39b93fbd060d0a6ebf196e9e419586d7140e226fa01ffcdca00cb5e39d543cad7d49a9fde634d24e24ba14c7d131ae3302ec54707e6bd2d6979df2ead880e669c893c7c7f92708b3d29bbb84bb07e4d4754a536f54af89cd907c4ad4ba98564dab29fb68aaac96a2bd7833daf54230c3ac604a842440db0dfd3698b895e0d6aab7a73d4a4846b3b860f88631a282f0358e825914a5c226e36df26f4bf4874f8e2a051e6ac960616211a7a22bd745f01af1f0281688ebb1f9833046304e008a4a8b270d3447e7b25daa807f68c35f6e06c75718f4788f1561f772b29c85fefecf2bb4843f3d62bce34fa3ad2df47796fd0de0aaf5495b7da1dd1cd32bf5d4e381623c9498e94c4d9101aa78990329d70dbdfe73ce67be9d3f97c2dde43cfcb6cb4d97354d28f1b5494d92a880d9f0e2490b8908982927418f45586f1c2d70f4751a1fc4107ddc5134ef7880692ec9566c313ddc3c1f44613228a9b2a79f5636624a24aaf05f587385e7091733623b158dd6e032f5a6b87978b2c2212486c9178cd8b6867167c6343fffeb1d5506dd8618e654f64e5576b75a867708c5c18055c7c46f56d991b0f283c6227f74e7fcd18125a495a603e4a26e9e109cab77de2d0062b92ee8e8ffcf4e18362109eddbea8f6cebceb6bab57216d2fd180fb32899ce426c22c51e53dd3fccf9c418e2e9d994aabf308bc4d5217f75cba724a67e3d644d8fb47e498acaf962bbd53f82d973efe8e1bfed81553fb9f1ee868b431e499499f08ed56dcca7897f0b83a403920f7d70580332af3c35048f4fe0214064f797e9e44ead0c9660b9a35ce90ecae18966065c2deadc6298becab4c1f422345a44361bfb02a3e49f556c33fbac14b87b0ea666ca96151112b95eb336209d4a466c5334049cc34066c02e7058838671a453e22a799d75c5015bbd"
+    },
+    {
+      "name": "Enter",
+      "seq": 65534,
+      "nonce": "040f1a25303b46515c67727d88939ea9b4bfcad5e0ebf601",
+      "kind": "enter",
+      "text": "",
+      "frame": "09feff040f1a25303b46515c67727d88939ea9b4bfcad5e0ebf601005ec89e9d6ea909578ee7a5833f9d5751"
+    },
+    {
+      "name": "Backspace",
+      "seq": 65535,
+      "nonce": "05101b26313c47525d68737e89949faab5c0cbd6e1ecf702",
+      "kind": "backspace",
+      "text": "",
+      "frame": "09ffff05101b26313c47525d68737e89949faab5c0cbd6e1ecf7025cc0e173a90a6f3af26dedaa13fa9a0ace"
+    }
+  ],
+  "results": [
+    {
+      "seq": 258,
+      "result": "typed",
+      "frame": "09020100"
+    },
+    {
+      "seq": 259,
+      "result": "paused",
+      "frame": "09030101"
+    },
+    {
+      "seq": 260,
+      "result": "off",
+      "frame": "09040102"
+    },
+    {
+      "seq": 261,
+      "result": "failed",
+      "frame": "09050103"
+    }
+  ]
+}
