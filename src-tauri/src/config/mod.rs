@@ -62,6 +62,8 @@ pub struct Settings {
     pub swipe_navigation: bool,
     pub pinch_zoom: bool,
     pub palm_rejection: PalmRejection,
+    /// The phone may type text, Enter and Backspace.
+    pub text_input: bool,
     /// What three fingers do.
     pub gestures: Gestures,
     pub shortcuts: Vec<Shortcut>,
@@ -93,6 +95,7 @@ impl Default for Settings {
             swipe_navigation: true,
             pinch_zoom: true,
             palm_rejection: PalmRejection::Off,
+            text_input: false,
             gestures: Gestures::default(),
             shortcuts: default_shortcuts(TargetOs::current()),
             preferred_ip: None,
@@ -163,6 +166,7 @@ impl Settings {
             swipe_navigation: self.swipe_navigation,
             pinch_zoom: self.pinch_zoom,
             palm_rejection: self.palm_rejection,
+            text_input: self.text_input,
             gestures: Gesture::ALL
                 .into_iter()
                 .filter(|&g| *self.gestures.get(g) != Action::Nothing)
@@ -206,6 +210,7 @@ struct ClientConfig<'a> {
     swipe_navigation: bool,
     pinch_zoom: bool,
     palm_rejection: PalmRejection,
+    text_input: bool,
     /// The ids of the gestures that do something.
     gestures: Vec<u8>,
     shortcuts: Vec<ClientShortcut<'a>>,
@@ -344,6 +349,7 @@ mod tests {
             swipe_navigation: false,
             pinch_zoom: false,
             palm_rejection: PalmRejection::Auto,
+            text_input: true,
             gestures: Gestures {
                 swipe_up: Action::Nothing,
                 swipe_down: Action::MiddleClick,
@@ -476,6 +482,30 @@ mod tests {
         };
         assert_eq!(SettingsStore::load(&path).1, expected);
         assert_eq!(dir.files(), ["settings.json"]);
+    }
+
+    #[test]
+    fn a_file_from_before_text_input_leaves_it_off() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        fs::write(&path, r#"{"pointerSpeed":2.0,"palmRejection":"on"}"#).unwrap();
+        let (store, settings) = SettingsStore::load(&path);
+        assert_eq!(store.load_problem(), None);
+        assert!(!settings.text_input);
+        assert_eq!(settings.pointer_speed, 2.0);
+    }
+
+    #[test]
+    fn the_phone_is_told_whether_it_may_type() {
+        for text_input in [false, true] {
+            let settings = Settings {
+                text_input,
+                ..Settings::default()
+            };
+            let text = settings.client_config_json(false);
+            let value: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(value["textInput"], text_input);
+        }
     }
 
     #[test]
@@ -761,6 +791,7 @@ mod tests {
                 "gestures": [2, 3],
                 "shortcuts": [{"id": 3, "label": "閉じる"}],
                 "paused": false,
+                "textInput": true,
             })
         );
     }

@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use futures_util::{SinkExt, StreamExt};
 use pocketpad_lib::config::Settings;
 use pocketpad_lib::input::{InputBackend, InputEngine, InputError, Key, MouseButton};
+use pocketpad_lib::protocol::text::{self, Input, Outcome};
 use pocketpad_lib::server::{self, Hub, Status, Timing};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
@@ -25,6 +26,9 @@ enum Call {
     Scroll(i32, i32),
     Key(Key, bool),
     Zoom(i32),
+    /// Leaked, so that a call stays `Copy`.
+    Text(&'static str),
+    Tap(Key),
 }
 
 const LEFT_DOWN: Call = Call::Button(MouseButton::Left, true);
@@ -75,6 +79,12 @@ impl InputBackend for Recorder {
     }
     fn zoom(&mut self, delta: i32) -> Result<(), InputError> {
         self.record(Call::Zoom(delta))
+    }
+    fn text(&mut self, text: &str) -> Result<(), InputError> {
+        self.record(Call::Text(String::from(text).leak()))
+    }
+    fn tap(&mut self, k: Key) -> Result<(), InputError> {
+        self.record(Call::Tap(k))
     }
 }
 
@@ -906,4 +916,177 @@ async fn a_phone_that_connected_is_remembered() {
     drop(socket);
     let status = server.status_when(|s| !s.connected).await;
     assert!(status.phone_seen);
+}
+
+/// A server with text input switched on, and a connected phone with its key.
+async fn typing() -> (Server, Socket, text::Key) {
+    let server = start().await;
+    let mut settings = server.hub.settings();
+    settings.text_input = true;
+    server.hub.update_settings(settings);
+    let (token, key) = server.hub.credentials();
+    let socket = server.try_connect(&token, "a").await.unwrap();
+    (server, socket, key)
+}
+
+/// A text frame; `n` sets both the number and the nonce.
+fn text_frame(key: &text::Key, n: u8, input: Input) -> Vec<u8> {
+    text::seal(key, n.into(), [n; 24], &input)
+}
+
+fn words(words: &str) -> Input {
+    Input::Text(words.into())
+}
+
+/// The next binary message that is not a ping.
+async fn next_result(socket: &mut Socket) -> Vec<u8> {
+    loop {
+        if let Message::Binary(frame) = next_message(socket).await.expect("socket open") {
+            if frame.first() != Some(&5) {
+                return frame.to_vec();
+            }
+        }
+    }
+}
+
+async fn no_result(socket: &mut Socket) {
+    assert!(timeout(QUIET, next_result(socket)).await.is_err());
+}
+
+fn outcome(n: u8, outcome: Outcome) -> Vec<u8> {
+    text::result_frame(n.into(), outcome).to_vec()
+}
+
+#[tokio::test]
+async fn text_is_typed_and_answered_on_the_same_connection() {
+    let (mut server, mut socket, key) = typing().await;
+    for (n, input, call) in [
+        (1, words("日本語と👍"), Call::Text("日本語と👍")),
+        (2, Input::Enter, Call::Tap(Key::Enter)),
+        (3, Input::Backspace, Call::Tap(Key::Backspace)),
+    ] {
+        send(&mut socket, &text_frame(&key, n, input)).await;
+        assert_eq!(next_result(&mut socket).await, outcome(n, Outcome::Typed));
+        assert_eq!(server.call().await, call);
+    }
+}
+
+#[tokio::test]
+async fn the_longest_text_fits_in_a_message() {
+    let (mut server, mut socket, key) = typing().await;
+    let longest = "a".repeat(text::MAX_TEXT_BYTES);
+    send(&mut socket, &text_frame(&key, 1, words(&longest))).await;
+    assert_eq!(next_result(&mut socket).await, outcome(1, Outcome::Typed));
+    let Call::Text(typed) = server.call().await else {
+        panic!("not text");
+    };
+    assert_eq!(typed, longest);
+}
+
+#[tokio::test]
+async fn a_frame_that_cannot_be_opened_types_nothing_and_gets_no_answer() {
+    let (mut server, mut socket, key) = typing().await;
+    let good = text_frame(&key, 1, words("a"));
+    let mut tampered = good.clone();
+    *tampered.last_mut().unwrap() ^= 1;
+    let foreign = text_frame(&text::Key::new([9; 32]), 2, words("b"));
+    for frame in [&tampered[..], &foreign, &good[..30], &[9, 1, 0]] {
+        send(&mut socket, frame).await;
+    }
+    no_result(&mut socket).await;
+    server.no_call().await;
+
+    // A tampered copy has not used up the nonce of the real frame.
+    send(&mut socket, &good).await;
+    assert_eq!(next_result(&mut socket).await, outcome(1, Outcome::Typed));
+    assert_eq!(server.call().await, Call::Text("a"));
+}
+
+#[tokio::test]
+async fn a_nonce_is_accepted_once_for_as_long_as_the_key_lasts() {
+    let (mut server, mut socket, key) = typing().await;
+    let frame = text_frame(&key, 1, words("a"));
+    send(&mut socket, &frame).await;
+    assert_eq!(next_result(&mut socket).await, outcome(1, Outcome::Typed));
+    assert_eq!(server.call().await, Call::Text("a"));
+    send(&mut socket, &frame).await;
+    no_result(&mut socket).await;
+
+    // Nor on the next connection of the same key.
+    let mut again = server.connect("a").await;
+    send(&mut again, &frame).await;
+    no_result(&mut again).await;
+    server.no_call().await;
+}
+
+#[tokio::test]
+async fn a_frame_that_was_not_typed_cannot_be_replayed_later() {
+    let (mut server, mut socket, key) = typing().await;
+    let frame = text_frame(&key, 1, words("a"));
+    server.hub.set_paused(true);
+    send(&mut socket, &frame).await;
+    assert_eq!(next_result(&mut socket).await, outcome(1, Outcome::Paused));
+    server.hub.set_paused(false);
+    send(&mut socket, &frame).await;
+    no_result(&mut socket).await;
+    server.no_call().await;
+}
+
+#[tokio::test]
+async fn nothing_is_typed_while_paused_or_switched_off() {
+    let (mut server, mut socket, key) = typing().await;
+    server.hub.set_paused(true);
+    send(&mut socket, &text_frame(&key, 1, words("a"))).await;
+    assert_eq!(next_result(&mut socket).await, outcome(1, Outcome::Paused));
+    server.hub.set_paused(false);
+
+    let mut settings = server.hub.settings();
+    settings.text_input = false;
+    server.hub.update_settings(settings);
+    for (n, input) in [(2, words("a")), (3, Input::Enter), (4, Input::Backspace)] {
+        send(&mut socket, &text_frame(&key, n, input)).await;
+        assert_eq!(next_result(&mut socket).await, outcome(n, Outcome::Off));
+    }
+    server.no_call().await;
+}
+
+#[tokio::test]
+async fn text_input_is_off_until_it_is_switched_on() {
+    let mut server = start().await;
+    let (token, key) = server.hub.credentials();
+    let mut socket = server.try_connect(&token, "a").await.unwrap();
+    assert_eq!(next_config(&mut socket).await["textInput"], false);
+    send(&mut socket, &text_frame(&key, 1, words("a"))).await;
+    assert_eq!(next_result(&mut socket).await, outcome(1, Outcome::Off));
+    server.no_call().await;
+}
+
+#[tokio::test]
+async fn typing_that_the_os_refuses_is_answered_as_failed() {
+    let (mut server, mut socket, key) = typing().await;
+    let refused = Call::Text("a");
+    server.faults.lock().unwrap().failing.push(refused);
+    send(&mut socket, &text_frame(&key, 1, words("a"))).await;
+    assert_eq!(next_result(&mut socket).await, outcome(1, Outcome::Failed));
+    assert_eq!(server.call().await, refused);
+}
+
+#[tokio::test]
+async fn a_new_qr_code_renews_the_key_with_the_token() {
+    let (mut server, mut socket, old_key) = typing().await;
+    let old_token = server.hub.token();
+    server.hub.regenerate();
+    closed(&mut socket).await;
+    let (token, key) = server.hub.credentials();
+    assert_ne!(token, old_token);
+    assert_ne!(key.as_bytes(), old_key.as_bytes());
+
+    let mut socket = server.try_connect(&token, "a").await.unwrap();
+    send(&mut socket, &text_frame(&old_key, 1, words("old"))).await;
+    no_result(&mut socket).await;
+    server.no_call().await;
+    // The nonces of the old key went with it.
+    send(&mut socket, &text_frame(&key, 1, words("new"))).await;
+    assert_eq!(next_result(&mut socket).await, outcome(1, Outcome::Typed));
+    assert_eq!(server.call().await, Call::Text("new"));
 }

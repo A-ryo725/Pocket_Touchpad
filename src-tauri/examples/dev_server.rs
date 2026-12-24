@@ -11,7 +11,7 @@ use std::thread;
 
 use pocketpad_lib::config::{BarPosition, PalmRejection, Settings};
 use pocketpad_lib::input::{InputBackend, InputEngine, InputError, Key, MouseButton};
-use pocketpad_lib::network::candidates;
+use pocketpad_lib::network::{base64url, candidates};
 use pocketpad_lib::server::{self, Hub};
 use tokio::net::TcpListener;
 
@@ -63,6 +63,16 @@ impl InputBackend for Printer {
         line(format_args!("zoom {delta}"));
         Ok(())
     }
+
+    fn text(&mut self, text: &str) -> Result<(), InputError> {
+        line(format_args!("text {text}"));
+        Ok(())
+    }
+
+    fn tap(&mut self, k: Key) -> Result<(), InputError> {
+        line(format_args!("tap {k:?}"));
+        Ok(())
+    }
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -96,7 +106,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let engine = InputEngine::new(Box::new(Printer), &settings);
     let hub = Hub::new(engine, settings);
     let address = std::net::SocketAddr::new(host, listener.local_addr()?.port());
-    line(format_args!("URL http://{address}/?t={}", hub.token()));
+    let (token, key) = hub.credentials();
+    let key = base64url(key.as_bytes());
+    line(format_args!("URL http://{address}/?t={token}#k={key}"));
     // A thread of its own, as reading a line blocks.
     let control = hub.clone();
     thread::spawn(move || {

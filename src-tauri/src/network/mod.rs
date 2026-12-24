@@ -126,13 +126,34 @@ pub fn is_local_peer(peer: IpAddr, nets: &[(Ipv4Addr, Ipv4Addr)]) -> bool {
     }
 }
 
-/// 256 random bits as hex.
-pub fn generate_token() -> String {
+/// 256 random bits from the OS.
+pub fn generate_secret() -> [u8; 32] {
     let mut bytes = [0u8; 32];
     OsRng
         .try_fill_bytes(&mut bytes)
         .expect("OS random number generator");
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    bytes
+}
+
+/// A new secret in the form the address carries it.
+pub fn generate_token() -> String {
+    base64url(&generate_secret())
+}
+
+/// RFC 4648 base64url without padding.
+pub fn base64url(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity((bytes.len() * 4).div_ceil(3));
+    for chunk in bytes.chunks(3) {
+        let mut group = [0; 4];
+        group[1..=chunk.len()].copy_from_slice(chunk);
+        let group = u32::from_be_bytes(group);
+        // One digit more than there are bytes.
+        for i in 0..=chunk.len() {
+            out.push(DIGITS[(group >> (18 - 6 * i) & 63) as usize].into());
+        }
+    }
+    out
 }
 
 /// Constant time for equal lengths.
@@ -323,11 +344,32 @@ mod tests {
         let a = generate_token();
         let b = generate_token();
         assert_ne!(a, b);
-        // 32 bytes as hex
+        // 32 bytes as base64url, which keeps the QR code coarse.
         for token in [&a, &b] {
-            assert_eq!(token.len(), 64);
-            assert!(token.bytes().all(|c| c.is_ascii_hexdigit()));
+            assert_eq!(token.len(), 43);
+            assert!(token
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'));
         }
+    }
+
+    #[test]
+    fn base64url_is_that_of_rfc_4648_without_padding() {
+        for (bytes, encoded) in [
+            (&b""[..], ""),
+            (b"f", "Zg"),
+            (b"fo", "Zm8"),
+            (b"foo", "Zm9v"),
+            (b"foobar", "Zm9vYmFy"),
+            (&[0xfb, 0xff, 0xbf], "-_-_"),
+        ] {
+            assert_eq!(base64url(bytes), encoded);
+        }
+        // The key of the vectors shared with the phone.
+        let vectors = include_str!("../../../test-vectors/text-input.json");
+        let vectors: serde_json::Value = serde_json::from_str(vectors).unwrap();
+        let key: [u8; 32] = std::array::from_fn(|i| (i as u8).wrapping_mul(37).wrapping_add(255));
+        assert_eq!(vectors["keyInUrl"], base64url(&key));
     }
 
     #[test]

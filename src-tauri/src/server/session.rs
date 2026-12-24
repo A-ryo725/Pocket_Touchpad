@@ -4,7 +4,7 @@ use axum::extract::ws::{Message, WebSocket};
 use tokio::time::{interval, sleep, timeout_at, Instant, MissedTickBehavior};
 
 use super::hub::Claim;
-use crate::protocol;
+use crate::protocol::{self, text};
 
 /// Ends when the phone goes quiet or away, or loses its claim; dropping the
 /// claim then releases all input.
@@ -25,12 +25,18 @@ pub(super) async fn run(mut socket: WebSocket, mut claim: Claim) {
                 Some(Ok(Message::Close(_)) | Err(_)) | None => break,
                 Some(Ok(message)) => {
                     heard = Instant::now();
-                    if let Message::Binary(frame) = message {
-                        if let Ok(event) = protocol::decode(&frame) {
+                    let Message::Binary(frame) = message else { continue };
+                    match protocol::decode(&frame) {
+                        Ok(event) => {
                             hub.handle(claim.session, event);
+                            continue;
                         }
+                        // No input event, so perhaps text, which is answered.
+                        Err(_) => match answer(&claim, &frame) {
+                            Some(result) => Message::binary(result.to_vec()),
+                            None => continue,
+                        },
                     }
-                    continue;
                 }
             },
             changed = claim.config.changed() => {
@@ -59,4 +65,12 @@ pub(super) async fn run(mut socket: WebSocket, mut claim: Claim) {
             break;
         }
     }
+}
+
+/// Opens a text frame before the state is locked, has it typed and returns what
+/// to tell the phone.
+fn answer(claim: &Claim, frame: &[u8]) -> Option<[u8; 4]> {
+    let frame = text::open(&claim.key, frame)?;
+    let outcome = claim.hub.type_text(claim.session, &frame)?;
+    Some(text::result_frame(frame.seq, outcome))
 }

@@ -5,7 +5,7 @@ use ::windows::Win32::UI::WindowsAndMessaging::{XBUTTON1, XBUTTON2};
 
 use super::{InputBackend, InputError, Key, MouseButton};
 
-/// Input through `SendInput`, one event per call but for a zoom.
+/// Input through `SendInput`, one event per call but for a zoom and typing.
 pub struct WindowsBackend;
 
 impl InputBackend for WindowsBackend {
@@ -30,6 +30,14 @@ impl InputBackend for WindowsBackend {
 
     fn zoom(&mut self, delta: i32) -> Result<(), InputError> {
         send_all(&zoom_inputs(delta))
+    }
+
+    fn text(&mut self, text: &str) -> Result<(), InputError> {
+        send_all(&text_inputs(text))
+    }
+
+    fn tap(&mut self, k: Key) -> Result<(), InputError> {
+        send_all(&tap_inputs(k))
     }
 }
 
@@ -59,6 +67,22 @@ fn zoom_inputs(delta: i32) -> [INPUT; 3] {
         mouse_input(0, 0, delta, MOUSEEVENTF_WHEEL),
         key_input(Key::ControlLeft, false),
     ]
+}
+
+/// Each UTF-16 unit down and up, so that a surrogate pair arrives in order.
+fn text_inputs(text: &str) -> Vec<INPUT> {
+    text.encode_utf16()
+        .flat_map(|unit| {
+            [
+                keyboard_input(VIRTUAL_KEY(0), unit, KEYEVENTF_UNICODE),
+                keyboard_input(VIRTUAL_KEY(0), unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
+            ]
+        })
+        .collect()
+}
+
+fn tap_inputs(key: Key) -> [INPUT; 2] {
+    [key_input(key, true), key_input(key, false)]
 }
 
 fn mouse_input(dx: i32, dy: i32, data: i32, flags: MOUSE_EVENT_FLAGS) -> INPUT {
@@ -109,6 +133,10 @@ fn key_input(key: Key, down: bool) -> INPUT {
     if !down {
         flags |= KEYEVENTF_KEYUP;
     }
+    keyboard_input(vk, scan, flags)
+}
+
+fn keyboard_input(vk: VIRTUAL_KEY, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
@@ -327,6 +355,34 @@ mod tests {
         assert_eq!(keyboard(down), (0xA2, 0, KEYBD_EVENT_FLAGS(0)));
         assert_eq!(mouse(wheel), (0, 0, -120, MOUSEEVENTF_WHEEL));
         assert_eq!(keyboard(up), (0xA2, 0, KEYEVENTF_KEYUP));
+    }
+
+    #[test]
+    fn text_is_a_unicode_down_and_up_for_each_utf_16_unit() {
+        let sent: Vec<_> = text_inputs("a😀").into_iter().map(keyboard).collect();
+        let down = |unit| (0, unit, KEYEVENTF_UNICODE);
+        let up = |unit| (0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP);
+        // U+1F600 is the pair D83D DE00.
+        assert_eq!(
+            sent,
+            [
+                down(0x61),
+                up(0x61),
+                down(0xD83D),
+                up(0xD83D),
+                down(0xDE00),
+                up(0xDE00),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_tap_is_down_and_up_in_one_batch() {
+        for (key, vk) in [(Key::Enter, 0x0D), (Key::Backspace, 0x08)] {
+            let [down, up] = tap_inputs(key);
+            assert_eq!(keyboard(down), (vk, 0, KEYBD_EVENT_FLAGS(0)));
+            assert_eq!(keyboard(up), (vk, 0, KEYEVENTF_KEYUP));
+        }
     }
 
     #[test]

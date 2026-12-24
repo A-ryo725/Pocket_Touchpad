@@ -129,7 +129,7 @@ impl Controller {
             &lock(&self.server),
             &lock(&self.network),
             settings.preferred_ip,
-            &self.hub.token(),
+            &self.hub.credentials(),
             &mut lock(&self.qr),
         );
         let launch = lock(&self.launch).clone();
@@ -382,6 +382,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
+    use crate::network::base64url;
     use std::cell::RefCell;
 
     use super::*;
@@ -1040,7 +1041,9 @@ mod tests {
         assert!(app.set_network(Ok(vec![address()])));
         assert!(!app.set_network(Ok(vec![address()])));
         let url = app.state().connection.url.unwrap();
-        assert!(url.ends_with(&app.hub.token()), "{url}");
+        let (token, key) = app.hub.credentials();
+        let secrets = format!("/?t={token}#k={}", base64url(key.as_bytes()));
+        assert!(url.ends_with(&secrets), "{url}");
 
         assert!(app.set_network(Err(io::Error::other("denied"))));
         let problem = app.state().connection.problem.unwrap();

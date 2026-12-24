@@ -2,6 +2,7 @@ use std::time::{Duration, Instant};
 
 use super::{InputBackend, InputError, Key, Modifier, MouseButton, TargetOs};
 use crate::config::{Action, Gestures, Settings, Shortcut};
+use crate::protocol::text::Input as TextInput;
 use crate::protocol::{ButtonState, ClientEvent, Gesture};
 
 /// Feel of the pointer and scroll. Speeds are finger CSS px per ms.
@@ -169,6 +170,17 @@ impl Device {
             self.press_key(key);
         }
         self.release_keys();
+    }
+
+    /// A key pressed and released in one go.
+    fn tap(&mut self, key: Key) -> Result<(), InputError> {
+        let sent = self.backend.tap(key);
+        if sent == Err(InputError::Partial) {
+            // Released, and retried if that fails, like any key.
+            self.keys.push(key);
+            self.release_keys();
+        }
+        sent
     }
 
     fn release_keys(&mut self) {
@@ -368,6 +380,27 @@ impl InputEngine {
         None
     }
 
+    /// Types what the phone sent. Control characters are left out, so that
+    /// nothing but text comes of it.
+    pub fn type_text(&mut self, session: u64, input: &TextInput) -> Result<(), InputError> {
+        self.retry_pending();
+        // A key stuck by an earlier failure would turn this into a shortcut.
+        if self.session != Some(session) || !self.device.keys.is_empty() {
+            return Err(InputError::Rejected);
+        }
+        match input {
+            TextInput::Text(text) => {
+                let text: String = text.chars().filter(|c| !c.is_control()).collect();
+                if text.is_empty() {
+                    return Ok(());
+                }
+                self.device.backend.text(&text)
+            }
+            TextInput::Enter => self.device.tap(Key::Enter),
+            TextInput::Backspace => self.device.tap(Key::Backspace),
+        }
+    }
+
     fn click(&mut self, button: MouseButton) -> Option<Navigation> {
         if self.device.buttons[button as usize] != Hold::Up {
             return None;
@@ -499,6 +532,7 @@ mod tests {
     use super::*;
     use crate::config::{Action, Gestures, Shortcut};
     use crate::input::{InputError, Key, Modifier, MouseButton, TargetOs};
+    use crate::protocol::text::Input as TextInput;
     use crate::protocol::{ButtonState, Gesture};
 
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -508,6 +542,9 @@ mod tests {
         Scroll(i32, i32),
         Key(Key, bool),
         Zoom(i32),
+        /// Leaked, so that a call stays `Copy`.
+        Text(&'static str),
+        Tap(Key),
     }
 
     #[derive(Default)]
@@ -517,6 +554,8 @@ mod tests {
         failing: Vec<Call>,
         /// What every zoom fails with.
         zoom_error: Option<InputError>,
+        /// What every text and tap fails with.
+        typing_error: Option<InputError>,
     }
 
     #[derive(Clone, Default)]
@@ -529,6 +568,12 @@ mod tests {
 
         fn fail(&self, calls: &[Call]) {
             self.0.lock().unwrap().failing = calls.to_vec();
+        }
+
+        fn typing(&self, call: Call) -> Result<(), InputError> {
+            let mut shared = self.0.lock().unwrap();
+            shared.calls.push(call);
+            shared.typing_error.map_or(Ok(()), Err)
         }
 
         fn record(&self, call: Call) -> Result<(), InputError> {
@@ -559,6 +604,12 @@ mod tests {
             let mut shared = self.0.lock().unwrap();
             shared.calls.push(Call::Zoom(delta));
             shared.zoom_error.map_or(Ok(()), Err)
+        }
+        fn text(&mut self, text: &str) -> Result<(), InputError> {
+            self.typing(Call::Text(String::from(text).leak()))
+        }
+        fn tap(&mut self, k: Key) -> Result<(), InputError> {
+            self.typing(Call::Tap(k))
         }
     }
 
@@ -1566,5 +1617,90 @@ mod tests {
         rig.engine
             .handle(old, &gesture(Gesture::SwipeUp), rig.start);
         assert_eq!(rig.rec.take(), []);
+    }
+
+    fn text(text: &str) -> TextInput {
+        TextInput::Text(text.into())
+    }
+
+    #[test]
+    fn text_is_typed_without_its_control_characters() {
+        let mut rig = Rig::new(settings(0.0));
+        let typed = rig
+            .engine
+            .type_text(rig.session, &text("a\r\nb\tc\u{0}\u{7f}\u{9b}d 日本語👨‍👩‍👧"));
+        assert_eq!(typed, Ok(()));
+        // The joiners inside the family are not control characters.
+        assert_eq!(rig.rec.take(), [Call::Text("abcd 日本語👨‍👩‍👧")]);
+        assert_eq!(rig.engine.type_text(rig.session, &text("\n\t")), Ok(()));
+        assert_eq!(rig.rec.take(), []);
+    }
+
+    #[test]
+    fn enter_and_backspace_are_one_tap_each() {
+        let mut rig = Rig::new(settings(0.0));
+        for (input, key) in [
+            (TextInput::Enter, Key::Enter),
+            (TextInput::Backspace, Key::Backspace),
+        ] {
+            assert_eq!(rig.engine.type_text(rig.session, &input), Ok(()));
+            assert_eq!(rig.rec.take(), [Call::Tap(key)]);
+        }
+    }
+
+    #[test]
+    fn a_stale_session_types_nothing() {
+        let mut rig = Rig::new(settings(0.0));
+        let old = rig.session;
+        let new = rig.engine.begin_session();
+        rig.engine.end_session(new);
+        for session in [old, new] {
+            for input in [text("a"), TextInput::Enter, TextInput::Backspace] {
+                assert!(rig.engine.type_text(session, &input).is_err());
+            }
+        }
+        assert_eq!(rig.rec.take(), []);
+    }
+
+    #[test]
+    fn refused_typing_is_reported() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.rec.0.lock().unwrap().typing_error = Some(InputError::Rejected);
+        for input in [text("a"), TextInput::Enter] {
+            assert_eq!(
+                rig.engine.type_text(rig.session, &input),
+                Err(InputError::Rejected)
+            );
+        }
+        // Nothing was pressed, so nothing is to be released.
+        assert!(!rig.engine.release_pending());
+    }
+
+    #[test]
+    fn a_partly_sent_tap_lets_go_of_the_key() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.rec.0.lock().unwrap().typing_error = Some(InputError::Partial);
+        assert!(rig
+            .engine
+            .type_text(rig.session, &TextInput::Enter)
+            .is_err());
+        assert_eq!(
+            rig.rec.take(),
+            [Call::Tap(Key::Enter), Call::Key(Key::Enter, false)]
+        );
+        assert!(!rig.engine.release_pending());
+    }
+
+    #[test]
+    fn nothing_is_typed_while_a_key_is_stuck_down() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.rec.fail(&[CTRL_UP]);
+        rig.send(ClientEvent::Shortcut { id: 7 });
+        rig.rec.take();
+        for input in [text("a"), TextInput::Enter, TextInput::Backspace] {
+            assert!(rig.engine.type_text(rig.session, &input).is_err());
+        }
+        // Only the release is tried again.
+        assert!(rig.rec.take().iter().all(|call| *call == CTRL_UP));
     }
 }

@@ -43,6 +43,12 @@ pub trait InputBackend: Send {
     /// modifier is pressed and released within the call, with nothing able to
     /// come between; after `Partial` it may still be down.
     fn zoom(&mut self, delta: i32) -> Result<(), InputError>;
+    /// Types `text`, which holds no control characters, as it is: the input
+    /// method of the PC has no say and no key is left down.
+    fn text(&mut self, text: &str) -> Result<(), InputError>;
+    /// Presses `k` and releases it within the call; after `Partial` it may still
+    /// be down.
+    fn tap(&mut self, k: Key) -> Result<(), InputError>;
 }
 
 /// The real input backend of this OS.

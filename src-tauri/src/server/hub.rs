@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
@@ -9,7 +10,8 @@ use tokio::time::sleep;
 
 use crate::config::Settings;
 use crate::input::{InputEngine, Navigation};
-use crate::network::{generate_token, token_matches};
+use crate::network::{generate_secret, generate_token, token_matches};
+use crate::protocol::text::{self, Outcome};
 use crate::protocol::{self, ClientEvent};
 
 /// Round trips the statistics are taken over.
@@ -129,6 +131,10 @@ struct State {
     engine: InputEngine,
     settings: Settings,
     token: String,
+    /// Opens the text frames. Renewed with the token.
+    key: text::Key,
+    /// The nonces of the frames that `key` has opened.
+    used_nonces: HashSet<[u8; 24]>,
     phone: Option<Phone>,
     /// Client id of the phone last announced to the user.
     announced: Option<String>,
@@ -182,6 +188,9 @@ pub(super) struct Claim {
     pub(super) hub: Arc<Hub>,
     pub(super) session: u64,
     pub(super) config: watch::Receiver<String>,
+    /// The key of this session, so that text is opened without the lock. A new
+    /// key ends the session.
+    pub(super) key: text::Key,
 }
 
 impl Drop for Claim {
@@ -203,6 +212,8 @@ impl Hub {
                 engine,
                 settings,
                 token: generate_token(),
+                key: text::Key::new(generate_secret()),
+                used_nonces: HashSet::new(),
                 phone: None,
                 announced: None,
                 rtt: Rtt::default(),
@@ -231,11 +242,20 @@ impl Hub {
         self.lock().token.clone()
     }
 
-    /// Issues a new token, disconnects the phone and releases all input.
+    /// The token and the key, which belong together.
+    pub fn credentials(&self) -> (String, text::Key) {
+        let state = self.lock();
+        (state.token.clone(), state.key.clone())
+    }
+
+    /// Issues a new token and key, disconnects the phone and releases all input.
     pub fn regenerate(&self) -> String {
         let token = generate_token();
+        let key = text::Key::new(generate_secret());
         self.update(|state| {
             state.token.clone_from(&token);
+            state.key = key;
+            state.used_nonces = HashSet::new();
             state.announced = None;
             self.disconnect(state);
         });
@@ -355,6 +375,7 @@ impl Hub {
                 hub: self.clone(),
                 session,
                 config: receiver,
+                key: state.key.clone(),
             })
         })
     }
@@ -379,6 +400,28 @@ impl Hub {
                 }
             }
         }
+    }
+
+    /// A text frame that the key of `session` has opened. `None`, to be left
+    /// unanswered, for a connection that has been replaced or a nonce seen before.
+    pub(super) fn type_text(&self, session: u64, frame: &text::Frame) -> Option<Outcome> {
+        self.update(|state| {
+            let current = state.phone.as_ref().is_some_and(|p| p.session == session);
+            // Remembered whatever comes of it, so it cannot be played back later.
+            if !current || !state.used_nonces.insert(frame.nonce) {
+                return None;
+            }
+            state.rate.frames = state.rate.frames.saturating_add(1);
+            Some(if state.paused {
+                Outcome::Paused
+            } else if !state.settings.text_input {
+                Outcome::Off
+            } else if state.engine.type_text(session, &frame.input).is_ok() {
+                Outcome::Typed
+            } else {
+                Outcome::Failed
+            })
+        })
     }
 
     /// The next ping for `session`, which is also when its input is counted.
@@ -518,6 +561,12 @@ mod tests {
         fn zoom(&mut self, _: i32) -> Result<(), InputError> {
             Ok(())
         }
+        fn text(&mut self, _: &str) -> Result<(), InputError> {
+            Ok(())
+        }
+        fn tap(&mut self, _: Key) -> Result<(), InputError> {
+            Ok(())
+        }
     }
 
     const DOWN: ClientEvent = ClientEvent::Button {
@@ -576,6 +625,34 @@ mod tests {
         drop(new);
         assert_eq!(recorded(&calls), [true, false]);
         assert!(!hub.status().connected);
+    }
+
+    #[test]
+    fn a_replaced_connection_types_nothing() {
+        let (hub, _) = hub();
+        hub.update_settings(Settings {
+            text_input: true,
+            ..Settings::default()
+        });
+        let token = hub.token();
+        let old = hub.claim(&token, "a").ok().unwrap();
+        let new = hub.claim(&token, "a").ok().unwrap();
+        let frame = text::Frame {
+            seq: 1,
+            nonce: [1; 24],
+            input: text::Input::Enter,
+        };
+        assert_eq!(hub.type_text(old.session, &frame), None);
+        // Nor has it used up the nonce.
+        assert_eq!(hub.type_text(new.session, &frame), Some(Outcome::Typed));
+        assert_eq!(hub.lock().rate.frames, 1);
+        let session = new.session;
+        drop(new);
+        let frame = text::Frame {
+            nonce: [2; 24],
+            ..frame
+        };
+        assert_eq!(hub.type_text(session, &frame), None, "disconnected");
     }
 
     #[test]

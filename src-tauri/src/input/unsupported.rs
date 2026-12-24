@@ -23,4 +23,12 @@ impl InputBackend for Unsupported {
     fn zoom(&mut self, _delta: i32) -> Result<(), InputError> {
         Err(InputError::Unsupported)
     }
+
+    fn text(&mut self, _text: &str) -> Result<(), InputError> {
+        Err(InputError::Unsupported)
+    }
+
+    fn tap(&mut self, _k: Key) -> Result<(), InputError> {
+        Err(InputError::Unsupported)
+    }
 }
