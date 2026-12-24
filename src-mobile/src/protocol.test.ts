@@ -83,6 +83,7 @@ describe('parseConfig', () => {
     swipeNavigation: false,
     pinchZoom: true,
     palmRejection: 'auto',
+    textInput: true,
     gestures: [1, 5],
     shortcuts: [{ id: 3, label: 'コピー' }],
     paused: false,
@@ -110,6 +111,8 @@ describe('parseConfig', () => {
     expect(parseConfig(frame({ paused: undefined }))).toBeNull();
     expect(parseConfig(frame({ palmRejection: undefined }))).toBeNull();
     expect(parseConfig(frame({ palmRejection: true }))).toBeNull();
+    expect(parseConfig(frame({ textInput: undefined }))).toBeNull();
+    expect(parseConfig(frame({ textInput: 'on' }))).toBeNull();
     expect(parseConfig(frame({ gestures: undefined }))).toBeNull();
     expect(parseConfig(frame({ gestures: ['1'] }))).toBeNull();
     expect(parseConfig(frame({ orientation: 'sideways' }))).toBeNull();

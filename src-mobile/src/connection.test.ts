@@ -201,6 +201,26 @@ describe('Sender', () => {
   });
 });
 
+describe('a frame made elsewhere', () => {
+  it('goes after the motion before it, and is not queued while disconnected', () => {
+    const socket = new FakeSocket();
+    let current: FakeSocket | null = socket;
+    const sender = new Sender(
+      () => current,
+      () => 1000,
+      () => {},
+    );
+    socket.open();
+    sender.move(1, 0);
+    sender.move(1, 0);
+    expect(sender.frame(new Uint8Array([9, 1]).buffer)).toBe(true);
+    expect(socket.sent.map((f) => f[0])).toEqual([0x01, 0x01, 9]);
+    current = null;
+    expect(sender.frame(new Uint8Array([9, 2]).buffer)).toBe(false);
+    expect(socket.sent).toHaveLength(3);
+  });
+});
+
 describe('Connection', () => {
   let sockets: FakeSocket[];
   let paths: string[];
@@ -209,6 +229,7 @@ describe('Connection', () => {
   let statuses: string[];
   let configs: unknown[];
   let closes: number;
+  let results: number[][];
   let hidden: boolean;
   let link: Connection;
 
@@ -224,6 +245,7 @@ describe('Connection', () => {
     statuses = [];
     configs = [];
     closes = 0;
+    results = [];
     hidden = false;
     link = make();
     link.start();
@@ -249,6 +271,7 @@ describe('Connection', () => {
         status: (s) => statuses.push(s),
         config: (c) => configs.push(c),
         closed: () => closes++,
+        result: (data) => results.push([...new Uint8Array(data)]),
       },
       () => hidden,
     );
@@ -286,12 +309,22 @@ describe('Connection', () => {
         swipeNavigation: true,
         pinchZoom: true,
         palmRejection: 'auto',
+        textInput: false,
         gestures: [1, 2, 3, 4, 5],
         shortcuts: [],
         paused: false,
       }),
     );
     expect(configs).toHaveLength(1);
+  });
+
+  it('passes a binary frame that is no ping on as a result', () => {
+    const socket = last();
+    socket.open();
+    socket.receive(ping());
+    socket.receive(new Uint8Array([9, 0, 0, 0]).buffer);
+    expect(results).toEqual([[9, 0, 0, 0]]);
+    expect(socket.sent).toEqual([[0x05, 1, 2, 3, 4]]);
   });
 
   it('reconnects when pings stop for 3s', async () => {

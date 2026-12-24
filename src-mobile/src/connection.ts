@@ -85,9 +85,14 @@ export class Sender implements Output {
 
   /** Returns false when disconnected, as nothing is queued. */
   button(b: Button, s: ButtonState): boolean {
+    return this.frame(encodeButton(b, s));
+  }
+
+  /** As `button`, for a frame made elsewhere: it goes after the motion before it. */
+  frame(data: ArrayBuffer): boolean {
     this.flush();
     const socket = this.openSocket();
-    socket?.send(encodeButton(b, s));
+    socket?.send(data);
     return socket !== null;
   }
 
@@ -168,6 +173,8 @@ export interface LinkEvents {
   status(text: string): void;
   config(config: ClientConfig): void;
   closed(): void;
+  /** A binary frame that is not a ping. */
+  result?(data: ArrayBuffer): void;
 }
 
 const CONNECTING = '接続中…';
@@ -252,10 +259,14 @@ export class Connection {
     if (typeof data === 'string') {
       const config = parseConfig(data);
       if (config) this.events.config(config);
-    } else if (data instanceof ArrayBuffer && isPing(data)) {
+    } else if (!(data instanceof ArrayBuffer)) {
+      return;
+    } else if (isPing(data)) {
       socket.send(data);
       this.lastHeard = Date.now();
       this.watch();
+    } else {
+      this.events.result?.(data);
     }
   }
 

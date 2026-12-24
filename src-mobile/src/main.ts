@@ -3,6 +3,8 @@ import { Connection, Sender, checkAuth, clientId } from './connection';
 import { lostLiftCheck } from './lifts';
 import { createPalmFilter } from './palm';
 import { ButtonState, type ClientConfig } from './protocol';
+import { parseKey } from './text';
+import { allowsDefault, createTextPanel } from './textpanel';
 import { TouchpadMachine, defaultTuning } from './touchpad';
 import { createUi } from './ui';
 
@@ -29,6 +31,7 @@ const link = new Connection(
       machine.setOptions(next);
       palms.setMode(next.palmRejection);
       ui.apply(next);
+      text.apply(next);
       lockOrientation();
     },
     closed() {
@@ -37,7 +40,9 @@ const link = new Connection(
       sender.clear();
       arbiter.clear();
       ui.reset();
+      text.lost();
     },
+    result: (data) => text.result(data),
   },
   () => document.visibilityState === 'hidden',
 );
@@ -80,6 +85,23 @@ const ui = createUi({
     if (arbiter.set('zone', button, ButtonState.Down)) vibrate();
   },
   release: (button) => arbiter.set('zone', button, ButtonState.Up),
+  type: () => text.open(),
+});
+
+// WebKit has gesture events, its own way of closing a keyboard, and a fullscreen
+// that is not wanted here.
+const webKit = 'ongesturestart' in window;
+
+const text = createTextPanel({
+  key: parseKey(location.hash),
+  nonce: () => crypto.getRandomValues(new Uint8Array(24)),
+  send(frame) {
+    machine.stopInertia();
+    return sender.frame(frame);
+  },
+  viewport: window.visualViewport,
+  layoutHeight: () => window.innerHeight,
+  closesWithKeyboard: !webKit,
 });
 
 // A timer rather than animation frames: a pending button Up must still go out
@@ -99,6 +121,7 @@ function pump() {
 const palms = createPalmFilter((pointerId) => {
   machine.cancel(pointerId, performance.now());
   ui.lift(pointerId);
+  text.lift(pointerId);
   pump();
 }, screen);
 
@@ -154,9 +177,11 @@ function lockOrientation() {
   }
 }
 
-addEventListener('pointerup', async () => {
+addEventListener('pointerup', async (e) => {
   // Element fullscreen on WebKit has an exit gesture and overlay that fight a touchpad.
-  if ('ongesturestart' in window) return;
+  if (webKit) return;
+  // Nor while typing: the screen would jump under the keyboard.
+  if (text.isOpen() || (e.target as Element).closest('[data-native], #text')) return;
   if (!document.fullscreenEnabled || document.fullscreenElement) return;
   try {
     await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
@@ -168,8 +193,18 @@ addEventListener('pointerup', async () => {
 
 for (const type of ['touchstart', 'touchmove', 'gesturestart', 'contextmenu']) {
   // Touches that arrive while the browser is busy cannot be cancelled.
-  document.addEventListener(type, (e) => e.cancelable && e.preventDefault(), { passive: false });
+  document.addEventListener(
+    type,
+    (e) => {
+      if (!allowsDefault(type, e.target) && e.cancelable) e.preventDefault();
+    },
+    { passive: false },
+  );
 }
+// A mouse on the pad would take the focus from the box, closing it.
+addEventListener('mousedown', (e) => {
+  if (text.isOpen() && (e.target as Element).id !== 'text-box') e.preventDefault();
+});
 
 // A hidden page lets go of the PC at once. wake() does nothing while still hidden.
 document.addEventListener('visibilitychange', () => {

@@ -17,6 +17,23 @@
         <button type="button" data-button="left">左</button>
         <button type="button" data-button="right">右</button>
       </div>
+      <div id="text" hidden>
+        <p id="text-note" role="status"></p>
+        <div id="text-row">
+          <button type="button" id="text-close" aria-label="閉じる">×</button>
+          <input
+            id="text-box"
+            type="text"
+            aria-label="PCに送る文字"
+            maxlength="2000"
+            enterkeyhint="send"
+            autocomplete="off"
+            data-native
+          />
+          <button type="button" id="text-delete">削除</button>
+          <button type="button" id="text-send">送信</button>
+        </div>
+      </div>
     </main>
     <div id="status" role="status"></div>
     <script type="module" src="/src/main.ts"></script>

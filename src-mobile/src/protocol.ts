@@ -100,6 +100,8 @@ export interface ClientConfig {
   gestures: Gesture[];
   shortcuts: Shortcut[];
   /** The PC drops all input, so the phone sends none. */
+  /** The PC takes typed text. */
+  textInput: boolean;
   paused: boolean;
 }
 
@@ -120,6 +122,7 @@ export function parseConfig(text: string): ClientConfig | null {
     'haptics',
     'swipeNavigation',
     'pinchZoom',
+    'textInput',
     'paused',
   ];
   const valid =

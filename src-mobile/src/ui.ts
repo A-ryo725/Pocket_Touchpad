@@ -4,6 +4,8 @@ export interface UiActions {
   shortcut(id: number): void;
   press(button: Button): void;
   release(button: Button): void;
+  /** Opens the box for typing, from within a tap. */
+  type(): void;
 }
 
 export function createUi(actions: UiActions) {
@@ -16,6 +18,8 @@ export function createUi(actions: UiActions) {
   /** What the connection has to say. */
   let message = '';
   let paused = false;
+  /** The pointer that pressed the button for typing. */
+  let typing: number | undefined;
 
   function showStatus() {
     status.textContent = message || (paused ? '一時停止中' : '');
@@ -43,7 +47,31 @@ export function createUi(actions: UiActions) {
     if (pointer.button !== undefined && !isHeld(pointer.button)) actions.release(pointer.button);
   }
   addEventListener('pointerup', lift);
-  addEventListener('pointercancel', lift);
+  addEventListener('pointercancel', (event) => {
+    if (event.pointerId === typing) typing = undefined;
+    lift(event);
+  });
+
+  /**
+   * Opens on the click, the one event in which every browser shows the keyboard,
+   * but only for a tap this button heard land: a palm it never does.
+   */
+  function typingButton() {
+    const element = document.createElement('button');
+    element.type = 'button';
+    element.textContent = '文字入力';
+    element.dataset.native = '';
+    element.addEventListener('pointerdown', (event) => {
+      typing = event.pointerId;
+      hold(event, element);
+    });
+    element.addEventListener('click', () => {
+      if (typing === undefined) return;
+      typing = undefined;
+      actions.type();
+    });
+    return element;
+  }
 
   for (const element of zone.querySelectorAll('button')) {
     const button = element.dataset.button === 'right' ? Button.Right : Button.Left;
@@ -58,6 +86,7 @@ export function createUi(actions: UiActions) {
   return {
     /** Gives up one pointer, releasing what only it held. */
     lift(pointerId: number) {
+      if (pointerId === typing) typing = undefined;
       lift({ pointerId });
     },
     /** The pointers held now; the function returned lifts those still held. */
@@ -77,21 +106,22 @@ export function createUi(actions: UiActions) {
     },
     apply(config: ClientConfig) {
       zone.hidden = !config.showButtons;
-      bar.hidden = !config.showShortcutBar;
+      bar.hidden = !config.showShortcutBar && !config.textInput;
       app.dataset.bar = config.shortcutBarPosition;
-      bar.replaceChildren(
-        ...config.shortcuts.map(({ id, label }) => {
-          const element = document.createElement('button');
-          element.type = 'button';
-          element.textContent = label;
-          element.addEventListener('pointerdown', (event) => {
-            if (paused) return;
-            hold(event, element);
-            actions.shortcut(id);
-          });
-          return element;
-        }),
-      );
+      const shortcuts = config.showShortcutBar ? config.shortcuts : [];
+      const buttons = shortcuts.map(({ id, label }) => {
+        const element = document.createElement('button');
+        element.type = 'button';
+        element.textContent = label;
+        element.addEventListener('pointerdown', (event) => {
+          if (paused) return;
+          hold(event, element);
+          actions.shortcut(id);
+        });
+        return element;
+      });
+      if (config.textInput) buttons.push(typingButton());
+      bar.replaceChildren(...buttons);
       paused = config.paused;
       if (paused) forget();
       showStatus();

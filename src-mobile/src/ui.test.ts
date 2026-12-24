@@ -53,6 +53,7 @@ beforeEach(() => {
     shortcut: (id) => calls.push(`shortcut ${id}`),
     press: (b) => calls.push(b === Button.Left ? 'press' : 'press right'),
     release: () => calls.push('release'),
+    type: () => calls.push('type'),
   });
 });
 
@@ -131,6 +132,7 @@ describe('a zone button held over a reconnect', () => {
       shortcut: () => {},
       press: (b) => arbiter.set('zone', b, ButtonState.Down),
       release: (b) => arbiter.set('zone', b, ButtonState.Up),
+      type: () => {},
     });
     left.dispatchEvent(pointer('pointerdown', 1));
     connected = true;
@@ -192,5 +194,77 @@ describe('while the PC is paused', () => {
     expect(calls).toEqual(['press']);
     bar.children[0]!.dispatchEvent(pointer('pointerdown', 2));
     expect(calls).toEqual(['press', 'shortcut 7']);
+  });
+});
+
+describe('the button that opens typing', () => {
+  const config = (patch: Partial<ClientConfig> = {}) =>
+    ({
+      showButtons: false,
+      showShortcutBar: true,
+      shortcutBarPosition: 'bottom',
+      shortcuts: [{ id: 7, label: 'コピー' }],
+      paused: false,
+      textInput: true,
+      ...patch,
+    }) as ClientConfig;
+  const labels = () => bar.children.map((b) => b.textContent);
+  const button = () => bar.children.at(-1)!;
+  const tap = (pointerId: number) => {
+    button().dispatchEvent(pointer('pointerdown', pointerId));
+    page.dispatchEvent(pointer('pointerup', pointerId));
+    button().dispatchEvent(new Event('click'));
+  };
+
+  it('is the last of the bar, and only there while the PC allows typing', () => {
+    ui.apply(config());
+    expect(labels()).toEqual(['コピー', '文字入力']);
+    expect(bar.hidden).toBe(false);
+    // Its touches keep their default, without which there is no click.
+    expect(button().dataset.native).toBe('');
+    ui.apply(config({ textInput: false }));
+    expect(labels()).toEqual(['コピー']);
+  });
+
+  it('makes a bar of its own when the shortcuts are not shown', () => {
+    ui.apply(config({ showShortcutBar: false }));
+    expect(bar.hidden).toBe(false);
+    expect(labels()).toEqual(['文字入力']);
+    ui.apply(config({ showShortcutBar: false, textInput: false }));
+    expect(bar.hidden).toBe(true);
+    expect(labels()).toEqual([]);
+  });
+
+  it('opens on the click of its own tap, once', () => {
+    ui.apply(config());
+    tap(1);
+    expect(calls).toEqual(['type']);
+    expect(button().classes.has('pressed')).toBe(false);
+    button().dispatchEvent(new Event('click'));
+    expect(calls).toEqual(['type']);
+  });
+
+  it('ignores a palm, whose landing it never hears of or is told to give up', () => {
+    ui.apply(config());
+    button().dispatchEvent(new Event('click'));
+    expect(calls).toEqual([]);
+    button().dispatchEvent(pointer('pointerdown', 1));
+    ui.lift(1);
+    button().dispatchEvent(new Event('click'));
+    expect(calls).toEqual([]);
+  });
+
+  it('forgets a tap that was cancelled', () => {
+    ui.apply(config());
+    button().dispatchEvent(pointer('pointerdown', 1));
+    page.dispatchEvent(pointer('pointercancel', 1));
+    button().dispatchEvent(new Event('click'));
+    expect(calls).toEqual([]);
+  });
+
+  it('opens while paused too, as only sending waits', () => {
+    ui.apply(config({ paused: true }));
+    tap(1);
+    expect(calls).toEqual(['type']);
   });
 });
