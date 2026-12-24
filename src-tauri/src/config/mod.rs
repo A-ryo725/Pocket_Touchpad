@@ -1,0 +1,1054 @@
+mod gestures;
+mod hotkey;
+mod shortcuts;
+
+use std::collections::HashSet;
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::net::Ipv4Addr;
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+pub use gestures::{Action, Gestures};
+pub use hotkey::{Hotkey, KeyCombo};
+pub use shortcuts::{default_shortcuts, Shortcut};
+
+use crate::input::{Key, TargetOs};
+use crate::protocol::Gesture;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BarPosition {
+    Top,
+    Bottom,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Orientation {
+    Auto,
+    Portrait,
+    Landscape,
+}
+
+/// Whether the phone ignores touches as broad as a resting palm. `Auto` leaves
+/// it to the phone, which does so on a tablet's screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PalmRejection {
+    Auto,
+    On,
+    Off,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Settings {
+    pub pointer_speed: f32,
+    pub acceleration: f32,
+    pub scroll_speed: f32,
+    pub natural_scroll: bool,
+    pub tap_click: bool,
+    pub drag_lock: bool,
+    pub show_buttons: bool,
+    pub show_shortcut_bar: bool,
+    pub shortcut_bar_position: BarPosition,
+    pub orientation: Orientation,
+    pub haptics: bool,
+    /// A quick sideways swipe of two fingers goes back or forward.
+    pub swipe_navigation: bool,
+    pub pinch_zoom: bool,
+    pub palm_rejection: PalmRejection,
+    /// What three fingers do.
+    pub gestures: Gestures,
+    pub shortcuts: Vec<Shortcut>,
+    pub preferred_ip: Option<Ipv4Addr>,
+    #[serde(deserialize_with = "hotkey::read_pause")]
+    pub pause_hotkey: Hotkey,
+    /// Opens the window with the QR code.
+    #[serde(deserialize_with = "hotkey::read_open")]
+    pub open_hotkey: Hotkey,
+    /// The offer to start at sign-in and to add the Start menu entry has been
+    /// answered. What was switched on is held by Windows, not here.
+    pub start_offered: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            pointer_speed: 1.0,
+            acceleration: 0.5,
+            scroll_speed: 1.0,
+            natural_scroll: true,
+            tap_click: true,
+            drag_lock: true,
+            show_buttons: false,
+            show_shortcut_bar: false,
+            shortcut_bar_position: BarPosition::Bottom,
+            orientation: Orientation::Auto,
+            haptics: true,
+            swipe_navigation: true,
+            pinch_zoom: true,
+            palm_rejection: PalmRejection::Off,
+            gestures: Gestures::default(),
+            shortcuts: default_shortcuts(TargetOs::current()),
+            preferred_ip: None,
+            pause_hotkey: Hotkey::pause_default(),
+            open_hotkey: Hotkey::open_default(),
+            start_offered: false,
+        }
+    }
+}
+
+const MAX_SHORTCUTS: usize = 24;
+const MAX_LABEL_CHARS: usize = 20;
+const SPEED_RANGE: (f32, f32) = (0.2, 5.0);
+const ACCELERATION_RANGE: (f32, f32) = (0.0, 1.0);
+/// A scanner or sync client may hold the settings file for a moment.
+const READ_ATTEMPTS: u32 = 3;
+const READ_RETRY_DELAY: Duration = Duration::from_millis(50);
+const UTF8_BOM: &[u8] = b"\xef\xbb\xbf";
+
+impl Settings {
+    /// Brings values from a file or the UI into range.
+    pub fn sanitized(mut self) -> Self {
+        let default = Self::default();
+        let clamp = |value: f32, (low, high): (f32, f32), fallback: f32| {
+            if value.is_nan() {
+                fallback
+            } else {
+                value.clamp(low, high)
+            }
+        };
+        self.pointer_speed = clamp(self.pointer_speed, SPEED_RANGE, default.pointer_speed);
+        self.scroll_speed = clamp(self.scroll_speed, SPEED_RANGE, default.scroll_speed);
+        self.acceleration = clamp(self.acceleration, ACCELERATION_RANGE, default.acceleration);
+
+        self.shortcuts.truncate(MAX_SHORTCUTS);
+        let given: HashSet<u16> = self.shortcuts.iter().map(|s| s.id).collect();
+        let mut used = HashSet::new();
+        let mut spare = (1..=u16::MAX).filter(|id| !given.contains(id));
+        for shortcut in &mut self.shortcuts {
+            if !used.insert(shortcut.id) {
+                // Far fewer shortcuts than ids, so there is always a spare one.
+                shortcut.id = spare.next().expect("spare shortcut id");
+            }
+            tidy_label(&mut shortcut.label, shortcut.key);
+        }
+        for action in self.gestures.actions_mut() {
+            if let Action::Shortcut { label, key, .. } = action {
+                tidy_label(label, *key);
+            }
+        }
+        self.pause_hotkey = self.pause_hotkey.sanitized(default.pause_hotkey);
+        self.open_hotkey = self.open_hotkey.sanitized(default.open_hotkey);
+        self
+    }
+
+    /// The config text frame sent to the phone, which is also told whether the
+    /// PC is taking its input.
+    pub fn client_config_json(&self, paused: bool) -> String {
+        let config = ClientConfig {
+            kind: "config",
+            show_buttons: self.show_buttons,
+            show_shortcut_bar: self.show_shortcut_bar,
+            shortcut_bar_position: self.shortcut_bar_position,
+            orientation: self.orientation,
+            tap_click: self.tap_click,
+            drag_lock: self.drag_lock,
+            haptics: self.haptics,
+            swipe_navigation: self.swipe_navigation,
+            pinch_zoom: self.pinch_zoom,
+            palm_rejection: self.palm_rejection,
+            gestures: Gesture::ALL
+                .into_iter()
+                .filter(|&g| *self.gestures.get(g) != Action::Nothing)
+                .map(|g| g as u8)
+                .collect(),
+            shortcuts: self
+                .shortcuts
+                .iter()
+                .map(|s| ClientShortcut {
+                    id: s.id,
+                    label: &s.label,
+                })
+                .collect(),
+            paused,
+        };
+        serde_json::to_string(&config).expect("plain data serializes")
+    }
+}
+
+/// Trimmed to length, and named after its key if nothing is left.
+fn tidy_label(label: &mut String, key: Key) {
+    let cut: String = label.trim().chars().take(MAX_LABEL_CHARS).collect();
+    *label = match cut.trim_end() {
+        "" => format!("{key:?}"),
+        cut => cut.to_string(),
+    };
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClientConfig<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    show_buttons: bool,
+    show_shortcut_bar: bool,
+    shortcut_bar_position: BarPosition,
+    orientation: Orientation,
+    tap_click: bool,
+    drag_lock: bool,
+    haptics: bool,
+    swipe_navigation: bool,
+    pinch_zoom: bool,
+    palm_rejection: PalmRejection,
+    /// The ids of the gestures that do something.
+    gestures: Vec<u8>,
+    shortcuts: Vec<ClientShortcut<'a>>,
+    paused: bool,
+}
+
+#[derive(Serialize)]
+struct ClientShortcut<'a> {
+    id: u16,
+    label: &'a str,
+}
+
+/// Why `load` fell back to the defaults although there was a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoadProblem {
+    Unreadable,
+    Corrupt { backed_up: bool },
+}
+
+pub struct SettingsStore {
+    path: PathBuf,
+    /// The file on disk has neither been read nor copied to `.bak`.
+    needs_backup: bool,
+    load_problem: Option<LoadProblem>,
+}
+
+impl SettingsStore {
+    /// What `load` could not do, for the window to say.
+    pub fn load_problem(&self) -> Option<LoadProblem> {
+        self.load_problem
+    }
+
+    /// An unparsable file is set aside as `.bak`; an unreadable one is left in
+    /// place until `save` can back it up. Both give defaults.
+    pub fn load(path: impl Into<PathBuf>) -> (Self, Settings) {
+        let path = path.into();
+        let mut needs_backup = false;
+        let mut load_problem = None;
+        let settings = match read_with_retry(&path) {
+            Ok(bytes) => {
+                // Some Windows editors add a byte order mark.
+                let json = bytes.strip_prefix(UTF8_BOM).unwrap_or(&bytes);
+                match serde_json::from_slice::<Settings>(json) {
+                    Ok(settings) => settings.sanitized(),
+                    Err(_) => {
+                        needs_backup = back_up(&path).is_err();
+                        load_problem = Some(LoadProblem::Corrupt {
+                            backed_up: !needs_backup,
+                        });
+                        Settings::default()
+                    }
+                }
+            }
+            Err(error) => {
+                needs_backup = error.kind() != io::ErrorKind::NotFound;
+                load_problem = needs_backup.then_some(LoadProblem::Unreadable);
+                Settings::default()
+            }
+        };
+        (
+            Self {
+                path,
+                needs_backup,
+                load_problem,
+            },
+            settings,
+        )
+    }
+
+    /// Replaces the file in one step, so a crash cannot leave half of it.
+    /// Fails rather than lose a file that could not be read or backed up.
+    pub fn save(&mut self, settings: &Settings) -> io::Result<()> {
+        if self.needs_backup {
+            if self.path.try_exists()? {
+                back_up(&self.path)?;
+            }
+            self.needs_backup = false;
+        }
+        if let Some(dir) = self.path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let temp = with_suffix(&self.path, ".tmp");
+        let mut file = File::create(&temp)?;
+        file.write_all(&serde_json::to_vec_pretty(&settings.clone().sanitized())?)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temp, &self.path)
+    }
+}
+
+fn read_with_retry(path: &Path) -> io::Result<Vec<u8>> {
+    for _ in 1..READ_ATTEMPTS {
+        match fs::read(path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                thread::sleep(READ_RETRY_DELAY);
+            }
+            result => return result,
+        }
+    }
+    fs::read(path)
+}
+
+/// Moves the file to `.bak`, or copies it there if it cannot be moved.
+fn back_up(path: &Path) -> io::Result<()> {
+    let backup = with_suffix(path, ".bak");
+    fs::rename(path, &backup).or_else(|_| fs::copy(path, &backup).map(drop))
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{json, Value};
+
+    use super::*;
+    use crate::input::Modifier;
+    use crate::testing::TempDir;
+
+    fn changed() -> Settings {
+        Settings {
+            pointer_speed: 2.5,
+            acceleration: 0.25,
+            scroll_speed: 0.4,
+            natural_scroll: false,
+            tap_click: false,
+            drag_lock: false,
+            show_buttons: true,
+            show_shortcut_bar: true,
+            shortcut_bar_position: BarPosition::Top,
+            orientation: Orientation::Landscape,
+            haptics: false,
+            swipe_navigation: false,
+            pinch_zoom: false,
+            palm_rejection: PalmRejection::Auto,
+            gestures: Gestures {
+                swipe_up: Action::Nothing,
+                swipe_down: Action::MiddleClick,
+                swipe_left: action("閉じる", Key::KeyW),
+                swipe_right: Action::Nothing,
+                tap: Action::Nothing,
+            },
+            shortcuts: vec![shortcut(3, "閉じる", Key::KeyW)],
+            preferred_ip: Some(Ipv4Addr::new(192, 168, 1, 20)),
+            pause_hotkey: Hotkey {
+                enabled: false,
+                combo: hotkey(&[Modifier::Shift, Modifier::Meta], Key::F2),
+            },
+            open_hotkey: Hotkey {
+                enabled: false,
+                combo: hotkey(&[Modifier::Alt], Key::F3),
+            },
+            start_offered: true,
+        }
+    }
+
+    fn hotkey(modifiers: &[Modifier], key: Key) -> KeyCombo {
+        KeyCombo {
+            modifiers: modifiers.to_vec(),
+            key,
+        }
+    }
+
+    fn action(label: &str, key: Key) -> Action {
+        Action::Shortcut {
+            label: label.into(),
+            modifiers: vec![Modifier::Primary],
+            key,
+        }
+    }
+
+    fn shortcut(id: u16, label: &str, key: Key) -> Shortcut {
+        Shortcut {
+            id,
+            label: label.into(),
+            modifiers: vec![Modifier::Primary],
+            key,
+        }
+    }
+
+    #[test]
+    fn saves_and_loads_the_same_settings() {
+        let dir = TempDir::new();
+        let path = dir.0.join("sub").join("settings.json");
+        let (mut store, first) = SettingsStore::load(&path);
+        assert_eq!(first, Settings::default());
+        store.save(&Settings::default()).unwrap();
+        store.save(&changed()).unwrap();
+        assert_eq!(SettingsStore::load(&path).1, changed());
+        let names: Vec<_> = fs::read_dir(dir.0.join("sub")).unwrap().collect();
+        assert_eq!(names.len(), 1, "temp file left behind");
+    }
+
+    #[test]
+    fn file_uses_camel_case_and_code_names() {
+        let value = serde_json::to_value(changed()).unwrap();
+        assert_eq!(value["pointerSpeed"], json!(2.5));
+        assert_eq!(value["showShortcutBar"], json!(true));
+        assert_eq!(value["shortcutBarPosition"], json!("top"));
+        assert_eq!(value["orientation"], json!("landscape"));
+        assert_eq!(value["preferredIp"], json!("192.168.1.20"));
+        assert_eq!(value["palmRejection"], json!("auto"));
+        assert_eq!(
+            value["shortcuts"][0],
+            json!({"id": 3, "label": "閉じる", "modifiers": ["primary"], "key": "KeyW"})
+        );
+    }
+
+    #[test]
+    fn missing_fields_take_defaults() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        fs::write(&path, r#"{"pointerSpeed": 2}"#).unwrap();
+        let expected = Settings {
+            pointer_speed: 2.0,
+            ..Settings::default()
+        };
+        assert_eq!(SettingsStore::load(&path).1, expected);
+        assert_eq!(dir.files(), ["settings.json"]);
+    }
+
+    #[test]
+    fn a_file_from_before_swipe_navigation_turns_it_on() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        let mut older = serde_json::to_value(changed()).unwrap();
+        older.as_object_mut().unwrap().remove("swipeNavigation");
+        fs::write(&path, older.to_string()).unwrap();
+        let expected = Settings {
+            swipe_navigation: true,
+            ..changed()
+        };
+        assert_eq!(SettingsStore::load(&path).1, expected);
+        assert_eq!(dir.files(), ["settings.json"]);
+    }
+
+    #[test]
+    fn a_file_from_before_pinch_and_gestures_takes_their_defaults() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        let mut older = serde_json::to_value(changed()).unwrap();
+        let fields = older.as_object_mut().unwrap();
+        fields.remove("pinchZoom");
+        fields.remove("gestures");
+        fs::write(&path, older.to_string()).unwrap();
+        let expected = Settings {
+            pinch_zoom: true,
+            gestures: Gestures::default(),
+            ..changed()
+        };
+        assert_eq!(SettingsStore::load(&path).1, expected);
+        assert_eq!(dir.files(), ["settings.json"]);
+    }
+
+    #[test]
+    fn a_file_from_before_palm_rejection_takes_off() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        let mut older = serde_json::to_value(changed()).unwrap();
+        older.as_object_mut().unwrap().remove("palmRejection");
+        fs::write(&path, older.to_string()).unwrap();
+        let expected = Settings {
+            palm_rejection: PalmRejection::Off,
+            ..changed()
+        };
+        assert_eq!(SettingsStore::load(&path).1, expected);
+        assert_eq!(dir.files(), ["settings.json"]);
+    }
+
+    #[test]
+    fn palm_rejection_is_off_by_default_and_named_in_lower_case() {
+        assert_eq!(Settings::default().palm_rejection, PalmRejection::Off);
+        for (value, name) in [
+            (PalmRejection::Auto, "auto"),
+            (PalmRejection::On, "on"),
+            (PalmRejection::Off, "off"),
+        ] {
+            let settings = Settings {
+                palm_rejection: value,
+                ..Settings::default()
+            };
+            let text = settings.client_config_json(false);
+            let sent: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(sent["palmRejection"], json!(name));
+        }
+    }
+
+    /// Loads `changed()` with its gestures replaced.
+    fn load_gestures(gestures: Value) -> Gestures {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        let mut file = serde_json::to_value(changed()).unwrap();
+        file["gestures"] = gestures;
+        fs::write(&path, file.to_string()).unwrap();
+        let (_, settings) = SettingsStore::load(&path);
+        assert_eq!(dir.files(), ["settings.json"], "the file was set aside");
+        assert_eq!(settings.pointer_speed, changed().pointer_speed);
+        assert_eq!(settings.shortcuts, changed().shortcuts);
+        settings.gestures
+    }
+
+    #[test]
+    fn an_action_it_does_not_know_keeps_the_rest_of_the_file() {
+        let loaded = load_gestures(json!({
+            "swipeUp": {"type": "launch"},
+            "swipeDown": {"type": "shortcut", "label": "x", "modifiers": [], "key": "Nope"},
+            "swipeLeft": {"type": "none"},
+            "swipeRight": 3,
+        }));
+        assert_eq!(
+            loaded,
+            Gestures {
+                swipe_left: Action::Nothing,
+                ..Gestures::default()
+            }
+        );
+        assert_eq!(load_gestures(json!("all")), Gestures::default());
+    }
+
+    #[test]
+    fn gesture_labels_are_trimmed_and_never_empty() {
+        let s = Settings {
+            gestures: Gestures {
+                swipe_up: action(&"あ".repeat(30), Key::KeyA),
+                swipe_down: action("  ", Key::KeyB),
+                swipe_left: action(" 保存 ", Key::KeyS),
+                ..Gestures::default()
+            },
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(s.gestures.swipe_up, action(&"あ".repeat(20), Key::KeyA));
+        assert_eq!(s.gestures.swipe_down, action("KeyB", Key::KeyB));
+        assert_eq!(s.gestures.swipe_left, action("保存", Key::KeyS));
+    }
+
+    fn preset(label: &str, modifiers: &[Modifier], key: Key) -> Action {
+        Action::Shortcut {
+            label: label.into(),
+            modifiers: modifiers.to_vec(),
+            key,
+        }
+    }
+
+    #[test]
+    fn default_gestures() {
+        use Modifier::{Alt, Meta};
+        let switch = preset("アプリ切替", &[Alt], Key::Tab);
+        assert_eq!(
+            Gestures::for_os(TargetOs::Windows),
+            Gestures {
+                swipe_up: preset("タスクビュー", &[Meta], Key::Tab),
+                swipe_down: preset("デスクトップ表示", &[Meta], Key::KeyD),
+                swipe_left: switch.clone(),
+                swipe_right: switch,
+                tap: Action::MiddleClick,
+            }
+        );
+        assert!(Settings::default().pinch_zoom);
+    }
+
+    #[test]
+    fn file_holds_each_gesture_by_value() {
+        let value = serde_json::to_value(changed()).unwrap();
+        assert_eq!(value["pinchZoom"], json!(false));
+        assert_eq!(
+            value["gestures"],
+            json!({
+                "swipeUp": {"type": "none"},
+                "swipeDown": {"type": "middleClick"},
+                "swipeLeft": {
+                    "type": "shortcut",
+                    "label": "閉じる",
+                    "modifiers": ["primary"],
+                    "key": "KeyW",
+                },
+                "swipeRight": {"type": "none"},
+                "tap": {"type": "none"},
+            })
+        );
+    }
+
+    #[test]
+    fn corrupt_file_gives_defaults_and_is_kept() {
+        for broken in [
+            &b"{\"pointerSpeed\": "[..],
+            b"\xff\xfe",
+            br#"{"shortcuts":[{"id":1,"label":"x","modifiers":[],"key":"Nope"}]}"#,
+        ] {
+            let dir = TempDir::new();
+            let path = dir.0.join("settings.json");
+            fs::write(&path, broken).unwrap();
+            assert_eq!(SettingsStore::load(&path).1, Settings::default());
+            assert_eq!(dir.files(), ["settings.json.bak"]);
+            assert_eq!(fs::read(dir.0.join("settings.json.bak")).unwrap(), broken);
+        }
+    }
+
+    #[test]
+    fn loaded_values_are_clamped() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        fs::write(&path, r#"{"pointerSpeed": 100, "scrollSpeed": -1}"#).unwrap();
+        let (_, settings) = SettingsStore::load(&path);
+        assert_eq!((settings.pointer_speed, settings.scroll_speed), (5.0, 0.2));
+    }
+
+    #[test]
+    fn clamps_speeds_and_acceleration() {
+        let run = |v: f32| {
+            let s = Settings {
+                pointer_speed: v,
+                scroll_speed: v,
+                acceleration: v,
+                ..Settings::default()
+            }
+            .sanitized();
+            (s.pointer_speed, s.scroll_speed, s.acceleration)
+        };
+        assert_eq!(run(-3.0), (0.2, 0.2, 0.0));
+        assert_eq!(run(9.0), (5.0, 5.0, 1.0));
+        assert_eq!(run(f32::INFINITY), (5.0, 5.0, 1.0));
+        assert_eq!(run(0.5), (0.5, 0.5, 0.5));
+    }
+
+    #[test]
+    fn nan_becomes_default() {
+        let s = Settings {
+            pointer_speed: f32::NAN,
+            scroll_speed: f32::NAN,
+            acceleration: f32::NAN,
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(s, Settings::default());
+    }
+
+    #[test]
+    fn labels_are_trimmed_and_never_empty() {
+        let s = Settings {
+            shortcuts: vec![
+                shortcut(1, &"あ".repeat(30), Key::KeyA),
+                shortcut(2, "  ", Key::KeyB),
+                shortcut(3, " 保存 ", Key::KeyS),
+            ],
+            ..Settings::default()
+        }
+        .sanitized();
+        let labels: Vec<_> = s.shortcuts.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(labels, ["あ".repeat(20).as_str(), "KeyB", "保存"]);
+    }
+
+    #[test]
+    fn duplicate_ids_are_reassigned() {
+        let s = Settings {
+            shortcuts: [2, 2, 1, 2].map(|id| shortcut(id, "x", Key::KeyA)).to_vec(),
+            ..Settings::default()
+        }
+        .sanitized();
+        let ids: Vec<_> = s.shortcuts.iter().map(|s| s.id).collect();
+        // The first owner of an id keeps it, so a later unique one is not taken.
+        assert_eq!(ids, [2, 3, 1, 4]);
+    }
+
+    #[test]
+    fn keeps_at_most_24_shortcuts() {
+        let s = Settings {
+            shortcuts: (0..40).map(|id| shortcut(id, "x", Key::KeyA)).collect(),
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(s.shortcuts.len(), 24);
+        assert_eq!(s.shortcuts[23].id, 23);
+    }
+
+    fn summary(os: TargetOs) -> Vec<(u16, String, Vec<Modifier>, Key)> {
+        default_shortcuts(os)
+            .into_iter()
+            .map(|s| (s.id, s.label, s.modifiers, s.key))
+            .collect()
+    }
+
+    fn expected(rows: [(&str, &[Modifier], Key); 11]) -> Vec<(u16, String, Vec<Modifier>, Key)> {
+        (1..)
+            .zip(rows)
+            .map(|(id, (label, m, key))| (id, label.to_string(), m.to_vec(), key))
+            .collect()
+    }
+
+    #[test]
+    fn windows_presets() {
+        use Modifier::{Alt, Ctrl, Meta, Primary};
+        assert_eq!(
+            summary(TargetOs::Windows),
+            expected([
+                ("コピー", &[Primary], Key::KeyC),
+                ("貼り付け", &[Primary], Key::KeyV),
+                ("元に戻す", &[Primary], Key::KeyZ),
+                ("戻る", &[Alt], Key::ArrowLeft),
+                ("進む", &[Alt], Key::ArrowRight),
+                ("次のタブ", &[Ctrl], Key::Tab),
+                ("アプリ切替", &[Alt], Key::Tab),
+                ("デスクトップ", &[Meta], Key::KeyD),
+                ("音量＋", &[], Key::AudioVolumeUp),
+                ("音量−", &[], Key::AudioVolumeDown),
+                ("再生/停止", &[], Key::MediaPlayPause),
+            ])
+        );
+    }
+
+    #[test]
+    fn mac_presets() {
+        use Modifier::{Ctrl, Primary};
+        assert_eq!(
+            summary(TargetOs::MacOs),
+            expected([
+                ("コピー", &[Primary], Key::KeyC),
+                ("貼り付け", &[Primary], Key::KeyV),
+                ("元に戻す", &[Primary], Key::KeyZ),
+                ("戻る", &[Primary], Key::BracketLeft),
+                ("進む", &[Primary], Key::BracketRight),
+                ("次のタブ", &[Ctrl], Key::Tab),
+                ("アプリ切替", &[Primary], Key::Tab),
+                ("デスクトップ", &[], Key::F11),
+                ("音量＋", &[], Key::AudioVolumeUp),
+                ("音量−", &[], Key::AudioVolumeDown),
+                ("再生/停止", &[], Key::MediaPlayPause),
+            ])
+        );
+    }
+
+    #[test]
+    fn client_config_has_only_what_the_phone_needs() {
+        let text = changed().client_config_json(false);
+        let value: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            value,
+            json!({
+                "type": "config",
+                "showButtons": true,
+                "showShortcutBar": true,
+                "shortcutBarPosition": "top",
+                "orientation": "landscape",
+                "tapClick": false,
+                "dragLock": false,
+                "haptics": false,
+                "swipeNavigation": false,
+                "pinchZoom": false,
+                "palmRejection": "auto",
+                "gestures": [2, 3],
+                "shortcuts": [{"id": 3, "label": "閉じる"}],
+                "paused": false,
+            })
+        );
+    }
+
+    #[test]
+    fn client_config_says_when_input_is_paused() {
+        let value: Value = serde_json::from_str(&changed().client_config_json(true)).unwrap();
+        assert_eq!(value["paused"], json!(true));
+    }
+
+    #[test]
+    fn the_pause_hotkey_is_ctrl_alt_p_by_default() {
+        assert_eq!(
+            Settings::default().pause_hotkey,
+            Hotkey {
+                enabled: true,
+                combo: hotkey(&[Modifier::Ctrl, Modifier::Alt], Key::KeyP),
+            }
+        );
+    }
+
+    #[test]
+    fn file_holds_the_hotkey_but_never_the_pause() {
+        let value = serde_json::to_value(changed()).unwrap();
+        assert_eq!(
+            value["pauseHotkey"],
+            json!({"enabled": false, "modifiers": ["shift", "meta"], "key": "F2"})
+        );
+        assert_eq!(value.get("paused"), None);
+    }
+
+    #[test]
+    fn a_file_from_before_the_hotkey_takes_its_default() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        let mut older = serde_json::to_value(changed()).unwrap();
+        older.as_object_mut().unwrap().remove("pauseHotkey");
+        fs::write(&path, older.to_string()).unwrap();
+        let expected = Settings {
+            pause_hotkey: Hotkey::pause_default(),
+            ..changed()
+        };
+        assert_eq!(SettingsStore::load(&path).1, expected);
+        assert_eq!(dir.files(), ["settings.json"]);
+    }
+
+    #[test]
+    fn a_hotkey_it_cannot_read_keeps_the_rest_of_the_file() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        for broken in [
+            json!({"enabled": true, "modifiers": [], "key": "Nope"}),
+            json!("Ctrl+P"),
+            json!(null),
+        ] {
+            let mut file = serde_json::to_value(changed()).unwrap();
+            file["pauseHotkey"] = broken;
+            fs::write(&path, file.to_string()).unwrap();
+            let expected = Settings {
+                pause_hotkey: Hotkey::pause_default(),
+                ..changed()
+            };
+            assert_eq!(SettingsStore::load(&path).1, expected);
+            assert_eq!(dir.files(), ["settings.json"], "the file was set aside");
+        }
+    }
+
+    #[test]
+    fn a_hotkey_needs_a_modifier_unless_it_is_a_function_key() {
+        let sanitized = |enabled, modifiers: &[Modifier], key| {
+            Settings {
+                pause_hotkey: Hotkey {
+                    enabled,
+                    combo: hotkey(modifiers, key),
+                },
+                ..Settings::default()
+            }
+            .sanitized()
+            .pause_hotkey
+        };
+        let kept = |modifiers: &[Modifier], key| {
+            assert_eq!(
+                sanitized(true, modifiers, key).combo,
+                hotkey(modifiers, key)
+            );
+        };
+        kept(&[], Key::F1);
+        kept(&[], Key::F24);
+        kept(&[Modifier::Shift], Key::KeyA);
+        kept(&[Modifier::Meta], Key::Space);
+
+        let default = Hotkey::pause_default().combo;
+        for (modifiers, key) in [
+            (&[] as &[Modifier], Key::KeyP),
+            (&[], Key::Escape),
+            (&[], Key::MediaPlayPause),
+            (&[Modifier::Ctrl], Key::ControlLeft),
+        ] {
+            let tamed = sanitized(false, modifiers, key);
+            assert_eq!(tamed.combo, default, "{modifiers:?} {key:?}");
+            assert!(!tamed.enabled, "off stays off");
+        }
+        // Each modifier once.
+        assert_eq!(
+            sanitized(true, &[Modifier::Alt, Modifier::Alt], Key::KeyQ).combo,
+            hotkey(&[Modifier::Alt], Key::KeyQ)
+        );
+    }
+
+    #[test]
+    fn the_open_hotkey_is_ctrl_alt_o_by_default() {
+        assert_eq!(
+            Settings::default().open_hotkey,
+            Hotkey {
+                enabled: true,
+                combo: hotkey(&[Modifier::Ctrl, Modifier::Alt], Key::KeyO),
+            }
+        );
+    }
+
+    #[test]
+    fn a_file_from_before_the_open_hotkey_keeps_everything_else() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        let mut older = serde_json::to_value(changed()).unwrap();
+        older.as_object_mut().unwrap().remove("openHotkey");
+        fs::write(&path, older.to_string()).unwrap();
+        let expected = Settings {
+            open_hotkey: Hotkey::open_default(),
+            ..changed()
+        };
+        assert_eq!(SettingsStore::load(&path).1, expected);
+        assert_eq!(dir.files(), ["settings.json"]);
+    }
+
+    #[test]
+    fn an_open_hotkey_it_cannot_use_takes_its_own_default() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        for broken in [
+            json!({"enabled": true, "modifiers": [], "key": "Nope"}),
+            json!(null),
+            // Readable, but a key typed by itself.
+            json!({"enabled": true, "modifiers": [], "key": "KeyA"}),
+        ] {
+            let mut file = serde_json::to_value(changed()).unwrap();
+            file["openHotkey"] = broken;
+            fs::write(&path, file.to_string()).unwrap();
+            let (_, loaded) = SettingsStore::load(&path);
+            assert_eq!(loaded.open_hotkey.combo, Hotkey::open_default().combo);
+            assert_eq!(loaded.pause_hotkey, changed().pause_hotkey);
+            assert_eq!(dir.files(), ["settings.json"], "the file was set aside");
+        }
+    }
+
+    #[test]
+    fn combinations_are_the_same_if_they_press_the_same_keys() {
+        use Modifier::{Alt, Ctrl, Meta, Primary};
+        let same = |a: &[Modifier], b: &[Modifier], os| {
+            hotkey(a, Key::KeyO).same_keys(&hotkey(b, Key::KeyO), os)
+        };
+        assert!(same(&[Ctrl, Alt], &[Alt, Ctrl], TargetOs::Windows));
+        assert!(same(&[Primary, Alt], &[Ctrl, Alt], TargetOs::Windows));
+        assert!(same(&[Primary], &[Meta], TargetOs::MacOs));
+        assert!(!same(&[Primary], &[Meta], TargetOs::Windows));
+        assert!(!same(&[Ctrl], &[Ctrl, Alt], TargetOs::Windows));
+        let other = hotkey(&[Ctrl], Key::KeyP);
+        assert!(!hotkey(&[Ctrl], Key::KeyO).same_keys(&other, TargetOs::Windows));
+    }
+
+    /// Those who already have settings are asked once too.
+    #[test]
+    fn a_file_from_before_the_offer_has_not_answered_it() {
+        assert!(!Settings::default().start_offered);
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        let mut older = serde_json::to_value(changed()).unwrap();
+        assert_eq!(older["startOffered"], json!(true));
+        older.as_object_mut().unwrap().remove("startOffered");
+        fs::write(&path, older.to_string()).unwrap();
+        let expected = Settings {
+            start_offered: false,
+            ..changed()
+        };
+        assert_eq!(SettingsStore::load(&path).1, expected);
+        assert_eq!(dir.files(), ["settings.json"]);
+    }
+
+    /// Makes `.bak` impossible to write, so no backup can succeed.
+    fn block_backup(dir: &TempDir) -> PathBuf {
+        let bak = dir.0.join("settings.json.bak");
+        fs::create_dir_all(bak.join("occupied")).unwrap();
+        bak
+    }
+
+    #[test]
+    fn unread_file_is_not_overwritten_without_a_backup() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        // Reading a directory fails with something other than NotFound.
+        fs::create_dir_all(path.join("original")).unwrap();
+        let bak = block_backup(&dir);
+
+        let (mut store, settings) = SettingsStore::load(&path);
+        assert_eq!(settings, Settings::default());
+        assert!(store.save(&changed()).is_err());
+        assert!(path.join("original").is_dir());
+
+        fs::remove_dir_all(&bak).unwrap();
+        store.save(&changed()).unwrap();
+        assert!(bak.join("original").is_dir());
+        assert_eq!(SettingsStore::load(&path).1, changed());
+    }
+
+    #[test]
+    fn corrupt_file_is_not_overwritten_without_a_backup() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        fs::write(&path, b"{oops").unwrap();
+        let bak = block_backup(&dir);
+
+        let (mut store, settings) = SettingsStore::load(&path);
+        assert_eq!(settings, Settings::default());
+        assert!(store.save(&changed()).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"{oops");
+
+        fs::remove_dir_all(&bak).unwrap();
+        store.save(&changed()).unwrap();
+        assert_eq!(fs::read(&bak).unwrap(), b"{oops");
+        store.save(&Settings::default()).unwrap();
+        assert_eq!(fs::read(&bak).unwrap(), b"{oops");
+    }
+
+    #[test]
+    fn leading_bom_is_accepted() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        fs::write(&path, "\u{feff}{\"pointerSpeed\": 2}").unwrap();
+        assert_eq!(SettingsStore::load(&path).1.pointer_speed, 2.0);
+        assert_eq!(dir.files(), ["settings.json"]);
+    }
+
+    #[test]
+    fn saved_values_are_sanitized() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        let (mut store, _) = SettingsStore::load(&path);
+        store
+            .save(&Settings {
+                pointer_speed: f32::NAN,
+                scroll_speed: 100.0,
+                ..Settings::default()
+            })
+            .unwrap();
+        let (_, loaded) = SettingsStore::load(&path);
+        assert_eq!((loaded.pointer_speed, loaded.scroll_speed), (1.0, 5.0));
+        assert_eq!(dir.files(), ["settings.json"]);
+    }
+
+    #[test]
+    fn load_tells_what_went_wrong() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        assert_eq!(SettingsStore::load(&path).0.load_problem(), None);
+
+        fs::write(&path, "{}").unwrap();
+        assert_eq!(SettingsStore::load(&path).0.load_problem(), None);
+
+        fs::write(&path, b"{oops").unwrap();
+        assert_eq!(
+            SettingsStore::load(&path).0.load_problem(),
+            Some(LoadProblem::Corrupt { backed_up: true })
+        );
+
+        fs::write(&path, b"{oops").unwrap();
+        fs::remove_file(dir.0.join("settings.json.bak")).unwrap();
+        block_backup(&dir);
+        assert_eq!(
+            SettingsStore::load(&path).0.load_problem(),
+            Some(LoadProblem::Corrupt { backed_up: false })
+        );
+
+        // Reading a directory fails with something other than NotFound.
+        fs::remove_file(&path).unwrap();
+        fs::create_dir_all(&path).unwrap();
+        assert_eq!(
+            SettingsStore::load(&path).0.load_problem(),
+            Some(LoadProblem::Unreadable)
+        );
+    }
+}

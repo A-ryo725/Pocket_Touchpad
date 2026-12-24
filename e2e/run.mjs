@@ -1,0 +1,985 @@
+// End to end: a Chromium of phone and tablet sizes drives the page served by dev_server with
+// real touch events, and the input calls dev_server prints are checked.
+// Needs `pnpm build:web` and a globally installed Playwright with Chromium.
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { networkInterfaces } from 'node:os';
+import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+
+const TIME_LIMIT_MS = 60_000;
+const WAIT_MS = 5_000;
+const CLOSE_MS = 5_000;
+/** The phone is dropped after 2s of silence, which would release as well. */
+const RELEASE_AT_ONCE_MS = 1000;
+
+const primary = process.platform === 'darwin' ? 'MetaLeft' : 'ControlLeft';
+const meta = 'MetaLeft';
+/** What three fingers do by default: [modifier, key], or the key alone. */
+const SWIPES =
+  process.platform === 'darwin'
+    ? { up: ['ControlLeft', 'ArrowUp'], down: ['F11'], side: [meta, 'Tab'] }
+    : { up: [meta, 'Tab'], down: [meta, 'KeyD'], side: ['AltLeft', 'Tab'] };
+const pressed = (keys) => [
+  ...keys.map((key) => `key ${key} down`),
+  ...keys.toReversed().map((key) => `key ${key} up`),
+];
+const COPY = [`key ${primary} down`, 'key KeyC down', 'key KeyC up', `key ${primary} up`];
+const LABELS = [
+  'コピー',
+  '貼り付け',
+  '元に戻す',
+  '戻る',
+  '進む',
+  '次のタブ',
+  'アプリ切替',
+  'デスクトップ',
+  '音量＋',
+  '音量−',
+  '再生/停止',
+];
+
+const require = createRequire(import.meta.url);
+let chromium;
+try {
+  ({ chromium } = require('playwright'));
+} catch {
+  console.error('Playwright が見つかりません。グローバルに入れて NODE_PATH を通してください。');
+  process.exit(1);
+}
+
+/** A phone opens the page by LAN address, so the page is not a secure context. */
+function lanAddress() {
+  const found = Object.values(networkInterfaces())
+    .flat()
+    .find((i) => i.family === 'IPv4' && !i.internal && !i.address.startsWith('169.254.'));
+  assert.ok(found, 'LAN の IPv4 アドレスがありません');
+  return found.address;
+}
+
+function buildServer() {
+  const crate = fileURLToPath(new URL('../src-tauri', import.meta.url));
+  const built = spawnSync('cargo', ['build', '--example', 'dev_server'], {
+    cwd: crate,
+    stdio: 'inherit',
+  });
+  assert.equal(built.status, 0, 'dev_server をビルドできません');
+  const target = resolve(crate, process.env.CARGO_TARGET_DIR ?? 'target');
+  const name = process.platform === 'win32' ? 'dev_server.exe' : 'dev_server';
+  return join(target, 'debug', 'examples', name);
+}
+
+/** Resolves once `check` returns something other than undefined. */
+async function until(check, what, ms = WAIT_MS) {
+  const end = performance.now() + ms;
+  for (;;) {
+    const found = check();
+    if (found !== undefined) return found;
+    assert.ok(performance.now() < end, `timed out waiting for ${what}`);
+    await sleep(5);
+  }
+}
+
+const children = [];
+process.on('exit', () => children.forEach((child) => child.kill()));
+// Without a handler these signals skip 'exit' and would leave the servers behind.
+for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => process.exit(1));
+
+async function startServer(binary, host, flags) {
+  const child = spawn(binary, ['--port', '0', '--host', host, ...flags], {
+    stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  children.push(child);
+  const lines = [];
+  createInterface({ input: child.stdout }).on('line', (text) => {
+    lines.push({ text, at: performance.now() });
+  });
+  const url = await until(() => lines[0]?.text.match(/^URL (.+)$/)?.[1], 'the URL line');
+  return {
+    url,
+    lines,
+    /** Types a line into dev_server, which pauses and resumes on it. */
+    tell: (command) => child.stdin.write(`${command}\n`),
+    mark: () => lines.length,
+    since: (from) => lines.slice(from).map((l) => l.text),
+    /** Index of the first line from `from` on that matches. */
+    wait(from, match, what, ms) {
+      const test = typeof match === 'string' ? (text) => text === match : match;
+      return until(
+        () => {
+          const at = lines.findIndex((l, i) => i >= from && test(l.text));
+          return at < 0 ? undefined : at;
+        },
+        what ?? `"${match}"`,
+        ms,
+      );
+    },
+  };
+}
+
+const isMove = (text) => text.startsWith('move ');
+const isScroll = (text) => text.startsWith('scroll ');
+const isZoom = (text) => text.startsWith('zoom ');
+const others = (lines, skip) => lines.filter((text) => !skip(text));
+
+function total(lines, kind) {
+  return lines
+    .filter((text) => text.startsWith(`${kind} `))
+    .map((text) => text.split(' ').slice(1).map(Number))
+    .reduce(([x, y], [dx, dy]) => [x + dx, y + dy], [0, 0]);
+}
+
+async function newContext(browser, size = { width: 390, height: 760 }) {
+  const context = await browser.newContext({
+    viewport: size,
+    screen: size,
+    hasTouch: true,
+    isMobile: true,
+  });
+  // Counts the haptic pulses.
+  await context.addInitScript(() => {
+    window.vibrations = 0;
+    navigator.vibrate = () => ++window.vibrations > 0;
+  });
+  return context;
+}
+
+/** A new tab in `context`, which is a phone of its own to the PC. */
+async function openPhone(context, url) {
+  const page = await context.newPage();
+  const phone = { page, context, sockets: [], sent: [], received: [], errors: [] };
+  page.on('pageerror', (error) => phone.errors.push(String(error)));
+  page.on('websocket', (socket) => {
+    phone.sockets.push(socket);
+    socket.on('framesent', ({ payload }) => phone.sent.push(payload));
+    socket.on('framereceived', ({ payload }) => phone.received.push(payload));
+  });
+  await page.goto(url);
+  const cdp = await context.newCDPSession(page);
+
+  /**
+   * Points are [x, y, id] or, for a contact of another size, [x, y, id, radius].
+   * `touchEnd` lifts the fingers it names, or all.
+   */
+  phone.touch = (type, ...points) =>
+    cdp.send('Input.dispatchTouchEvent', {
+      type,
+      touchPoints: points.map(([x, y, id, radius]) => ({
+        x,
+        y,
+        id,
+        ...(radius && { radiusX: radius, radiusY: radius }),
+      })),
+    });
+  phone.start = (...points) => phone.touch('touchStart', ...points);
+  phone.move = (...points) => phone.touch('touchMove', ...points);
+  phone.end = (...points) => phone.touch('touchEnd', ...points);
+  phone.tap = async (...points) => {
+    await phone.start(...points);
+    await phone.end();
+  };
+  /**
+   * A tap followed by a finger that stays down. A tap releases after 180ms, so
+   * the lift and the second touch are sent without waiting in between.
+   */
+  phone.tapAndHold = async (point) => {
+    await phone.start(point);
+    await Promise.all([phone.end(), phone.start(point)]);
+  };
+  /** One finger sliding right in 10px steps; it stays down. */
+  phone.slide = async ([x, y, id], steps) => {
+    for (let i = 1; i <= steps; i++) await phone.move([x + i * 10, y, id]);
+  };
+  phone.center = async (selector) => {
+    const box = await page.locator(selector).boundingBox();
+    assert.ok(box, `${selector} is not on the screen`);
+    return [box.x + box.width / 2, box.y + box.height / 2, 9];
+  };
+  /** A headless page is never really hidden, so its visibility is faked. */
+  phone.setHidden = (hidden) =>
+    page.evaluate((hidden) => {
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => (hidden ? 'hidden' : 'visible'),
+      });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, hidden);
+  /** The next pointerup never reaches the page's handlers. */
+  phone.loseNextLift = () =>
+    page.evaluate(() =>
+      addEventListener('pointerup', (event) => event.stopImmediatePropagation(), {
+        capture: true,
+        once: true,
+      }),
+    );
+  phone.status = (text) =>
+    page.waitForFunction(
+      (wanted) => document.getElementById('status').textContent === wanted,
+      text,
+      { timeout: WAIT_MS },
+    );
+  phone.controls = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll('button, input, select, textarea, a, dialog, [role=button]')]
+        .filter((element) => element.checkVisibility())
+        .map((element) => element.textContent),
+    );
+  return phone;
+}
+
+async function main(browser, binary, host) {
+  const server = await startServer(binary, host, ['--show-buttons', '--show-bar', '--ignore-palms']);
+  const phone = await openPhone(await newContext(browser), server.url);
+  const pad = [80, 300, 1];
+  const [x, y] = pad;
+
+  async function connected() {
+    await phone.status('');
+    await phone.page.locator('#bar button').first().waitFor();
+  }
+
+  /**
+   * Presses the copy shortcut and returns what was printed before it. Frames
+   * arrive in order, so nothing sent earlier can still be on the way.
+   */
+  async function settle(from, by = phone, of = server) {
+    await by.tap(await by.center('#bar button >> nth=0'));
+    const end = await of.wait(from, COPY[3], 'the copy shortcut');
+    const printed = of.since(from).slice(0, end - from + 1);
+    assert.deepEqual(printed.slice(-COPY.length), COPY);
+    return printed.slice(0, -COPY.length);
+  }
+
+  async function step(name, run, watched = server) {
+    const from = watched.mark();
+    try {
+      await run(from);
+    } catch (error) {
+      console.error(`FAIL - ${name}\n  dev_server printed: ${JSON.stringify(watched.since(from))}`);
+      throw error;
+    }
+    console.log(`ok - ${name}`);
+  }
+
+  await step('connects in an insecure context', async () => {
+    await connected();
+    assert.equal(await phone.page.evaluate(() => window.isSecureContext), false);
+  });
+
+  await step('the only controls are the shortcuts and click buttons', async () => {
+    assert.deepEqual(await phone.controls(), [...LABELS, '左', '右']);
+  });
+
+  await step('one finger moves the cursor as soon as it passes 4px', async (from) => {
+    await phone.start(pad);
+    const moved = performance.now();
+    await phone.move([x + 6, y, 1]);
+    const first = await server.wait(from, isMove, 'a move while the finger has travelled 6px');
+    // Waiting to rule out a tap (250ms) would show up here.
+    const delay = server.lines[first].at - moved;
+    assert.ok(delay < 200, `the first move took ${delay.toFixed(0)}ms`);
+    await phone.slide([x + 6, y, 1], 8);
+    await phone.end();
+    const printed = await settle(from);
+    assert.deepEqual(others(printed, isMove), []);
+    const [dx, dy] = total(printed, 'move');
+    // 86px of travel at gain 1.5 and the slowest to fastest acceleration.
+    assert.ok(dx >= 100 && dx <= 220, `dx ${dx}`);
+    assert.equal(dy, 0);
+  });
+
+  await step('tap clicks, releasing a moment later', async (from) => {
+    await phone.tap(pad);
+    const up = await server.wait(from, 'button left up');
+    const down = await server.wait(from, 'button left down');
+    const held = server.lines[up].at - server.lines[down].at;
+    assert.ok(held >= 120, `released after ${held.toFixed(0)}ms`);
+    assert.deepEqual(await settle(from), ['button left down', 'button left up']);
+  });
+
+  await step('tap-drag holds one Down, and drag lock keeps it', async (from) => {
+    await phone.tapAndHold(pad);
+    await phone.slide(pad, 5);
+    await server.wait(from, isMove);
+    await phone.end();
+    // Longer than a tap's release (180ms), inside the drag lock (400ms).
+    await sleep(250);
+    const again = server.mark();
+    await phone.start(pad);
+    await phone.slide(pad, 5);
+    await server.wait(again, isMove, 'a move after touching again');
+    await phone.end();
+    const lifted = performance.now();
+    const up = await server.wait(from, 'button left up');
+    const locked = server.lines[up].at - lifted;
+    assert.ok(locked >= 300, `released ${locked.toFixed(0)}ms after the last lift`);
+    const printed = await settle(from);
+    assert.deepEqual(others(printed, isMove), ['button left down', 'button left up']);
+    assert.equal(printed[0], 'button left down');
+    assert.equal(printed.at(-1), 'button left up', 'every move is part of the drag');
+  });
+
+  await step('two-finger tap right-clicks', async (from) => {
+    await phone.tap(pad, [x + 80, y, 2]);
+    await server.wait(from, 'button right up');
+    assert.deepEqual(await settle(from), ['button right down', 'button right up']);
+  });
+
+  await step('two fingers scroll, and the finger left behind moves nothing', async (from) => {
+    const both = (dy) => [
+      [x, y - dy, 1],
+      [x + 80, y - dy, 2],
+    ];
+    await phone.start(...both(0));
+    for (let dy = 10; dy <= 100; dy += 10) await phone.move(...both(dy));
+    await server.wait(from, isScroll);
+    // The fingers rest before lifting, so there is no speed to coast on.
+    await sleep(150);
+    // Finger 2 lifts; finger 1 carries on alone.
+    await phone.end([x + 80, y - 100, 2]);
+    await phone.slide([x, y - 100, 1], 6);
+    await phone.end();
+    const printed = await settle(from);
+    assert.deepEqual(others(printed, isScroll), []);
+    const [dx, dy] = total(printed, 'scroll');
+    assert.equal(dx, 0);
+    // Natural scrolling: fingers up is wheel down. 100px at 2.5 units per px,
+    // up to 2.2x that with acceleration, which depends on how fast CDP ran.
+    assert.ok(dy >= -555 && dy <= -245, `dy ${dy}`);
+  });
+
+  await step('a brief touch right after a short scroll clicks nothing', async (from) => {
+    const both = (dy) => [
+      [x, y - dy, 1],
+      [x + 80, y - dy, 2],
+    ];
+    await phone.start(...both(0));
+    for (const dy of [10, 20]) await phone.move(...both(dy));
+    await server.wait(from, isScroll);
+    // Rested, so there is no glide whose stopping would explain the silence.
+    await sleep(150);
+    await phone.end();
+    await phone.tap(pad);
+    assert.deepEqual(others(await settle(from), isScroll), []);
+    // Past the guard after a scroll (300ms) a tap clicks again, and the next
+    // step's taps are not covered by it.
+    await sleep(350);
+    const again = server.mark();
+    await phone.tap(pad);
+    await server.wait(again, 'button left up');
+    assert.deepEqual(await settle(again), ['button left down', 'button left up']);
+  });
+
+  const pair = (dx) => [
+    [x + dx, y, 1],
+    [x + 80 + dx, y, 2],
+  ];
+
+  for (const [name, start, end, button] of [
+    ['right goes back', 0, 96, 'back'],
+    ['left goes forward', 96, 0, 'forward'],
+  ]) {
+    await step(`a quick two-finger swipe ${name}`, async (from) => {
+      await phone.start(...pair(start));
+      const by = (end - start) / 8;
+      for (let i = 1; i <= 8; i++) await phone.move(...pair(start + by * i));
+      await phone.end();
+      await server.wait(from, `button ${button} up`);
+      const printed = await settle(from);
+      assert.deepEqual(others(printed, isScroll), [`button ${button} down`, `button ${button} up`]);
+      assert.ok(printed.some(isScroll), 'no scroll during the swipe');
+      // Past the guard after a scroll (300ms).
+      await sleep(350);
+    });
+  }
+
+  await step('a slow two-finger movement sideways only scrolls', async (from) => {
+    await phone.start(...pair(0));
+    for (let dx = 8; dx <= 96; dx += 8) {
+      await sleep(40);
+      await phone.move(...pair(dx));
+    }
+    await phone.end();
+    await server.wait(from, isScroll);
+    const printed = await settle(from);
+    assert.deepEqual(others(printed, isScroll), []);
+    assert.notEqual(total(printed, 'scroll')[0], 0);
+    await sleep(350);
+  });
+
+  for (const [name, from_, to] of [
+    ['apart zooms in', 80, 200],
+    ['together zooms out', 200, 80],
+  ]) {
+    await step(`two fingers moving ${name}, a notch at a time`, async (from) => {
+      const spread = (width) => [
+        [195 - width / 2, y, 1],
+        [195 + width / 2, y, 2],
+      ];
+      await phone.start(...spread(from_));
+      for (let i = 1; i <= 8; i++) await phone.move(...spread(from_ + ((to - from_) / 8) * i));
+      await phone.end();
+      await server.wait(from, isZoom);
+      const printed = await settle(from);
+      // The two fingers are heard one at a time, so a little may scroll first.
+      assert.deepEqual(
+        others(printed, (l) => isZoom(l) || isScroll(l)),
+        [],
+      );
+      const notches = printed.filter(isZoom).map((l) => Number(l.split(' ')[1]));
+      const sign = Math.sign(to - from_);
+      assert.ok(
+        notches.every((n) => n === sign * 120),
+        `notches ${notches}`,
+      );
+      // 2.5 times the spacing is 794 units, of which whole notches are sent.
+      assert.ok(notches.length >= 5 && notches.length <= 7, `${notches.length} notches`);
+      await sleep(350);
+    });
+  }
+
+  await step('two fingers one above the other scroll without zooming', async (from) => {
+    const both = (dy) => [
+      [x + 80, y - dy, 1],
+      [x + 80, y + 90 - dy, 2],
+    ];
+    await phone.start(...both(0));
+    for (let dy = 10; dy <= 100; dy += 10) await phone.move(...both(dy));
+    await sleep(150);
+    await phone.end();
+    await server.wait(from, isScroll);
+    assert.deepEqual(others(await settle(from), isScroll), []);
+    await sleep(350);
+  });
+
+  const three = (dx, dy) => [1, 2, 3].map((id) => [x * id + dx, y + dy, id]);
+
+  for (const [name, dx, dy, keys] of [
+    ['up', 0, -100, SWIPES.up],
+    ['down', 0, 100, SWIPES.down],
+    ['left', -70, 0, SWIPES.side],
+    ['right', 70, 0, SWIPES.side],
+  ]) {
+    await step(`three fingers ${name} press their keys once`, async (from) => {
+      await phone.start(...three(0, 0));
+      for (let i = 1; i <= 8; i++) await phone.move(...three((dx / 8) * i, (dy / 8) * i));
+      await phone.end();
+      await server.wait(from, `key ${keys[0]} up`);
+      assert.deepEqual(await settle(from), pressed(keys));
+      await sleep(350);
+    });
+  }
+
+  await step('a three-finger tap middle-clicks', async (from) => {
+    await phone.tap(...three(0, 0));
+    await server.wait(from, 'button middle up');
+    assert.deepEqual(await settle(from), ['button middle down', 'button middle up']);
+  });
+
+  await step('the left button holds while another finger moves and taps', async (from) => {
+    const buzzes = () => phone.page.evaluate(() => window.vibrations);
+    const before = await buzzes();
+    const left = await phone.center('#zone [data-button=left]');
+    await phone.start(left);
+    await server.wait(from, 'button left down');
+    await phone.start(left, pad);
+    for (let i = 1; i <= 5; i++) await phone.move(left, [x + i * 10, y, 1]);
+    await server.wait(from, isMove);
+    await phone.end([x + 50, y, 1]);
+    assert.equal(await buzzes(), before + 1, 'the button press buzzes once');
+    // A tap of a button that is already held does nothing, so it must not buzz.
+    await phone.start(left, [x, y, 3]);
+    await phone.end([x, y, 3]);
+    assert.equal(await buzzes(), before + 1, 'a suppressed tap buzzed');
+    await phone.end();
+    await server.wait(from, 'button left up');
+    const printed = await settle(from);
+    assert.deepEqual(others(printed, isMove), ['button left down', 'button left up']);
+    assert.equal(printed[0], 'button left down');
+    assert.equal(printed.at(-1), 'button left up');
+  });
+
+  await step('the right button clicks', async (from) => {
+    await phone.tap(await phone.center('#zone [data-button=right]'));
+    await server.wait(from, 'button right up');
+    assert.deepEqual(await settle(from), ['button right down', 'button right up']);
+  });
+
+  await step('a shortcut presses its keys in order', async (from) => {
+    const [modifier, key] =
+      process.platform === 'darwin' ? [primary, 'BracketLeft'] : ['AltLeft', 'ArrowLeft'];
+    await phone.tap(await phone.center(`#bar button:text-is("戻る")`));
+    assert.deepEqual(await settle(from), [
+      `key ${modifier} down`,
+      `key ${key} down`,
+      `key ${key} up`,
+      `key ${modifier} up`,
+    ]);
+  });
+
+  await step('pings are echoed and keep an idle phone connected', async () => {
+    const isPing = (frame) => typeof frame !== 'string' && frame.length === 5 && frame[0] === 5;
+    const before = phone.received.filter(isPing).length;
+    // Six pings are 3s of silence from the user; the PC gives up after 2s.
+    const pings = await until(() => {
+      const found = phone.received.filter(isPing).slice(before, before + 6);
+      return found.length === 6 ? found : undefined;
+    }, 'six pings');
+    await until(
+      () => pings.every((ping) => phone.sent.some((f) => isPing(f) && f.equals(ping))) || undefined,
+      'every ping to be echoed unchanged',
+    );
+    assert.equal(phone.sockets.length, 1, 'the connection was not reopened');
+    assert.equal(phone.sockets[0].isClosed(), false);
+    await phone.status('');
+  });
+
+  await step('a second phone is told the PC is in use', async (from) => {
+    const other = await openPhone(await newContext(browser), server.url);
+    await other.status('別のスマホが接続中です');
+    await other.tap(pad);
+    assert.deepEqual(other.sent, []);
+    assert.deepEqual(other.received, []);
+    await other.context.close();
+    // The first phone still has control.
+    await phone.start(pad);
+    await phone.slide(pad, 3);
+    await phone.end();
+    const printed = await settle(from);
+    assert.deepEqual(others(printed, isMove), []);
+    assert.ok(printed.length > 0, 'no move from the first phone');
+  });
+
+  await step('a pause drops everything until the resume, held fingers and all', async (from) => {
+    // A frame a phone sends for input; a ping's echo starts with 5.
+    const input = () => phone.sent.filter((f) => typeof f !== 'string' && f[0] !== 5).length;
+    // In the middle of a drag.
+    await phone.tapAndHold(pad);
+    await phone.slide(pad, 5);
+    await server.wait(from, isMove);
+    server.tell('pause');
+    await server.wait(from, 'button left up', 'the release on pausing', RELEASE_AT_ONCE_MS);
+    await phone.status('一時停止中');
+    assert.deepEqual(others(server.since(from), isMove), ['button left down', 'button left up']);
+    const paused = server.mark();
+    const sent = input();
+
+    // The finger of the drag goes on, then lifts. New touches do nothing either.
+    await phone.slide([x + 50, y, 1], 5);
+    await phone.end();
+    await phone.tap(pad);
+    await phone.tap(pad, [x + 80, y, 2]);
+    await phone.tap(await phone.center('#bar button >> nth=0'));
+    await phone.tap(await phone.center('#zone [data-button=left]'));
+    // This one stays down over the resume.
+    await phone.start(pad);
+    await phone.slide(pad, 3);
+    // Past a ping, so the phone was not dropped for its silence.
+    await sleep(700);
+    assert.deepEqual(server.since(paused), []);
+    assert.equal(input(), sent, 'the paused phone sent input');
+
+    server.tell('resume');
+    await phone.status('');
+    await phone.slide([x + 30, y, 1], 5);
+    await phone.end();
+    await sleep(100);
+    assert.deepEqual(server.since(paused), [], 'the finger held over the resume counted');
+    assert.equal(input(), sent);
+
+    // Lifted and back, everything works, the left button too.
+    const again = server.mark();
+    await phone.start(pad);
+    await phone.slide(pad, 3);
+    await phone.end();
+    const moved = await settle(again);
+    assert.deepEqual(others(moved, isMove), []);
+    assert.ok(moved.length > 0, 'no move after the resume');
+    const pressed = server.mark();
+    await phone.tap(await phone.center('#zone [data-button=left]'));
+    await server.wait(pressed, 'button left up');
+    assert.deepEqual(await settle(pressed), ['button left down', 'button left up']);
+    assert.equal(phone.sockets.length, 1, 'the connection was not reopened');
+  });
+
+  await step('reload reconnects', async (from) => {
+    const sockets = phone.sockets.length;
+    await phone.page.reload();
+    await connected();
+    assert.equal(phone.sockets.length, sockets + 1);
+    await phone.start(pad);
+    await phone.slide(pad, 3);
+    await phone.end();
+    const printed = await settle(from);
+    assert.deepEqual(others(printed, isMove), []);
+    assert.ok(printed.length > 0, 'no move after the reload');
+  });
+
+  await step('a lost pointerup is cleaned up once no finger is left', async (from) => {
+    await phone.loseNextLift();
+    await phone.start(await phone.center('#zone [data-button=left]'));
+    await server.wait(from, 'button left down');
+    await phone.end();
+    await server.wait(from, 'button left up', 'the release of the lost button');
+    await phone.loseNextLift();
+    await phone.tap(pad);
+    // Past the wait for a late pointerup (50ms). A finger left over would then
+    // turn this into a two-finger scroll.
+    await sleep(150);
+    await phone.start(pad);
+    await phone.slide(pad, 3);
+    await phone.end();
+    const printed = await settle(from);
+    assert.deepEqual(others(printed, isMove), ['button left down', 'button left up']);
+    assert.ok(printed.some(isMove), 'no move after the lost lift');
+  });
+
+  await step('hiding the page releases a held button and frees the PC', async (from) => {
+    await phone.start(await phone.center('#zone [data-button=left]'));
+    await server.wait(from, 'button left down');
+    await phone.setHidden(true);
+    await server.wait(from, 'button left up', 'the release after hiding', RELEASE_AT_ONCE_MS);
+    await phone.end();
+    const sockets = phone.sockets.length;
+    const other = await openPhone(phone.context, server.url);
+    await other.status('');
+    // Longer than the first retry (250ms).
+    await sleep(500);
+    assert.equal(phone.sockets.length, sockets, 'the hidden page reconnected');
+    await other.page.close();
+    await phone.setHidden(false);
+    await connected();
+    assert.equal(phone.sockets.length, sockets + 1);
+    assert.deepEqual(await settle(from), ['button left down', 'button left up']);
+  });
+
+  await step('closing the page mid-drag releases the button', async (from) => {
+    assert.deepEqual(phone.errors, []);
+    await phone.tapAndHold(pad);
+    await phone.slide(pad, 5);
+    await server.wait(from, isMove);
+    // Past every release timer of the phone: the button stays down by itself.
+    await sleep(600);
+    assert.deepEqual(others(server.since(from), isMove), ['button left down']);
+    await phone.page.close();
+    await server.wait(from, 'button left up', 'the release after closing', RELEASE_AT_ONCE_MS);
+    assert.deepEqual(others(server.since(from), isMove), ['button left down', 'button left up']);
+  });
+
+  /** A screen of another size, which has the main server to itself. */
+  async function screenOf(size, of = server, init) {
+    const context = await newContext(browser, size);
+    if (init) await context.addInitScript(init);
+    const other = await openPhone(context, of.url);
+    await other.status('');
+    await other.page.locator('#bar button').first().waitFor();
+    return other;
+  }
+
+  /** Where the parts of the page are, and what of them does not fit. */
+  const layout = ({ page }) =>
+    page.evaluate(() => {
+      const box = (element) => element.getBoundingClientRect().toJSON();
+      const [pad, bar, zone] = ['pad', 'bar', 'zone'].map((id) => document.getElementById(id));
+      const keys = [...bar.children];
+      const root = document.documentElement;
+      return {
+        pad: box(pad),
+        bar: box(bar),
+        zone: box(zone),
+        keys: keys.map(box),
+        cut: [...keys, ...zone.children]
+          .filter((e) => e.scrollHeight > e.clientHeight || e.scrollWidth > e.clientWidth)
+          .map((e) => e.textContent),
+        scrolls: root.scrollWidth > innerWidth || root.scrollHeight > innerHeight,
+      };
+    });
+
+  /** Everything is on the screen, readable, and inside the dead zones. */
+  function assertFits({ pad, bar, zone, keys, cut, scrolls }, { width, height }) {
+    assert.equal(scrolls, false, 'the page scrolls');
+    assert.deepEqual(cut, [], 'labels cut off');
+    assert.equal(keys.length, LABELS.length);
+    for (const key of keys) {
+      const inside =
+        key.top >= bar.top - 0.5 &&
+        key.bottom <= bar.bottom + 0.5 &&
+        key.left >= bar.left - 0.5 &&
+        key.right <= bar.right + 0.5;
+      assert.ok(inside, `a shortcut reaches out of the bar: ${JSON.stringify({ key, bar })}`);
+      assert.ok(key.height >= 32 && key.width >= 60, `a small shortcut ${key.width}x${key.height}`);
+    }
+    for (const part of [pad, bar, zone]) {
+      assert.ok(part.left >= 12 && part.right <= width - 12, 'in the side dead zone');
+      assert.ok(part.top >= 16 && part.bottom <= height - 20, 'in the top or bottom dead zone');
+    }
+    assert.ok(zone.height >= 56 && zone.height <= 110, `buttons ${zone.height}px high`);
+    assert.ok(zone.top >= pad.bottom, 'the buttons are below the pad');
+    const area = (part) => part.width * part.height;
+    assert.ok(area(pad) > area(bar) && area(pad) > area(zone), 'the pad is not the largest');
+  }
+
+  async function clickButtons(on, from) {
+    for (const side of ['left', 'right']) {
+      await on.tap(await on.center(`#zone [data-button=${side}]`));
+      await server.wait(from, `button ${side} up`);
+    }
+  }
+  const clicks = ['left', 'right'].flatMap((b) => [`button ${b} down`, `button ${b} up`]);
+
+  for (const [width, height] of [
+    [390, 760],
+    [820, 1180],
+    [1180, 820],
+  ]) {
+    await step(`at ${width}x${height} the bar is a row and the buttons at most 110px`, async () => {
+      const screen = await screenOf({ width, height });
+      const found = await layout(screen);
+      assertFits(found, { width, height });
+      assert.equal(found.bar.width, found.pad.width);
+      assert.ok(found.bar.top >= found.pad.bottom, 'the bar is below the pad');
+      await screen.context.close();
+    });
+  }
+
+  const landscape = { width: 844, height: 390 };
+  const barTop = await startServer(binary, host, ['--show-buttons', '--show-bar', '--bar-top']);
+  for (const [side, of] of [
+    ['right', server],
+    ['left', barTop],
+  ]) {
+    await step(
+      `a phone on its side has the bar as a column on the ${side}`,
+      async (from) => {
+        const sideways = await screenOf(landscape, of);
+        const found = await layout(sideways);
+        assertFits(found, landscape);
+        const { pad: area, bar, zone, keys } = found;
+        assert.ok(bar.width <= 0.4 * landscape.width, `the bar is ${bar.width}px wide`);
+        assert.ok(new Set(keys.map((key) => key.top)).size >= 5, 'the bar is not a column');
+        for (const part of [area, zone]) {
+          assert.ok(side === 'right' ? part.right <= bar.left : part.left >= bar.right);
+        }
+        assert.ok(bar.height > area.height, 'the bar has the whole height');
+        for (const button of ['left', 'right']) {
+          await sideways.tap(await sideways.center(`#zone [data-button=${button}]`));
+          await of.wait(from, `button ${button} up`);
+        }
+        assert.deepEqual(await settle(from, sideways, of), clicks);
+        await sideways.context.close();
+      },
+      of,
+    );
+  }
+
+  await step('rotating with a button held and a finger down leaves nothing held', async (from) => {
+    const turned = await screenOf(landscape);
+    const left = await turned.center('#zone [data-button=left]');
+    const finger = [200, 150, 1];
+    await turned.start(left);
+    await server.wait(from, 'button left down');
+    await turned.start(left, finger);
+    await turned.move(left, [220, 150, 1]);
+    await server.wait(from, isMove);
+    await turned.page.setViewportSize({ width: 390, height: 844 });
+    await turned.move(left, [230, 160, 1]);
+    assert.deepEqual(others(server.since(from), isMove), ['button left down']);
+    await turned.end();
+    await server.wait(from, 'button left up');
+    assert.deepEqual(others(await settle(from, turned), isMove), ['button left down', 'button left up']);
+    assert.equal(turned.sockets.length, 1, 'the connection was not reopened');
+    assert.equal(turned.sockets[0].isClosed(), false);
+    const after = server.mark();
+    await turned.start([200, 400, 1]);
+    await turned.slide([200, 400, 1], 3);
+    await turned.end();
+    const printed = await settle(after, turned);
+    assert.deepEqual(others(printed, isMove), []);
+    assert.ok(printed.length > 0, 'no move after the rotation');
+    assert.deepEqual(turned.errors, []);
+    await turned.context.close();
+  });
+
+  const tablet = { width: 820, height: 1180 };
+  const finger = [200, 400, 1];
+  const [fx, fy] = finger;
+  /** 150px across, where a palm begins at 135. */
+  const palm = [600, 800, 2, 75];
+
+  await step('on a tablet a resting palm is ignored while a finger works', async (from) => {
+    const slate = await screenOf(tablet);
+    const resting = (dx) => [palm[0] + dx, palm[1], 2, 75];
+    await slate.start(palm);
+    await slate.start(palm, finger);
+    for (let i = 1; i <= 5; i++) await slate.move(resting(i * 10), [fx + i * 10, fy, 1]);
+    await slate.end([fx + 50, fy, 1]);
+    await server.wait(from, isMove);
+    // A tap beside it clicks left: the palm is not counted.
+    await slate.start(resting(50), finger);
+    await slate.end(finger);
+    await server.wait(from, 'button left up');
+    // Nor does it press a button or a shortcut.
+    for (const selector of ['#zone [data-button=right]', '#bar button >> nth=1']) {
+      const [x, y] = await slate.center(selector);
+      await slate.start(resting(50), [x, y, 9, 75]);
+      await slate.end([x, y, 9, 75]);
+    }
+    await slate.end();
+    const printed = await settle(from, slate);
+    assert.deepEqual(others(printed, isMove), ['button left down', 'button left up']);
+    assert.ok(printed.some(isMove), 'no move beside the palm');
+    await slate.context.close();
+  });
+
+  await step('a contact that grows into a palm is cancelled', async (from) => {
+    const slate = await screenOf(tablet);
+    await slate.start(finger);
+    await slate.slide(finger, 3);
+    const moved = [fx + 30, fy, 1];
+    await slate.start(moved, [600, 800, 2, 10]);
+    await slate.move(moved, [601, 800, 2, 75]);
+    await slate.slide(moved, 3);
+    await slate.end(moved.with(0, fx + 60));
+    await slate.end();
+    const printed = await settle(from, slate);
+    assert.deepEqual(others(printed, isMove), []);
+    // The cursor goes on: two moves of 10px each way round the palm.
+    assert.ok(printed.length >= 4, `moves ${printed}`);
+    await slate.context.close();
+  });
+
+  await step('a lift lost beside a resting palm is still cleaned up', async (from) => {
+    const slate = await screenOf(tablet);
+    const left = await slate.center('#zone [data-button=left]');
+    await slate.start(palm);
+    await slate.loseNextLift();
+    await slate.start(palm, left);
+    await server.wait(from, 'button left down');
+    await slate.end(left);
+    await server.wait(from, 'button left up', 'the release of the lost button');
+    await slate.end();
+    await slate.context.close();
+  });
+
+  await step('a palm known only by the touch events is ignored too', async (from) => {
+    // As a browser whose pointer events report no size.
+    const slate = await screenOf(tablet, server, () => {
+      for (const side of ['width', 'height']) {
+        Object.defineProperty(PointerEvent.prototype, side, { get: () => 1 });
+      }
+    });
+    await slate.start(palm);
+    await slate.start(palm, finger);
+    for (let i = 1; i <= 5; i++) await slate.move(palm, [fx + i * 10, fy, 1]);
+    await slate.end([fx + 50, fy, 1]);
+    await slate.end();
+    const printed = await settle(from, slate);
+    assert.deepEqual(others(printed, isMove), []);
+    assert.ok(printed.length > 0, 'no move beside the palm');
+    // Known only after the press, a click button lets go at once.
+    const again = server.mark();
+    const [x, y] = await slate.center('#zone [data-button=left]');
+    await slate.start([x, y, 9, 75]);
+    await server.wait(again, 'button left up', 'the release of a palm', RELEASE_AT_ONCE_MS);
+    await slate.end();
+    assert.deepEqual(await settle(again, slate), ['button left down', 'button left up']);
+    await slate.context.close();
+  });
+
+  await step('on a phone the same broad contact works as a finger', async (from) => {
+    const small = await screenOf({ width: 390, height: 760 });
+    const broad = [80, 300, 1, 75];
+    await small.start(broad);
+    for (let i = 1; i <= 5; i++) await small.move([80 + i * 10, 300, 1, 75]);
+    await small.end();
+    await server.wait(from, isMove);
+    const printed = await settle(from, small);
+    assert.deepEqual(others(printed, isMove), []);
+    await sleep(350);
+    const again = server.mark();
+    await small.tap(broad);
+    await server.wait(again, 'button left up');
+    await small.context.close();
+  });
+
+  const plain = await startServer(binary, host, []);
+  await step(
+    'by default the phone shows no control at all',
+    async () => {
+      const bare = await openPhone(await newContext(browser), plain.url);
+      await bare.status('');
+      await until(() => bare.received.find((f) => typeof f === 'string'), 'the config');
+      assert.deepEqual(await bare.controls(), []);
+      await bare.tap(pad);
+      await bare.page.waitForFunction(() => document.fullscreenElement, null, { timeout: WAIT_MS });
+      assert.deepEqual(bare.errors, []);
+      await bare.context.close();
+    },
+    plain,
+  );
+
+  await step(
+    'a WebKit phone stays out of fullscreen',
+    async (from) => {
+      const context = await newContext(browser);
+      // The page tells WebKit by its gesture events.
+      await context.addInitScript(() => {
+        window.ongesturestart = null;
+        window.fullscreenRequests = 0;
+        const request = Element.prototype.requestFullscreen;
+        Element.prototype.requestFullscreen = function (...args) {
+          window.fullscreenRequests++;
+          return request.apply(this, args);
+        };
+      });
+      const webkit = await openPhone(context, plain.url);
+      await webkit.status('');
+      await webkit.tap(pad);
+      await plain.wait(from, 'button left up');
+      assert.equal(await webkit.page.evaluate(() => window.fullscreenRequests), 0);
+      assert.deepEqual(webkit.errors, []);
+    },
+    plain,
+  );
+}
+
+const binary = buildServer();
+const started = performance.now();
+const limit = setTimeout(() => {
+  console.error(`FAIL - the E2E took more than ${TIME_LIMIT_MS / 1000}s`);
+  process.exit(1);
+}, TIME_LIMIT_MS);
+
+let browser;
+try {
+  const host = lanAddress();
+  // The headless shell can send WebSockets to a proxy named in the environment
+  // even with --no-proxy-server, so the address under test is exempted as well.
+  const exempt = [process.env.no_proxy ?? process.env.NO_PROXY, host].filter(Boolean).join(',');
+  browser = await chromium.launch({
+    args: ['--no-proxy-server'],
+    env: { ...process.env, no_proxy: exempt, NO_PROXY: exempt },
+  });
+  await main(browser, binary, host);
+  console.log(`E2E passed in ${((performance.now() - started) / 1000).toFixed(1)}s`);
+} catch (error) {
+  console.error(error);
+  process.exitCode = 1;
+} finally {
+  children.forEach((child) => child.kill());
+  const closed = await Promise.race([
+    Promise.resolve(browser?.close()).then(
+      () => true,
+      () => false,
+    ),
+    sleep(CLOSE_MS, false, { ref: false }),
+  ]);
+  clearTimeout(limit);
+  if (!closed) {
+    console.error('FAIL - the browser did not close');
+    process.exit(1);
+  }
+}

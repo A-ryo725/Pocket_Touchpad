@@ -1,0 +1,1241 @@
+/* The look of the Windows 11 Settings app, with the WinUI theme colours. */
+:root {
+  --window: #f3f3f3;
+  --card: #fbfbfb;
+  --stroke: rgb(0 0 0 / 5.78%);
+  --divider: rgb(0 0 0 / 8.03%);
+  --text: rgb(0 0 0 / 89.56%);
+  --text-2: rgb(0 0 0 / 60.63%);
+  --text-disabled: rgb(0 0 0 / 36.14%);
+  --accent: #005fb8;
+  --accent-hover: rgb(0 95 184 / 90%);
+  /* WinUI has 80%, which is under 4.5:1 with its white text. */
+  --accent-pressed: rgb(0 95 184 / 85%);
+  --on-accent: #fff;
+  --accent-disabled: rgb(0 0 0 / 21.69%);
+  --on-accent-disabled: #fff;
+  --accent-bottom: rgb(0 0 0 / 40%);
+  --control: rgb(255 255 255 / 70%);
+  --control-hover: rgb(249 249 249 / 50%);
+  --control-pressed: rgb(249 249 249 / 30%);
+  --control-top: rgb(0 0 0 / 5.78%);
+  --control-side: rgb(0 0 0 / 5.78%);
+  --control-bottom: rgb(0 0 0 / 16.22%);
+  --strong: rgb(0 0 0 / 44.58%);
+  --switch-off: rgb(0 0 0 / 2.41%);
+  --subtle-hover: rgb(0 0 0 / 3.73%);
+  --subtle-pressed: rgb(0 0 0 / 2.41%);
+  --thumb: #fff;
+  --input-active: #fff;
+  --flyout: #f9f9f9;
+  --dialog: #fff;
+  --dialog-footer: #f3f3f3;
+  --dialog-stroke: rgb(117 117 117 / 40%);
+  --scrollbar: rgb(0 0 0 / 44.58%);
+  --focus: rgb(0 0 0 / 89.56%);
+  --focus-inner: #fff;
+  --success: #0f7b0f;
+  --warning: #9d5d00;
+  --warning-ground: #fff4ce;
+  --error: #c42b1c;
+  --error-ground: #fde7e9;
+  color-scheme: light dark;
+  font: 14px/20px 'Segoe UI Variable Text', 'Segoe UI', 'Yu Gothic UI', 'Meiryo', sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --window: #202020;
+    --card: #2b2b2b;
+    --stroke: rgb(0 0 0 / 10%);
+    --divider: rgb(255 255 255 / 8.37%);
+    --text: #fff;
+    --text-2: rgb(255 255 255 / 78.6%);
+    --text-disabled: rgb(255 255 255 / 36.28%);
+    --accent: #60cdff;
+    --accent-hover: rgb(96 205 255 / 90%);
+    --accent-pressed: rgb(96 205 255 / 80%);
+    --on-accent: #000;
+    --accent-disabled: rgb(255 255 255 / 15.8%);
+    --on-accent-disabled: rgb(255 255 255 / 53%);
+    --accent-bottom: rgb(0 0 0 / 14%);
+    --control: rgb(255 255 255 / 6.05%);
+    --control-hover: rgb(255 255 255 / 8.37%);
+    --control-pressed: rgb(255 255 255 / 3.26%);
+    --control-top: rgb(255 255 255 / 9.3%);
+    --control-side: rgb(255 255 255 / 6.98%);
+    --control-bottom: rgb(255 255 255 / 6.98%);
+    --strong: rgb(255 255 255 / 54.42%);
+    --switch-off: rgb(0 0 0 / 10%);
+    --subtle-hover: rgb(255 255 255 / 6.05%);
+    --subtle-pressed: rgb(255 255 255 / 4.19%);
+    --thumb: #454545;
+    --input-active: #1f1f1f;
+    --flyout: #2c2c2c;
+    --dialog: #2b2b2b;
+    --dialog-footer: #202020;
+    --scrollbar: rgb(255 255 255 / 54.42%);
+    --focus: #fff;
+    --focus-inner: rgb(0 0 0 / 70%);
+    --success: #6ccb5f;
+    --warning: #fce100;
+    --warning-ground: #433519;
+    --error: #ff99a4;
+    --error-ground: #442726;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+body {
+  display: grid;
+  /* The pane: a 245px QR, its padding, its border and the margin beside it. */
+  grid-template:
+    'notices connection' auto
+    'main connection' minmax(0, 1fr)
+    / minmax(0, 1fr) 299px;
+  height: 100vh;
+  margin: 0;
+  background: var(--window);
+  color: var(--text);
+  user-select: none;
+  /* Japanese lines break between phrases where the WebView can. */
+  word-break: auto-phrase;
+}
+
+h1,
+h2,
+p,
+dl,
+dd {
+  margin: 0;
+}
+
+h1,
+#status,
+dialog h2 {
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 28px;
+}
+
+#shortcuts h2,
+#help h2,
+legend {
+  padding: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+small {
+  display: block;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.sprite {
+  position: absolute;
+  width: 0;
+  height: 0;
+}
+
+.icon {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+  box-shadow: 0 0 0 1px var(--focus-inner);
+}
+
+/* Controls */
+
+button,
+select,
+input:not([type]) {
+  min-height: 32px;
+  margin: 0;
+  border: 1px solid var(--control-side);
+  border-top-color: var(--control-top);
+  border-bottom-color: var(--control-bottom);
+  border-radius: 4px;
+  background: var(--control);
+  color: inherit;
+  font: inherit;
+  transition: background-color 83ms;
+}
+
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 4px 12px;
+
+  & .icon {
+    width: 16px;
+    height: 16px;
+  }
+
+  &:hover:enabled {
+    background: var(--control-hover);
+  }
+
+  &:active:enabled {
+    border-color: var(--control-side);
+    background: var(--control-pressed);
+    color: var(--text-2);
+  }
+
+  &:disabled {
+    border-color: var(--control-side);
+    color: var(--text-disabled);
+  }
+
+  &.primary {
+    border-color: rgb(255 255 255 / 8%);
+    border-bottom-color: var(--accent-bottom);
+    background: var(--accent);
+    color: var(--on-accent);
+
+    &:hover:enabled {
+      background: var(--accent-hover);
+    }
+
+    &:active:enabled {
+      border-bottom-color: transparent;
+      background: var(--accent-pressed);
+      color: var(--on-accent);
+    }
+
+    &:disabled {
+      border-color: transparent;
+      background: var(--accent-disabled);
+      color: var(--on-accent-disabled);
+    }
+  }
+
+  /* A button that shows only its icon until the pointer is on it. */
+  &.quiet {
+    width: 32px;
+    padding: 0;
+    border-color: transparent;
+    background: transparent;
+
+    &:hover:enabled {
+      background: var(--subtle-hover);
+    }
+
+    &:active:enabled {
+      background: var(--subtle-pressed);
+    }
+  }
+}
+
+.combo {
+  display: inline-grid;
+  align-items: center;
+
+  & select {
+    grid-area: 1 / 1;
+    appearance: none;
+    width: 100%;
+    min-width: 0;
+    padding: 4px 32px 4px 11px;
+    text-overflow: ellipsis;
+
+    &:hover {
+      background: var(--control-hover);
+    }
+  }
+
+  & .chevron {
+    grid-area: 1 / 1;
+    justify-self: end;
+    width: 12px;
+    height: 12px;
+    margin-right: 11px;
+    color: var(--text-2);
+    pointer-events: none;
+  }
+}
+
+optgroup,
+option {
+  background: var(--flyout);
+  color: var(--text);
+}
+
+input:not([type]) {
+  width: 100%;
+  padding: 4px 10px;
+  border-bottom-color: var(--strong);
+
+  &:focus {
+    border-bottom-color: var(--accent);
+    outline: none;
+    background: var(--input-active);
+    box-shadow: inset 0 -1px 0 var(--accent);
+  }
+}
+
+input[type='range'] {
+  appearance: none;
+  height: 32px;
+  margin: 0;
+  border-radius: 4px;
+  background: transparent;
+
+  &::-webkit-slider-runnable-track {
+    height: 4px;
+    border-radius: 2px;
+    background: linear-gradient(
+      to right,
+      var(--accent) calc(10px + (100% - 20px) * var(--fill, 0.5)),
+      var(--strong) 0
+    );
+  }
+
+  /* The ring is the border, so the dot inside grows as the ring thins. */
+  &::-webkit-slider-thumb {
+    appearance: none;
+    width: 20px;
+    height: 20px;
+    margin-top: -8px;
+    border: 4px solid var(--thumb);
+    border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 0 1px var(--control-bottom);
+    transition: border-width 83ms;
+  }
+
+  &:hover::-webkit-slider-thumb {
+    border-width: 3px;
+  }
+
+  &:active::-webkit-slider-thumb {
+    border-width: 5px;
+  }
+}
+
+input[role='switch'] {
+  appearance: none;
+  position: relative;
+  flex: none;
+  width: 40px;
+  height: 20px;
+  margin: 0;
+  border: 1px solid var(--strong);
+  border-radius: 10px;
+  background: var(--switch-off);
+  transition: background-color 83ms;
+
+  &::before {
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 12px;
+    height: 12px;
+    border-radius: 7px;
+    background: var(--text-2);
+    content: '';
+    transition:
+      top 167ms,
+      left 167ms,
+      width 167ms,
+      height 167ms;
+  }
+
+  &:hover::before {
+    top: 2px;
+    left: 2px;
+    width: 14px;
+    height: 14px;
+  }
+
+  &:active::before {
+    width: 17px;
+  }
+
+  &:checked {
+    border-color: var(--accent);
+    background: var(--accent);
+
+    &::before {
+      left: 23px;
+      background: var(--on-accent);
+    }
+
+    &:hover {
+      background: var(--accent-hover);
+
+      &::before {
+        left: 22px;
+      }
+    }
+
+    &:active::before {
+      left: 19px;
+    }
+  }
+}
+
+/* Connection pane */
+
+#connection {
+  grid-area: connection;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 12px 12px 12px 0;
+  overflow-y: auto;
+  padding: 20px;
+  border: 1px solid var(--stroke);
+  border-radius: 8px;
+  background: var(--card);
+  scrollbar-color: var(--scrollbar) transparent;
+  scrollbar-width: thin;
+
+  & > * {
+    flex: none;
+  }
+}
+
+#code {
+  display: grid;
+  min-height: 245px;
+  place-items: center;
+}
+
+/* 49 modules with the quiet zone: 5px each, so every one is as wide. */
+#qr {
+  width: 245px;
+  border-radius: 4px;
+  background: #fff;
+  outline: 1px solid var(--divider);
+}
+
+#problem {
+  display: grid;
+  align-content: center;
+  justify-self: stretch;
+  align-self: stretch;
+  justify-items: start;
+  gap: 8px;
+  padding: 16px;
+  border: 1px solid var(--stroke);
+  border-radius: 4px;
+  background: var(--error-ground);
+  overflow-wrap: anywhere;
+
+  & .icon {
+    color: var(--error);
+  }
+
+  & strong {
+    font-weight: 600;
+  }
+}
+
+#status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+
+  & button {
+    flex: none;
+  }
+}
+
+#status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+
+  &::before {
+    flex: none;
+    width: 10px;
+    height: 10px;
+    border: 2px solid var(--strong);
+    border-radius: 50%;
+    content: '';
+  }
+
+  &.connected::before {
+    border-color: var(--success);
+    background: var(--success);
+  }
+
+  &.failed::before {
+    border-color: var(--error);
+    background: var(--error);
+  }
+
+  /* The two bars of a pause, so that colour is not all that tells. */
+  &.paused::before {
+    border: 0;
+    border-radius: 0;
+    background: linear-gradient(
+      to right,
+      var(--warning) 3.5px,
+      transparent 0 6.5px,
+      var(--warning) 0
+    );
+  }
+}
+
+#hint {
+  margin-top: -8px;
+  color: var(--text-2);
+  white-space: pre-line;
+}
+
+#hint:empty,
+#url:empty {
+  display: none;
+}
+
+#url {
+  color: var(--text-2);
+  font: 12px/16px 'Cascadia Mono', Consolas, monospace;
+  overflow-wrap: anywhere;
+  user-select: text;
+  word-break: normal;
+}
+
+#rtt {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 8px 0;
+  border-block: 1px solid var(--divider);
+  font-variant-numeric: tabular-nums;
+
+  & dt {
+    color: var(--text-2);
+    font-size: 12px;
+    line-height: 16px;
+  }
+
+  & dd {
+    font-size: 20px;
+    font-weight: 600;
+    line-height: 28px;
+  }
+
+  /* The receive rate, on one line under the two delays. */
+  & .wide {
+    grid-column: 1 / -1;
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+
+    & dd {
+      font-size: 14px;
+      line-height: 20px;
+    }
+  }
+}
+
+.field {
+  display: grid;
+  gap: 4px;
+}
+
+#controls {
+  display: grid;
+  gap: 10px;
+}
+
+.field .head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+/*
+ * A link until a phone has been kept waiting, then a filled button. Beside a
+ * label, to take no line.
+ */
+#diagnose {
+  min-height: 24px;
+  margin-block: -2px;
+  padding: 0 6px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+
+  &:hover {
+    background: var(--subtle-hover);
+  }
+
+  &:active {
+    background: var(--subtle-pressed);
+  }
+
+  &.attention {
+    background: var(--accent);
+    color: var(--on-accent);
+
+    &:hover {
+      background: var(--accent-hover);
+    }
+  }
+}
+
+#regenerate {
+  width: 100%;
+}
+
+/* Read aloud, not shown. */
+.spoken {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.note {
+  margin-top: auto;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+/* Settings */
+
+/*
+ * A gap between the scrollbar and the pane. The notices reserve the room the
+ * scrollbar takes too, so that they line up with the cards.
+ */
+#notices,
+main {
+  margin-right: 8px;
+  padding-inline: 24px 16px;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+}
+
+/* Outside the scrolling part: a failed save must not be missed. */
+#notices {
+  grid-area: notices;
+  overflow: hidden;
+
+  & p {
+    display: flex;
+    gap: 12px;
+    max-width: 720px;
+    margin: 12px auto 0;
+    padding: 12px 16px;
+    border: 1px solid var(--stroke);
+    border-radius: 4px;
+    overflow-wrap: anywhere;
+  }
+
+  & .warning {
+    background: var(--warning-ground);
+
+    & .icon {
+      color: var(--warning);
+    }
+  }
+
+  & .error {
+    background: var(--error-ground);
+
+    & .icon {
+      color: var(--error);
+    }
+  }
+}
+
+main {
+  grid-area: main;
+  overflow-y: auto;
+  padding-block: 12px 32px;
+  scrollbar-color: var(--scrollbar) transparent;
+
+  & > * {
+    max-width: 720px;
+    margin-inline: auto;
+  }
+}
+
+fieldset {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+/* A legend ignores its own top margin, so the space goes above the group. */
+fieldset {
+  margin-top: 16px;
+}
+
+fieldset + fieldset {
+  margin-top: 24px;
+}
+
+legend {
+  margin-bottom: 8px;
+}
+
+#shortcuts h2 {
+  margin-block: 24px 8px;
+}
+
+.card {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 60px;
+  padding: 8px 16px;
+  border: 1px solid var(--stroke);
+  border-radius: 4px;
+  background: var(--card);
+}
+
+.text {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Columns that do not depend on the name, so the tracks line up. */
+.card.slider {
+  display: grid;
+  grid-template-columns: 20px minmax(8em, 1fr) minmax(96px, 200px) 40px;
+
+  & input {
+    width: 100%;
+  }
+
+  & output {
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+  }
+}
+
+.choice .combo {
+  flex: none;
+  width: 160px;
+}
+
+/* Wide enough for the name of an action and its keys. */
+.choice.gesture .combo {
+  width: 270px;
+}
+
+/* オン or オフ, to the left of its switch as in Windows. */
+.state {
+  order: 1;
+  min-width: 28px;
+  margin-right: -4px;
+  text-align: right;
+
+  &::before {
+    content: 'オフ';
+  }
+}
+
+.toggle {
+  & input {
+    order: 2;
+  }
+
+  & input:checked + .state::before {
+    content: 'オン';
+  }
+}
+
+#shortcut-list {
+  margin-block: 0;
+  padding: 0;
+  border: 1px solid var(--stroke);
+  border-radius: 4px;
+  background: var(--card);
+  list-style: none;
+
+  &:empty {
+    display: none;
+  }
+
+  & li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 12px;
+    min-height: 48px;
+    padding: 6px 8px 6px 16px;
+  }
+
+  & li + li {
+    border-top: 1px solid var(--divider);
+  }
+
+  & span {
+    overflow-wrap: anywhere;
+  }
+
+  & p {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  & div {
+    display: flex;
+  }
+}
+
+kbd {
+  min-width: 26px;
+  padding: 1px 7px;
+  border: 1px solid var(--control-side);
+  border-bottom: 2px solid var(--control-bottom);
+  border-radius: 4px;
+  background: var(--control);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  text-align: center;
+}
+
+#shortcuts .actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+/* Starting without a mouse */
+
+/* Focused by script, when the offer it held is answered. */
+main:focus {
+  outline: none;
+  box-shadow: none;
+}
+
+.banner {
+  margin-bottom: 16px;
+  padding: 12px 16px;
+  border: 1px solid var(--stroke);
+  border-radius: 4px;
+  background: var(--card);
+
+  & h2 {
+    font-size: 14px;
+    font-weight: 600;
+  }
+
+  &.warning {
+    display: flex;
+    gap: 12px;
+    background: var(--warning-ground);
+
+    & .icon {
+      color: var(--warning);
+    }
+  }
+}
+
+#offer {
+  display: grid;
+  gap: 8px;
+  border-color: var(--accent);
+
+  & .ticks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 24px;
+  }
+
+  & label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 28px;
+  }
+
+  & input {
+    width: 18px;
+    height: 18px;
+    margin: 0;
+    accent-color: var(--accent);
+  }
+
+  & .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+
+    & button {
+      min-width: 120px;
+    }
+  }
+}
+
+#blocked button {
+  flex: none;
+}
+
+/* Help */
+
+#help h2 {
+  margin-block: 24px 8px;
+}
+
+#help p {
+  margin-bottom: 8px;
+  color: var(--text-2);
+}
+
+/* Over `.card`, which lays its parts out in a row. */
+#help details {
+  display: block;
+  min-height: 0;
+  padding: 0 16px;
+
+  & + details {
+    margin-top: 2px;
+  }
+
+  & summary {
+    padding-block: 14px;
+    cursor: default;
+  }
+
+  & ol {
+    margin-bottom: 12px;
+  }
+
+  & small {
+    margin: -4px 0 12px;
+  }
+}
+
+ol {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding-left: 20px;
+}
+
+/* Dialogs */
+
+dialog {
+  width: min(420px, calc(100vw - 32px));
+  padding: 0;
+  overflow: auto;
+  border: 1px solid var(--dialog-stroke);
+  border-radius: 8px;
+  background: var(--dialog);
+  box-shadow: 0 32px 64px rgb(0 0 0 / 28%);
+  color: inherit;
+
+  &::backdrop {
+    background: rgb(0 0 0 / 30%);
+  }
+
+  & .content {
+    display: grid;
+    gap: 16px;
+    padding: 24px;
+  }
+
+  & .actions {
+    display: grid;
+    grid-auto-columns: 1fr;
+    grid-auto-flow: column;
+    gap: 8px;
+    padding: 24px;
+    border-top: 1px solid var(--stroke);
+    background: var(--dialog-footer);
+  }
+}
+
+#confirm-reset .content {
+  gap: 12px;
+}
+
+/*
+ * Wide, so that the steps fit the smallest window. If they ever do not, they
+ * scroll and the button stays, so that focusing it hides nothing above.
+ */
+#diagnosis {
+  width: min(560px, calc(100vw - 32px));
+
+  &[open] {
+    display: flex;
+    flex-direction: column;
+  }
+
+  & form {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  & .content {
+    overflow-y: auto;
+    padding-block: 20px;
+
+    & > div {
+      display: grid;
+      gap: 12px;
+    }
+  }
+
+  & .actions {
+    flex: none;
+    padding-block: 16px;
+  }
+}
+
+/* One button, at the width each of two has. */
+#diagnosis .actions {
+  grid-auto-columns: calc(50% - 4px);
+  justify-content: end;
+}
+
+/* Kept open so the dialog does not move when a hint appears. */
+#record-hint {
+  min-height: 16px;
+  margin-bottom: -8px;
+}
+
+#record {
+  min-height: 40px;
+
+  &.recording {
+    border-color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent);
+    color: var(--accent);
+  }
+}
+
+/* The window cannot be made this narrow; this is for large text. */
+@media (width < 740px) {
+  body {
+    display: block;
+    height: auto;
+  }
+
+  #notices,
+  main {
+    margin-right: 0;
+    padding-inline: 24px;
+    scrollbar-gutter: auto;
+  }
+
+  #notices {
+    position: sticky;
+    z-index: 1;
+    top: 0;
+    background: var(--window);
+  }
+
+  #connection {
+    width: min(299px, calc(100% - 24px));
+    margin: 12px auto;
+    overflow: visible;
+  }
+
+  #code {
+    min-height: 0;
+  }
+
+  #qr {
+    max-width: 100%;
+  }
+
+  main {
+    overflow: visible;
+  }
+}
+
+/* The default height and below: the whole pane, with less space in it. */
+@media (height < 728px) {
+  #connection {
+    gap: 8px;
+    margin-block: 8px;
+    padding-block: 12px;
+  }
+
+  #controls {
+    gap: 8px;
+  }
+
+  #hint {
+    font-size: 12px;
+    line-height: 16px;
+    margin-top: -4px;
+  }
+
+  #rtt {
+    padding-block: 4px;
+
+    & dd {
+      font-size: 14px;
+      line-height: 20px;
+    }
+  }
+
+  .note span {
+    display: none;
+  }
+}
+
+/* Near the smallest window, where the pane no longer fits. */
+@media (height < 620px) {
+  /* 4.5px a module; still whole pixels at 200%. */
+  #code {
+    min-height: 221px;
+  }
+
+  #qr {
+    width: 221px;
+  }
+
+  /* The phone is already there, so the pane has more to show. */
+  #status.connected ~ .note {
+    display: none;
+  }
+}
+
+/* The network and the button stay in sight while the rest scrolls. */
+@media (height < 620px) and (width >= 740px) {
+  #connection {
+    padding-bottom: 0;
+  }
+
+  /* A footer, so that what passes under it does not look cut off. */
+  #controls {
+    position: sticky;
+    bottom: 0;
+    padding-block: 4px 12px;
+    border-top: 1px solid var(--divider);
+    background: var(--card);
+  }
+
+  #rtt {
+    border-bottom: 0;
+  }
+
+  .note {
+    padding-bottom: 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::-webkit-slider-thumb {
+    transition: none !important;
+  }
+}
+
+/* High contrast: the drawn controls need the system colours named. */
+@media (forced-colors: active) {
+  input[type='range'],
+  input[role='switch'],
+  #status::before {
+    forced-color-adjust: none;
+  }
+
+  input[type='range'] {
+    &::-webkit-slider-runnable-track {
+      background: linear-gradient(
+        to right,
+        Highlight calc(10px + (100% - 20px) * var(--fill, 0.5)),
+        CanvasText 0
+      );
+    }
+
+    &::-webkit-slider-thumb {
+      border-color: ButtonFace;
+      /* Highlight may be see-through, and the track lies behind. */
+      background: linear-gradient(Highlight 0 0), ButtonFace;
+      box-shadow: 0 0 0 1px ButtonText;
+    }
+  }
+
+  input[role='switch'] {
+    border-color: ButtonText;
+    background: ButtonFace;
+
+    &::before {
+      background: ButtonText;
+    }
+
+    &:checked,
+    &:checked:hover {
+      border-color: Highlight;
+      background: Highlight;
+
+      &::before {
+        background: HighlightText;
+      }
+    }
+  }
+
+  #status {
+    &::before {
+      border-color: CanvasText;
+    }
+
+    &.connected::before,
+    &.failed::before {
+      border-color: CanvasText;
+      background: CanvasText;
+    }
+
+    &.paused::before {
+      background: linear-gradient(
+        to right,
+        CanvasText 3.5px,
+        transparent 0 6.5px,
+        CanvasText 0
+      );
+    }
+  }
+
+  #diagnose.attention {
+    border: 2px solid Highlight;
+  }
+
+  :focus-visible,
+  input:not([type]):focus {
+    outline: 2px solid Highlight;
+  }
+
+  .combo .chevron {
+    color: ButtonText;
+  }
+
+  kbd {
+    border-color: CanvasText;
+  }
+}

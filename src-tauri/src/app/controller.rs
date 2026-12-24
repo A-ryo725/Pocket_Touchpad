@@ -1,0 +1,1053 @@
+//! The app's actions, apart from the Tauri glue.
+
+use std::io;
+use std::net::Ipv4Addr;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use super::hotkey::{Hotkeys, Role};
+use super::saver::Saver;
+use super::startup::{Autostart, LaunchState, Startup, BLOCKED};
+use super::view::{self, AppState, HotkeyState, Hotkeys as HotkeyStates, Launch, QrCache};
+use crate::config::{default_shortcuts, Hotkey, KeyCombo, Settings};
+use crate::input::TargetOs;
+use crate::network::Candidate;
+use crate::server::Hub;
+
+pub struct Controller {
+    pub hub: Arc<Hub>,
+    pub saver: Arc<Saver>,
+    /// The port being served, or why none is.
+    server: Mutex<Result<u16, String>>,
+    /// The latest address lookup.
+    network: Mutex<Result<Vec<Candidate>, String>>,
+    qr: Mutex<QrCache>,
+    /// In the order of `Role::ALL`.
+    hotkeys: Mutex<[Registration; 2]>,
+    startup: Startup,
+    /// What Windows held when last looked at, which is not for twice a second.
+    launch: Mutex<LaunchState>,
+    /// What could not be repaired at the start.
+    launch_problems: Mutex<Vec<String>>,
+}
+
+/// What the OS has been asked for.
+#[derive(Default)]
+struct Registration {
+    registered: Option<KeyCombo>,
+    refused: Option<KeyCombo>,
+    /// `refused` is the other hotkey's combination.
+    clash: bool,
+    /// The OS has been told to let go of `registered` for a while.
+    suspended: bool,
+}
+
+impl Registration {
+    /// Registers `wanted` in place of what there was. If the OS will not give
+    /// it, what there was stays.
+    fn change(&mut self, os: &dyn Hotkeys, wanted: Option<KeyCombo>) -> bool {
+        self.resume(os);
+        self.refused = None;
+        self.clash = false;
+        if wanted == self.registered {
+            return true;
+        }
+        if let Some(combo) = &wanted {
+            if os.register(combo).is_err() {
+                self.refused = wanted;
+                return false;
+            }
+        }
+        if let Some(old) = std::mem::replace(&mut self.registered, wanted) {
+            os.unregister(&old);
+        }
+        true
+    }
+
+    /// Lets go of the combination for now, so that its keys reach the window.
+    fn suspend(&mut self, os: &dyn Hotkeys) {
+        if !self.suspended {
+            self.suspended = true;
+            if let Some(combo) = &self.registered {
+                os.unregister(combo);
+            }
+        }
+    }
+
+    /// Takes it back. Another program may have taken it meanwhile.
+    fn resume(&mut self, os: &dyn Hotkeys) {
+        if !std::mem::take(&mut self.suspended) {
+            return;
+        }
+        if let Some(combo) = &self.registered {
+            if os.register(combo).is_err() {
+                self.refused = self.registered.take();
+                self.clash = false;
+            }
+        }
+    }
+
+    /// Leaves what there is, and says that `wanted` is the other hotkey's.
+    fn clashes(&mut self, os: &dyn Hotkeys, wanted: KeyCombo) {
+        self.resume(os);
+        self.refused = Some(wanted);
+        self.clash = true;
+    }
+
+    fn state(&self) -> HotkeyState {
+        HotkeyState {
+            active: self.registered.is_some(),
+            refused: self.refused.clone(),
+            clash: self.clash,
+        }
+    }
+}
+
+impl Controller {
+    pub fn new(
+        hub: Arc<Hub>,
+        saver: Arc<Saver>,
+        server: Result<u16, String>,
+        startup: Startup,
+    ) -> Self {
+        let launch = startup.state();
+        Self {
+            hub,
+            saver,
+            server: Mutex::new(server),
+            network: Mutex::new(Ok(Vec::new())),
+            qr: Mutex::default(),
+            hotkeys: Mutex::default(),
+            startup,
+            launch: Mutex::new(launch),
+            launch_problems: Mutex::default(),
+        }
+    }
+
+    pub fn state(&self) -> AppState {
+        let settings = self.hub.settings();
+        let connection = view::connection(
+            &lock(&self.server),
+            &lock(&self.network),
+            settings.preferred_ip,
+            &self.hub.token(),
+            &mut lock(&self.qr),
+        );
+        let launch = lock(&self.launch).clone();
+        let mut notices = self.saver.notices();
+        notices.extend(lock(&self.launch_problems).iter().cloned());
+        AppState {
+            connection,
+            launch: Launch {
+                autostart: launch.autostart,
+                start_menu: launch.start_menu,
+                temporary: launch.temporary,
+                offer: launch.offerable && !settings.start_offered,
+            },
+            settings,
+            status: self.hub.status(),
+            os: TargetOs::current(),
+            notices,
+            hotkeys: self.hotkey_states(),
+        }
+    }
+
+    /// Looks at what Windows holds. True if it has changed.
+    pub fn refresh_launch(&self) -> bool {
+        let found = self.startup.state();
+        let mut current = lock(&self.launch);
+        let changed = *current != found;
+        *current = found;
+        changed
+    }
+
+    /// Makes what is switched on point at where the exe is now.
+    pub fn repair_startup(&self) {
+        *lock(&self.launch_problems) = self.startup.repair();
+        self.refresh_launch();
+    }
+
+    pub fn set_autostart(&self, on: bool) -> Result<(), String> {
+        self.switched(self.startup.set_autostart(on))
+    }
+
+    pub fn set_start_menu(&self, on: bool) -> Result<(), String> {
+        self.switched(self.startup.set_start_menu(on))
+    }
+
+    /// The answer to the offer of the first run. What is not ticked is left as
+    /// it is; either way the offer is not made again.
+    pub fn answer_offer(&self, autostart: bool, start_menu: bool) -> Result<(), String> {
+        self.remember_answer();
+        let mut problems = Vec::new();
+        if autostart {
+            problems.extend(self.startup.set_autostart(true).err());
+        }
+        if start_menu {
+            problems.extend(self.startup.set_start_menu(true).err());
+        }
+        self.refresh_launch();
+        // Its switch is further down, so why it stays off is said here too.
+        if autostart && lock(&self.launch).autostart == Autostart::Blocked {
+            problems.push(BLOCKED.to_string());
+        }
+        match problems.is_empty() {
+            true => Ok(()),
+            false => Err(problems.join(" ")),
+        }
+    }
+
+    /// After a switch in the window: one that worked answers the offer.
+    fn switched(&self, result: Result<(), String>) -> Result<(), String> {
+        if result.is_ok() {
+            // What could not be repaired has been dealt with by hand.
+            lock(&self.launch_problems).clear();
+            self.remember_answer();
+        }
+        self.refresh_launch();
+        result
+    }
+
+    fn remember_answer(&self) {
+        if !self.hub.settings().start_offered {
+            self.apply(Settings {
+                start_offered: true,
+                ..self.hub.settings()
+            });
+        }
+    }
+
+    fn hotkey_states(&self) -> HotkeyStates {
+        let [pause, open] = &*lock(&self.hotkeys);
+        HotkeyStates {
+            pause: pause.state(),
+            open: open.state(),
+        }
+    }
+
+    /// Registers the saved hotkeys. A refusal is left for the window to say.
+    pub fn start_hotkeys(&self, os: &dyn Hotkeys) {
+        let settings = self.hub.settings();
+        let mut hotkeys = lock(&self.hotkeys);
+        for role in Role::ALL {
+            register_saved(&mut hotkeys, os, &settings, role);
+        }
+    }
+
+    /// A hotkey chosen in the window. It is saved only if it can be had, so
+    /// that the settings keep the one that works.
+    pub fn set_hotkey(&self, os: &dyn Hotkeys, role: Role, hotkey: Hotkey) {
+        let mut settings = self.hub.settings();
+        *role.of_mut(&mut settings) = hotkey;
+        let settings = settings.sanitized();
+        let chosen = role.of(&settings);
+        // Not held over `apply`, which takes the hub's lock.
+        let given = {
+            let mut hotkeys = lock(&self.hotkeys);
+            // The recording is over, for both.
+            for registration in hotkeys.iter_mut() {
+                registration.resume(os);
+            }
+            match wanted(chosen) {
+                Some(combo) if clashes(&settings, role, &combo) => {
+                    hotkeys[role as usize].clashes(os, combo);
+                    false
+                }
+                wanted => hotkeys[role as usize].change(os, wanted),
+            }
+        };
+        if given {
+            self.apply(settings.clone());
+            // The other may have been waiting for these keys to be free.
+            let mut hotkeys = lock(&self.hotkeys);
+            let other = role.other();
+            if hotkeys[other as usize].clash {
+                register_saved(&mut hotkeys, os, &settings, other);
+            }
+        }
+    }
+
+    /// Which hotkey has the combination `is` accepts.
+    pub fn pressed(&self, is: impl Fn(&KeyCombo) -> bool) -> Option<Role> {
+        let hotkeys = lock(&self.hotkeys);
+        Role::ALL
+            .into_iter()
+            .find(|&role| hotkeys[role as usize].registered.as_ref().is_some_and(&is))
+    }
+
+    pub fn release_hotkeys(&self, os: &dyn Hotkeys) {
+        for registration in lock(&self.hotkeys).iter_mut() {
+            registration.change(os, None);
+        }
+    }
+
+    /// While the window records a key, the hotkeys must not act on it.
+    pub fn suspend_hotkeys(&self, os: &dyn Hotkeys) {
+        for registration in lock(&self.hotkeys).iter_mut() {
+            registration.suspend(os);
+        }
+    }
+
+    pub fn resume_hotkeys(&self, os: &dyn Hotkeys) {
+        for registration in lock(&self.hotkeys).iter_mut() {
+            registration.resume(os);
+        }
+    }
+
+    /// Stores an address lookup. True if it differs from the last one.
+    pub fn set_network(&self, found: io::Result<Vec<Candidate>>) -> bool {
+        let found = found.map_err(|error| error.to_string());
+        let mut current = lock(&self.network);
+        let changed = *current != found;
+        *current = found;
+        changed
+    }
+
+    pub fn server_failed(&self, error: String) {
+        *lock(&self.server) = Err(error);
+    }
+
+    /// Settings sent by the window.
+    pub fn update_settings(&self, settings: Settings) {
+        // The address is chosen with `select_ip` only, the hotkeys with
+        // `set_hotkey`.
+        let current = self.hub.settings();
+        self.apply(Settings {
+            preferred_ip: current.preferred_ip,
+            pause_hotkey: current.pause_hotkey,
+            open_hotkey: current.open_hotkey,
+            start_offered: current.start_offered,
+            ..settings
+        });
+    }
+
+    pub fn reset_shortcuts(&self) {
+        self.apply(Settings {
+            shortcuts: default_shortcuts(TargetOs::current()),
+            ..self.hub.settings()
+        });
+    }
+
+    pub fn select_ip(&self, ip: Option<Ipv4Addr>) {
+        self.apply(Settings {
+            preferred_ip: ip,
+            ..self.hub.settings()
+        });
+    }
+
+    /// Releases all input and writes what is still unsaved.
+    pub fn shutdown(&self) {
+        self.hub.shutdown();
+        self.saver.flush();
+    }
+
+    fn apply(&self, settings: Settings) {
+        let settings = settings.sanitized();
+        self.hub.update_settings(settings.clone());
+        self.saver.schedule(settings);
+    }
+}
+
+fn wanted(hotkey: &Hotkey) -> Option<KeyCombo> {
+    hotkey.enabled.then(|| hotkey.combo.clone())
+}
+
+/// Whether the other hotkey is on with the same keys.
+fn clashes(settings: &Settings, role: Role, combo: &KeyCombo) -> bool {
+    let other = role.other().of(settings);
+    other.enabled && other.combo.same_keys(combo, TargetOs::current())
+}
+
+/// Registers what the settings say for `role`. Of two saved with the same
+/// keys, the pause keeps them.
+fn register_saved(
+    hotkeys: &mut [Registration; 2],
+    os: &dyn Hotkeys,
+    settings: &Settings,
+    role: Role,
+) {
+    let registration = &mut hotkeys[role as usize];
+    match wanted(role.of(settings)) {
+        Some(combo) if role == Role::Open && clashes(settings, role, &combo) => {
+            registration.clashes(os, combo);
+        }
+        wanted => {
+            registration.change(os, wanted);
+        }
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use super::*;
+    use crate::app::startup::tests::Fake as Windows;
+    use crate::config::{Hotkey, KeyCombo, SettingsStore};
+    use crate::input::{platform_backend, InputEngine, Key, Modifier};
+    use crate::testing::TempDir;
+
+    fn controller(dir: &TempDir) -> Controller {
+        let (store, settings) = SettingsStore::load(dir.0.join("settings.json"));
+        let engine = InputEngine::new(platform_backend(), &settings);
+        let hub = Hub::new(engine, settings);
+        let startup = Windows::default().startup(EXE);
+        Controller::new(hub, Saver::new(Some(store)), Ok(47800), startup)
+    }
+
+    const EXE: &str = "/apps/PocketPad.exe";
+
+    /// A controller on the settings of `dir`, over what `windows` holds.
+    fn over(dir: &TempDir, windows: &Windows, exe: &str) -> Controller {
+        let (store, settings) = SettingsStore::load(dir.0.join("settings.json"));
+        let engine = InputEngine::new(platform_backend(), &settings);
+        let hub = Hub::new(engine, settings);
+        Controller::new(
+            hub,
+            Saver::new(Some(store)),
+            Ok(47800),
+            windows.startup(exe),
+        )
+    }
+
+    /// With the hotkey that opens the window off, for the pause hotkey's tests.
+    fn pause_only(dir: &TempDir) -> Controller {
+        let app = controller(dir);
+        app.hub.update_settings(Settings {
+            open_hotkey: off(Key::KeyO),
+            ..app.hub.settings()
+        });
+        app
+    }
+
+    fn on_disk(dir: &TempDir) -> Settings {
+        SettingsStore::load(dir.0.join("settings.json")).1
+    }
+
+    fn address() -> Candidate {
+        Candidate {
+            ip: Ipv4Addr::new(192, 168, 1, 2),
+            name: "eth0".into(),
+            is_virtual: false,
+        }
+    }
+
+    #[test]
+    fn one_sanitized_value_reaches_phone_disk_and_window() {
+        let dir = TempDir::new();
+        let app = controller(&dir);
+        let mut sent = Settings {
+            pointer_speed: 100.0,
+            ..Settings::default()
+        };
+        sent.shortcuts[0].label = "  ".into();
+        app.update_settings(sent);
+        app.shutdown();
+
+        let applied = app.hub.settings();
+        assert_eq!(applied.pointer_speed, 5.0);
+        assert_eq!(applied.shortcuts[0].label, "KeyC");
+        assert_eq!(on_disk(&dir), applied);
+        assert_eq!(app.state().settings, applied);
+    }
+
+    #[test]
+    fn only_select_ip_changes_the_address() {
+        let dir = TempDir::new();
+        let app = controller(&dir);
+        app.set_network(Ok(vec![address()]));
+        app.select_ip(Some(address().ip));
+        // The window may still hold settings from before the choice.
+        app.update_settings(Settings::default());
+        assert_eq!(app.state().settings.preferred_ip, Some(address().ip));
+        app.select_ip(None);
+        app.shutdown();
+        assert_eq!(on_disk(&dir).preferred_ip, None);
+    }
+
+    #[test]
+    fn reset_restores_only_the_shortcuts() {
+        let dir = TempDir::new();
+        let app = controller(&dir);
+        app.update_settings(Settings {
+            pointer_speed: 2.0,
+            shortcuts: Vec::new(),
+            ..Settings::default()
+        });
+        app.reset_shortcuts();
+        app.shutdown();
+        let saved = on_disk(&dir);
+        assert_eq!(saved.pointer_speed, 2.0);
+        assert_eq!(saved.shortcuts, default_shortcuts(TargetOs::current()));
+    }
+
+    /// Stands for the OS, where another program may have a combination.
+    #[derive(Default)]
+    struct Fake {
+        held: RefCell<Vec<KeyCombo>>,
+        taken: Vec<KeyCombo>,
+    }
+
+    impl Hotkeys for Fake {
+        fn register(&self, combo: &KeyCombo) -> Result<(), String> {
+            let mut held = self.held.borrow_mut();
+            if self.taken.contains(combo) || held.contains(combo) {
+                return Err("already registered".into());
+            }
+            held.push(combo.clone());
+            Ok(())
+        }
+
+        fn unregister(&self, combo: &KeyCombo) {
+            self.held.borrow_mut().retain(|held| held != combo);
+        }
+    }
+
+    fn combo(key: Key) -> KeyCombo {
+        KeyCombo {
+            modifiers: vec![Modifier::Ctrl, Modifier::Alt],
+            key,
+        }
+    }
+
+    fn on(key: Key) -> Hotkey {
+        Hotkey {
+            enabled: true,
+            combo: combo(key),
+        }
+    }
+
+    fn off(key: Key) -> Hotkey {
+        Hotkey {
+            enabled: false,
+            combo: combo(key),
+        }
+    }
+
+    fn shown(app: &Controller) -> (bool, Option<KeyCombo>) {
+        let hotkey = app.state().hotkeys.pause;
+        (hotkey.active, hotkey.refused)
+    }
+
+    #[test]
+    fn the_saved_hotkey_is_registered_at_the_start_and_let_go_at_exit() {
+        let dir = TempDir::new();
+        let app = pause_only(&dir);
+        let os = Fake::default();
+        app.start_hotkeys(&os);
+        assert_eq!(*os.held.borrow(), [combo(Key::KeyP)]);
+        assert_eq!(shown(&app), (true, None));
+        app.release_hotkeys(&os);
+        assert!(os.held.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_hotkey_that_is_off_is_not_registered() {
+        let dir = TempDir::new();
+        let app = pause_only(&dir);
+        app.hub.update_settings(Settings {
+            pause_hotkey: off(Key::KeyP),
+            ..app.hub.settings()
+        });
+        let os = Fake::default();
+        app.start_hotkeys(&os);
+        assert!(os.held.borrow().is_empty());
+        assert_eq!(shown(&app), (false, None));
+    }
+
+    #[test]
+    fn a_hotkey_taken_at_the_start_stays_in_the_settings_and_is_told() {
+        let dir = TempDir::new();
+        let app = pause_only(&dir);
+        let os = Fake {
+            taken: vec![combo(Key::KeyP)],
+            ..Fake::default()
+        };
+        app.start_hotkeys(&os);
+        assert_eq!(app.state().settings.pause_hotkey, on(Key::KeyP));
+        assert_eq!(shown(&app), (false, Some(combo(Key::KeyP))));
+
+        // Another one is tried when chosen.
+        app.set_hotkey(&os, Role::Pause, on(Key::KeyL));
+        assert_eq!(*os.held.borrow(), [combo(Key::KeyL)]);
+        assert_eq!(shown(&app), (true, None));
+    }
+
+    #[test]
+    fn changing_the_hotkey_moves_the_registration_and_is_saved() {
+        let dir = TempDir::new();
+        let app = pause_only(&dir);
+        let os = Fake::default();
+        app.start_hotkeys(&os);
+        app.set_hotkey(&os, Role::Pause, on(Key::KeyL));
+        assert_eq!(*os.held.borrow(), [combo(Key::KeyL)]);
+        app.shutdown();
+        assert_eq!(on_disk(&dir).pause_hotkey, on(Key::KeyL));
+    }
+
+    #[test]
+    fn a_refused_change_keeps_the_hotkey_there_was() {
+        let dir = TempDir::new();
+        let app = pause_only(&dir);
+        let os = Fake {
+            taken: vec![combo(Key::KeyL)],
+            ..Fake::default()
+        };
+        app.start_hotkeys(&os);
+        app.set_hotkey(&os, Role::Pause, on(Key::KeyL));
+        assert_eq!(*os.held.borrow(), [combo(Key::KeyP)]);
+        assert_eq!(app.state().settings.pause_hotkey, on(Key::KeyP));
+        assert_eq!(shown(&app), (true, Some(combo(Key::KeyL))));
+
+        // The next change takes the warning away.
+        app.set_hotkey(&os, Role::Pause, on(Key::KeyM));
+        assert_eq!(shown(&app), (true, None));
+    }
+
+    #[test]
+    fn the_hotkey_can_be_turned_off_and_on_and_changed_while_off() {
+        let dir = TempDir::new();
+        let app = pause_only(&dir);
+        let os = Fake {
+            taken: vec![combo(Key::KeyL)],
+            ..Fake::default()
+        };
+        app.start_hotkeys(&os);
+        app.set_hotkey(&os, Role::Pause, off(Key::KeyP));
+        assert!(os.held.borrow().is_empty());
+        assert_eq!(shown(&app), (false, None));
+        assert_eq!(app.state().settings.pause_hotkey, off(Key::KeyP));
+
+        // Nothing to register, so nothing can refuse it.
+        app.set_hotkey(&os, Role::Pause, off(Key::KeyL));
+        assert_eq!(app.state().settings.pause_hotkey, off(Key::KeyL));
+        app.set_hotkey(&os, Role::Pause, on(Key::KeyL));
+        assert_eq!(app.state().settings.pause_hotkey, off(Key::KeyL));
+        assert_eq!(shown(&app), (false, Some(combo(Key::KeyL))));
+
+        app.set_hotkey(&os, Role::Pause, on(Key::KeyM));
+        assert_eq!(*os.held.borrow(), [combo(Key::KeyM)]);
+        assert_eq!(shown(&app), (true, None));
+    }
+
+    #[test]
+    fn a_hotkey_without_a_modifier_is_never_registered() {
+        let dir = TempDir::new();
+        let app = pause_only(&dir);
+        let os = Fake::default();
+        app.start_hotkeys(&os);
+        app.set_hotkey(
+            &os,
+            Role::Pause,
+            Hotkey {
+                enabled: true,
+                combo: KeyCombo {
+                    modifiers: Vec::new(),
+                    key: Key::KeyA,
+                },
+            },
+        );
+        assert_eq!(*os.held.borrow(), [combo(Key::KeyP)]);
+    }
+
+    #[test]
+    fn only_set_hotkey_changes_the_hotkey() {
+        let dir = TempDir::new();
+        let app = controller(&dir);
+        let os = Fake::default();
+        app.set_hotkey(&os, Role::Pause, on(Key::KeyL));
+        // The window may still hold settings from before the change.
+        app.update_settings(Settings::default());
+        assert_eq!(app.state().settings.pause_hotkey, on(Key::KeyL));
+    }
+
+    /// While the window records a key, the hotkey must reach the window.
+    #[test]
+    fn suspending_lets_go_of_the_hotkey_until_resumed() {
+        let dir = TempDir::new();
+        let app = pause_only(&dir);
+        let os = Fake::default();
+        app.start_hotkeys(&os);
+        app.suspend_hotkeys(&os);
+        assert!(os.held.borrow().is_empty());
+        // It is still the hotkey, so the window says nothing of it.
+        assert_eq!(shown(&app), (true, None));
+        app.suspend_hotkeys(&os);
+        app.resume_hotkeys(&os);
+        assert_eq!(*os.held.borrow(), [combo(Key::KeyP)]);
+        app.resume_hotkeys(&os);
+        assert_eq!(*os.held.borrow(), [combo(Key::KeyP)]);
+        assert_eq!(app.state().settings.pause_hotkey, on(Key::KeyP));
+        app.release_hotkeys(&os);
+        assert!(os.held.borrow().is_empty());
+    }
+
+    #[test]
+    fn with_no_hotkey_suspending_and_resuming_register_nothing() {
+        let dir = TempDir::new();
+        let app = pause_only(&dir);
+        let os = Fake::default();
+        app.suspend_hotkeys(&os);
+        app.resume_hotkeys(&os);
+        assert!(os.held.borrow().is_empty());
+        assert_eq!(shown(&app), (false, None));
+    }
+
+    #[test]
+    fn a_hotkey_taken_while_suspended_is_told() {
+        let dir = TempDir::new();
+        let app = pause_only(&dir);
+        let mut os = Fake::default();
+        app.start_hotkeys(&os);
+        app.suspend_hotkeys(&os);
+        os.taken = vec![combo(Key::KeyP)];
+        app.resume_hotkeys(&os);
+        assert_eq!(shown(&app), (false, Some(combo(Key::KeyP))));
+        // It is tried again when chosen again.
+        os.taken.clear();
+        app.set_hotkey(&os, Role::Pause, on(Key::KeyP));
+        assert_eq!(*os.held.borrow(), [combo(Key::KeyP)]);
+        assert_eq!(shown(&app), (true, None));
+    }
+
+    #[test]
+    fn a_change_while_suspended_ends_the_suspension() {
+        let dir = TempDir::new();
+        let app = pause_only(&dir);
+        let os = Fake::default();
+        app.start_hotkeys(&os);
+        for (chosen, held) in [
+            (on(Key::KeyL), vec![combo(Key::KeyL)]),
+            (off(Key::KeyL), Vec::new()),
+            (on(Key::KeyM), vec![combo(Key::KeyM)]),
+            // The same one again must not stay let go.
+            (on(Key::KeyM), vec![combo(Key::KeyM)]),
+        ] {
+            app.suspend_hotkeys(&os);
+            app.set_hotkey(&os, Role::Pause, chosen.clone());
+            assert_eq!(*os.held.borrow(), held, "{chosen:?}");
+            app.resume_hotkeys(&os);
+            assert_eq!(*os.held.borrow(), held, "{chosen:?}");
+        }
+    }
+
+    #[test]
+    fn exiting_while_suspended_leaves_nothing_registered() {
+        let dir = TempDir::new();
+        let app = pause_only(&dir);
+        let os = Fake::default();
+        app.start_hotkeys(&os);
+        app.suspend_hotkeys(&os);
+        app.release_hotkeys(&os);
+        app.resume_hotkeys(&os);
+        assert!(os.held.borrow().is_empty());
+    }
+
+    fn open_state(app: &Controller) -> (bool, Option<KeyCombo>, bool) {
+        let open = app.state().hotkeys.open;
+        (open.active, open.refused, open.clash)
+    }
+
+    #[test]
+    fn both_hotkeys_are_registered_at_the_start_and_let_go_at_exit() {
+        let dir = TempDir::new();
+        let app = controller(&dir);
+        let os = Fake::default();
+        app.start_hotkeys(&os);
+        assert_eq!(*os.held.borrow(), [combo(Key::KeyP), combo(Key::KeyO)]);
+        assert_eq!(open_state(&app), (true, None, false));
+        app.release_hotkeys(&os);
+        assert!(os.held.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_press_is_told_apart_by_its_combination() {
+        let dir = TempDir::new();
+        let app = controller(&dir);
+        let os = Fake::default();
+        let pressed = |key| app.pressed(|held| *held == combo(key));
+        assert_eq!(pressed(Key::KeyP), None, "nothing registered yet");
+        app.start_hotkeys(&os);
+        assert_eq!(pressed(Key::KeyP), Some(Role::Pause));
+        assert_eq!(pressed(Key::KeyO), Some(Role::Open));
+        assert_eq!(pressed(Key::KeyL), None);
+        app.set_hotkey(&os, Role::Open, off(Key::KeyO));
+        assert_eq!(pressed(Key::KeyO), None);
+    }
+
+    #[test]
+    fn the_open_hotkey_is_changed_saved_and_turned_off() {
+        let dir = TempDir::new();
+        let app = controller(&dir);
+        let os = Fake::default();
+        app.start_hotkeys(&os);
+        app.set_hotkey(&os, Role::Open, on(Key::KeyL));
+        assert_eq!(*os.held.borrow(), [combo(Key::KeyP), combo(Key::KeyL)]);
+        app.set_hotkey(&os, Role::Open, off(Key::KeyL));
+        assert_eq!(*os.held.borrow(), [combo(Key::KeyP)]);
+        app.shutdown();
+        assert_eq!(on_disk(&dir).open_hotkey, off(Key::KeyL));
+        assert_eq!(on_disk(&dir).pause_hotkey, on(Key::KeyP));
+    }
+
+    #[test]
+    fn the_two_hotkeys_cannot_be_given_the_same_keys() {
+        let dir = TempDir::new();
+        let app = controller(&dir);
+        let os = Fake::default();
+        app.start_hotkeys(&os);
+        app.set_hotkey(&os, Role::Open, on(Key::KeyP));
+        assert_eq!(open_state(&app), (true, Some(combo(Key::KeyP)), true));
+        assert_eq!(app.state().settings.open_hotkey, on(Key::KeyO));
+        assert_eq!(*os.held.borrow(), [combo(Key::KeyP), combo(Key::KeyO)]);
+
+        app.set_hotkey(&os, Role::Pause, on(Key::KeyO));
+        assert_eq!(shown(&app), (true, Some(combo(Key::KeyO))));
+        assert!(app.state().hotkeys.pause.clash);
+        assert_eq!(app.state().settings.pause_hotkey, on(Key::KeyP));
+
+        // The same keys written another way.
+        let mut other_way = on(Key::KeyP);
+        other_way.combo.modifiers = vec![Modifier::Alt, Modifier::Primary];
+        if cfg!(not(target_os = "macos")) {
+            app.set_hotkey(&os, Role::Open, other_way);
+            assert!(app.state().hotkeys.open.clash);
+        }
+
+        app.set_hotkey(&os, Role::Open, on(Key::KeyL));
+        assert_eq!(open_state(&app), (true, None, false));
+    }
+
+    #[test]
+    fn keys_of_a_hotkey_that_is_off_are_free_for_the_other() {
+        let dir = TempDir::new();
+        let app = controller(&dir);
+        let os = Fake::default();
+        app.start_hotkeys(&os);
+        app.set_hotkey(&os, Role::Pause, off(Key::KeyP));
+        app.set_hotkey(&os, Role::Open, on(Key::KeyP));
+        assert_eq!(*os.held.borrow(), [combo(Key::KeyP)]);
+        assert_eq!(app.pressed(|_| true), Some(Role::Open));
+        // Turning the other on again would share them.
+        app.set_hotkey(&os, Role::Pause, on(Key::KeyP));
+        assert_eq!(shown(&app), (false, Some(combo(Key::KeyP))));
+        assert!(app.state().hotkeys.pause.clash);
+        assert_eq!(app.state().settings.pause_hotkey, off(Key::KeyP));
+    }
+
+    /// As in a file written when there was only the pause, or edited by hand.
+    #[test]
+    fn saved_hotkeys_that_clash_leave_the_pause_and_say_so() {
+        let dir = TempDir::new();
+        let app = controller(&dir);
+        app.hub.update_settings(Settings {
+            pause_hotkey: on(Key::KeyO),
+            ..app.hub.settings()
+        });
+        let os = Fake::default();
+        app.start_hotkeys(&os);
+        assert_eq!(*os.held.borrow(), [combo(Key::KeyO)]);
+        assert_eq!(app.pressed(|_| true), Some(Role::Pause));
+        assert_eq!(open_state(&app), (false, Some(combo(Key::KeyO)), true));
+        assert_eq!(app.state().settings.pause_hotkey, on(Key::KeyO));
+        assert_eq!(app.state().settings.open_hotkey, on(Key::KeyO));
+
+        // Moving the pause away frees them.
+        app.set_hotkey(&os, Role::Pause, on(Key::KeyL));
+        assert_eq!(*os.held.borrow(), [combo(Key::KeyL), combo(Key::KeyO)]);
+        assert_eq!(open_state(&app), (true, None, false));
+    }
+
+    #[test]
+    fn recording_lets_go_of_both() {
+        let dir = TempDir::new();
+        let app = controller(&dir);
+        let os = Fake::default();
+        app.start_hotkeys(&os);
+        app.suspend_hotkeys(&os);
+        assert!(os.held.borrow().is_empty());
+        app.resume_hotkeys(&os);
+        assert_eq!(*os.held.borrow(), [combo(Key::KeyP), combo(Key::KeyO)]);
+        // A choice made while suspended takes both back.
+        app.suspend_hotkeys(&os);
+        app.set_hotkey(&os, Role::Open, on(Key::KeyL));
+        assert_eq!(*os.held.borrow(), [combo(Key::KeyP), combo(Key::KeyL)]);
+    }
+
+    #[test]
+    fn only_set_hotkey_changes_the_open_hotkey() {
+        let dir = TempDir::new();
+        let app = controller(&dir);
+        let os = Fake::default();
+        app.set_hotkey(&os, Role::Open, on(Key::KeyL));
+        app.update_settings(Settings::default());
+        assert_eq!(app.state().settings.open_hotkey, on(Key::KeyL));
+    }
+
+    fn written(windows: &Windows) -> (bool, bool) {
+        let held = windows.0.lock().unwrap();
+        (held.command.is_some(), held.shortcut.is_some())
+    }
+
+    #[test]
+    fn the_offer_is_made_once_and_switches_nothing_on_by_itself() {
+        let dir = TempDir::new();
+        let windows = Windows::default();
+        let app = over(&dir, &windows, EXE);
+        app.repair_startup();
+        assert!(app.state().launch.offer);
+        assert_eq!(windows.0.lock().unwrap().writes, 0);
+
+        app.answer_offer(false, false).unwrap();
+        assert!(!app.state().launch.offer);
+        assert_eq!(windows.0.lock().unwrap().writes, 0);
+        app.shutdown();
+        assert!(on_disk(&dir).start_offered);
+        assert!(!over(&dir, &windows, EXE).state().launch.offer);
+    }
+
+    #[test]
+    fn accepting_the_offer_switches_on_what_is_ticked() {
+        for ticked in [(true, true), (true, false), (false, true), (false, false)] {
+            let dir = TempDir::new();
+            let windows = Windows::default();
+            let app = over(&dir, &windows, EXE);
+            app.answer_offer(ticked.0, ticked.1).unwrap();
+            assert_eq!(written(&windows), ticked);
+            assert!(!app.state().launch.offer, "{ticked:?}");
+            let launch = app.state().launch;
+            assert_eq!(launch.autostart == Autostart::On, ticked.0);
+            assert_eq!(launch.start_menu, ticked.1);
+        }
+    }
+
+    #[test]
+    fn an_answer_is_remembered_even_if_windows_will_not_do_it() {
+        let dir = TempDir::new();
+        let windows = Windows::default();
+        windows.0.lock().unwrap().approval = Some(vec![3; 12]);
+        let app = over(&dir, &windows, EXE);
+        assert_eq!(app.answer_offer(true, true), Err(BLOCKED.to_string()));
+        let launch = app.state().launch;
+        assert_eq!(launch.autostart, Autostart::Blocked);
+        assert!(launch.start_menu && !launch.offer, "{launch:?}");
+
+        let windows = Windows::default();
+        let app = over(&TempDir::new(), &windows, EXE);
+        windows.0.lock().unwrap().broken = true;
+        let error = app.answer_offer(true, true).unwrap_err();
+        assert!(
+            error.contains("自動起動") && error.contains("スタートメニュー"),
+            "{error}"
+        );
+        assert!(app.state().settings.start_offered);
+    }
+
+    #[test]
+    fn using_a_switch_answers_the_offer_too() {
+        let dir = TempDir::new();
+        let windows = Windows::default();
+        let app = over(&dir, &windows, EXE);
+        app.set_start_menu(true).unwrap();
+        assert_eq!(written(&windows), (false, true));
+        assert!(!app.state().launch.offer);
+        app.set_autostart(true).unwrap();
+        app.set_autostart(false).unwrap();
+        assert_eq!(written(&windows), (false, true));
+    }
+
+    #[test]
+    fn from_the_temporary_folder_nothing_is_offered_or_switched_on() {
+        let dir = TempDir::new();
+        let windows = Windows::default();
+        let app = over(
+            &dir,
+            &windows,
+            "/Users/me/AppData/Local/Temp/x/PocketPad.exe",
+        );
+        let launch = app.state().launch;
+        assert!(launch.temporary && !launch.offer, "{launch:?}");
+        assert!(app.set_autostart(true).is_err());
+        assert!(app.set_start_menu(true).is_err());
+        assert_eq!(written(&windows), (false, false));
+        // Still asked once it has been put somewhere to stay.
+        assert!(!app.state().settings.start_offered);
+    }
+
+    #[test]
+    fn what_is_on_already_is_not_offered() {
+        let dir = TempDir::new();
+        let windows = Windows::default();
+        {
+            let mut held = windows.0.lock().unwrap();
+            held.command = Some("old".into());
+            held.shortcut = Some("old".into());
+        }
+        let app = over(&dir, &windows, EXE);
+        app.repair_startup();
+        assert!(!app.state().launch.offer);
+        assert!(app.state().notices.is_empty());
+    }
+
+    #[test]
+    fn a_change_made_in_windows_shows_after_looking_again() {
+        let dir = TempDir::new();
+        let windows = Windows::default();
+        let app = over(&dir, &windows, EXE);
+        app.set_autostart(true).unwrap();
+        assert!(!app.refresh_launch());
+        windows.0.lock().unwrap().approval = Some(vec![3; 12]);
+        assert!(app.refresh_launch());
+        assert_eq!(app.state().launch.autostart, Autostart::Blocked);
+    }
+
+    #[test]
+    fn a_path_that_could_not_be_repaired_is_told_until_a_switch_works() {
+        let dir = TempDir::new();
+        let windows = Windows::default();
+        windows.0.lock().unwrap().command = Some("old".into());
+        // Too long for Windows to run, but the shortcut can be had.
+        let exe = format!("/{}/PocketPad.exe", "a".repeat(300));
+        windows.0.lock().unwrap().shortcut = Some("old".into());
+        let app = over(&dir, &windows, &exe);
+        app.repair_startup();
+        let notices = app.state().notices;
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].contains("自動起動"), "{notices:?}");
+        app.set_autostart(false).unwrap();
+        assert!(app.state().notices.is_empty());
+    }
+
+    #[test]
+    fn the_window_cannot_take_the_answer_back() {
+        let dir = TempDir::new();
+        let app = controller(&dir);
+        app.answer_offer(false, false).unwrap();
+        // The window may still hold settings from before the answer.
+        app.update_settings(Settings::default());
+        assert!(app.state().settings.start_offered);
+    }
+
+    #[test]
+    fn state_follows_network_and_server() {
+        let dir = TempDir::new();
+        let app = controller(&dir);
+        assert!(app.state().connection.problem.is_some());
+
+        assert!(app.set_network(Ok(vec![address()])));
+        assert!(!app.set_network(Ok(vec![address()])));
+        let url = app.state().connection.url.unwrap();
+        assert!(url.ends_with(&app.hub.token()), "{url}");
+
+        assert!(app.set_network(Err(io::Error::other("denied"))));
+        let problem = app.state().connection.problem.unwrap();
+        assert!(problem.detail.contains("denied"));
+
+        app.set_network(Ok(vec![address()]));
+        app.server_failed("stopped".into());
+        assert_eq!(app.state().connection.url, None);
+    }
+}

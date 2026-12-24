@@ -1,0 +1,1570 @@
+use std::time::{Duration, Instant};
+
+use super::{InputBackend, InputError, Key, Modifier, MouseButton, TargetOs};
+use crate::config::{Action, Gestures, Settings, Shortcut};
+use crate::protocol::{ButtonState, ClientEvent, Gesture};
+
+/// Feel of the pointer and scroll. Speeds are finger CSS px per ms.
+#[derive(Clone, Copy, Debug)]
+pub struct Tuning {
+    /// PC pixels per finger px at speed setting 1.0.
+    pub base_gain: f64,
+    /// Curve multipliers at acceleration setting 1.0.
+    pub accel_slow: f64,
+    pub accel_fast: f64,
+    pub speed_slow: f64,
+    pub speed_fast: f64,
+    /// Weight of the newest packet in the averaged distance and interval.
+    pub smoothing: f64,
+    /// Bounds on the averaged packet interval, so bunched packets do not read
+    /// as flicks. `dt_max` cannot apply to single packets: four frames held
+    /// back arrive further apart than that.
+    pub dt_min: Duration,
+    pub dt_max: Duration,
+    /// Interval assumed for the first packet of a motion, and the least one
+    /// assumed until that long has passed.
+    pub dt_first: Duration,
+    /// A pause this long forgets the speed.
+    pub speed_reset: Duration,
+    /// Wheel units (120 per notch) per finger px of a slow scroll at scroll
+    /// setting 1.0.
+    pub scroll_units_per_px: f64,
+    /// Scroll gain multiplier: 1 up to `scroll_speed_slow`, rising smoothly to
+    /// `scroll_accel_fast` at `scroll_speed_fast`.
+    pub scroll_accel_fast: f64,
+    pub scroll_speed_slow: f64,
+    pub scroll_speed_fast: f64,
+    /// Wheel units for fingers moving twice as far apart. The zoom speed, like
+    /// the scroll speed settings, is none of its business.
+    pub zoom_units_per_doubling: f64,
+    /// Ctrl+wheel is sent this much at a time: a whole notch, as some programs
+    /// zoom one step for every turn however small.
+    pub zoom_step: i32,
+    /// A pause this long drops what was short of a step.
+    pub zoom_reset: Duration,
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        Self {
+            base_gain: 1.5,
+            accel_slow: 0.6,
+            accel_fast: 2.4,
+            speed_slow: 0.05,
+            speed_fast: 1.5,
+            smoothing: 0.2,
+            dt_min: Duration::from_millis(6),
+            dt_max: Duration::from_millis(50),
+            dt_first: Duration::from_millis(16),
+            speed_reset: Duration::from_millis(100),
+            scroll_units_per_px: 2.5,
+            scroll_accel_fast: 2.2,
+            scroll_speed_slow: 0.1,
+            scroll_speed_fast: 2.0,
+            zoom_units_per_doubling: 600.0,
+            zoom_step: 120,
+            zoom_reset: Duration::from_millis(300),
+        }
+    }
+}
+
+impl Tuning {
+    /// Gain multiplier: a smooth step from `accel_slow` to `accel_fast`,
+    /// flattened towards 1 as `acceleration` goes to 0.
+    pub fn accel(&self, speed: f64, acceleration: f64) -> f64 {
+        let step = smoothstep(speed, self.speed_slow, self.speed_fast);
+        let curve = self.accel_slow + (self.accel_fast - self.accel_slow) * step;
+        1.0 + acceleration * (curve - 1.0)
+    }
+
+    /// Scroll gain multiplier, never below 1. The pointer's acceleration
+    /// setting does not apply.
+    pub fn scroll_accel(&self, speed: f64) -> f64 {
+        let step = smoothstep(speed, self.scroll_speed_slow, self.scroll_speed_fast);
+        1.0 + (self.scroll_accel_fast - 1.0) * step
+    }
+}
+
+/// 0 up to `low`, 1 from `high`, smooth between.
+fn smoothstep(value: f64, low: f64, high: f64) -> f64 {
+    let t = ((value - low) / (high - low)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Wire motion is in 1/16 finger px.
+const WIRE_SCALE: f64 = 16.0;
+/// A pinch is in thousandths of the natural log of the finger spacing.
+const PINCH_SCALE: f64 = 1000.0;
+
+/// A click of a side button that the OS took.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Navigation {
+    Back,
+    Forward,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Hold {
+    Up,
+    Down,
+    /// Down on the OS although it should not be: the release failed.
+    ReleasePending,
+}
+
+/// The OS side, with what is currently held down on it.
+struct Device {
+    backend: Box<dyn InputBackend>,
+    buttons: [Hold; BUTTONS.len()],
+    /// In press order. Shortcuts release their keys at once, so any key left
+    /// here between events is waiting for a release.
+    keys: Vec<Key>,
+}
+
+impl Device {
+    /// Returns whether the button is down.
+    fn press_button(&mut self, button: MouseButton) -> bool {
+        let hold = &mut self.buttons[button as usize];
+        match *hold {
+            Hold::Down => {}
+            // Already down on the OS; wanted again, so no longer to be released.
+            Hold::ReleasePending => *hold = Hold::Down,
+            Hold::Up => {
+                if self.backend.button(button, true).is_ok() {
+                    *hold = Hold::Down;
+                }
+            }
+        }
+        *hold == Hold::Down
+    }
+
+    fn release_button(&mut self, button: MouseButton) {
+        if self.buttons[button as usize] == Hold::Up {
+            return;
+        }
+        self.buttons[button as usize] = match self.backend.button(button, false) {
+            Ok(()) => Hold::Up,
+            Err(_) => Hold::ReleasePending,
+        };
+    }
+
+    fn press_key(&mut self, key: Key) -> bool {
+        if self.keys.contains(&key) {
+            return true;
+        }
+        let pressed = self.backend.key(key, true).is_ok();
+        if pressed {
+            self.keys.push(key);
+        }
+        pressed
+    }
+
+    /// Presses a combination and lets go of it again.
+    fn chord(&mut self, modifiers: &[Modifier], key: Key) {
+        // A key stuck by an earlier failure would change this combination.
+        if !self.keys.is_empty() {
+            return;
+        }
+        let os = TargetOs::current();
+        if modifiers.iter().all(|m| self.press_key(m.key(os))) {
+            self.press_key(key);
+        }
+        self.release_keys();
+    }
+
+    fn release_keys(&mut self) {
+        for i in (0..self.keys.len()).rev() {
+            if self.backend.key(self.keys[i], false).is_ok() {
+                self.keys.remove(i);
+            }
+        }
+    }
+
+    fn has_pending(&self) -> bool {
+        !self.keys.is_empty() || self.buttons.contains(&Hold::ReleasePending)
+    }
+}
+
+const BUTTONS: [MouseButton; 5] = [
+    MouseButton::Left,
+    MouseButton::Right,
+    MouseButton::Middle,
+    MouseButton::Back,
+    MouseButton::Forward,
+];
+
+#[derive(Clone, Copy)]
+struct Speed {
+    /// First and latest packet of this motion.
+    since: Instant,
+    at: Instant,
+    /// Moving averages per packet, in finger px and ms.
+    distance: f64,
+    interval: f64,
+}
+
+/// Averaged finger speed over the packets of one motion.
+#[derive(Default)]
+struct SpeedMeter(Option<Speed>);
+
+impl SpeedMeter {
+    /// Takes in a packet of `distance` finger px and returns the speed in px/ms.
+    fn measure(&mut self, distance: f64, now: Instant, t: &Tuning) -> f64 {
+        let millis = |d: Duration| d.as_secs_f64() * 1000.0;
+        let previous = self
+            .0
+            .filter(|p| now.saturating_duration_since(p.at) <= t.speed_reset);
+        let next = match previous {
+            Some(p) => {
+                let interval = millis(now.saturating_duration_since(p.at));
+                Speed {
+                    at: now,
+                    distance: p.distance + t.smoothing * (distance - p.distance),
+                    interval: p.interval + t.smoothing * (interval - p.interval),
+                    ..p
+                }
+            }
+            None => Speed {
+                since: now,
+                at: now,
+                distance,
+                interval: millis(t.dt_first),
+            },
+        };
+        self.0 = Some(next);
+        // Packets right behind the first are a burst, not a faster finger.
+        let floor = if now.saturating_duration_since(next.since) < t.dt_first {
+            t.dt_first
+        } else {
+            t.dt_min
+        };
+        next.distance / next.interval.clamp(millis(floor), millis(t.dt_max))
+    }
+}
+
+#[derive(Default)]
+struct Motion {
+    pointer: SpeedMeter,
+    scroll: SpeedMeter,
+    move_rest: [f64; 2],
+    scroll_rest: [f64; 2],
+    /// Wheel units of zoom still to send, and when a pinch was last heard.
+    zoom_rest: f64,
+    zoomed_at: Option<Instant>,
+}
+
+/// Turns client events into OS input. Only the current session is obeyed.
+pub struct InputEngine {
+    device: Device,
+    tuning: Tuning,
+    pointer_speed: f64,
+    acceleration: f64,
+    scroll_speed: f64,
+    natural_scroll: bool,
+    shortcuts: Vec<Shortcut>,
+    gestures: Gestures,
+    motion: Motion,
+    session: Option<u64>,
+    last_session: u64,
+}
+
+impl InputEngine {
+    pub fn new(backend: Box<dyn InputBackend>, settings: &Settings) -> Self {
+        let mut engine = Self {
+            device: Device {
+                backend,
+                buttons: [Hold::Up; BUTTONS.len()],
+                keys: Vec::with_capacity(8),
+            },
+            tuning: Tuning::default(),
+            pointer_speed: 1.0,
+            acceleration: 0.0,
+            scroll_speed: 1.0,
+            natural_scroll: true,
+            shortcuts: Vec::new(),
+            gestures: Gestures::default(),
+            motion: Motion::default(),
+            session: None,
+            last_session: 0,
+        };
+        engine.apply_settings(settings);
+        engine
+    }
+
+    pub fn apply_settings(&mut self, settings: &Settings) {
+        let settings = settings.clone().sanitized();
+        self.pointer_speed = settings.pointer_speed.into();
+        self.acceleration = settings.acceleration.into();
+        self.scroll_speed = settings.scroll_speed.into();
+        self.natural_scroll = settings.natural_scroll;
+        self.shortcuts = settings.shortcuts;
+        self.gestures = settings.gestures;
+    }
+
+    /// Releases everything and makes any earlier session stale.
+    pub fn begin_session(&mut self) -> u64 {
+        self.release_all();
+        self.motion = Motion::default();
+        self.last_session += 1;
+        self.session = Some(self.last_session);
+        self.last_session
+    }
+
+    /// Returns false while a release is still outstanding; call
+    /// `retry_pending` until it succeeds.
+    pub fn end_session(&mut self, session: u64) -> bool {
+        if self.session == Some(session) {
+            self.release_all();
+            self.session = None;
+        }
+        !self.device.has_pending()
+    }
+
+    /// True while a release that failed still waits for `retry_pending`.
+    pub fn release_pending(&self) -> bool {
+        self.device.has_pending()
+    }
+
+    /// Retries releases that failed, leaving what the user holds alone.
+    /// Returns true when none is outstanding.
+    pub fn retry_pending(&mut self) -> bool {
+        if !self.device.has_pending() {
+            return true;
+        }
+        for button in BUTTONS {
+            if self.device.buttons[button as usize] == Hold::ReleasePending {
+                self.device.release_button(button);
+            }
+        }
+        self.device.release_keys();
+        !self.device.has_pending()
+    }
+
+    /// Returns the navigation the event made the OS perform, if any.
+    pub fn handle(
+        &mut self,
+        session: u64,
+        event: &ClientEvent,
+        now: Instant,
+    ) -> Option<Navigation> {
+        self.retry_pending();
+        if self.session != Some(session) {
+            return None;
+        }
+        match *event {
+            ClientEvent::Move { dx, dy } => self.move_by(dx, dy, now),
+            ClientEvent::Scroll { dx, dy } => self.scroll_by(dx, dy, now),
+            ClientEvent::Button { button, state } => match state {
+                ButtonState::Down => {
+                    self.device.press_button(button);
+                }
+                ButtonState::Up => self.device.release_button(button),
+                ButtonState::Click => return self.click(button),
+            },
+            ClientEvent::Shortcut { id } => self.shortcut(id),
+            ClientEvent::Pinch { value } => self.zoom_by(value, now),
+            ClientEvent::Gesture { gesture } => self.gesture(gesture),
+            ClientEvent::Pong { .. } => {}
+        }
+        None
+    }
+
+    fn click(&mut self, button: MouseButton) -> Option<Navigation> {
+        if self.device.buttons[button as usize] != Hold::Up {
+            return None;
+        }
+        let pressed = self.device.press_button(button);
+        self.device.release_button(button);
+        match button {
+            MouseButton::Back if pressed => Some(Navigation::Back),
+            MouseButton::Forward if pressed => Some(Navigation::Forward),
+            _ => None,
+        }
+    }
+
+    /// Returns true when everything has been released.
+    pub fn release_all(&mut self) -> bool {
+        for button in BUTTONS {
+            self.device.release_button(button);
+        }
+        self.device.release_keys();
+        !self.device.has_pending()
+    }
+
+    fn move_by(&mut self, dx: i16, dy: i16, now: Instant) {
+        let x = f64::from(dx) / WIRE_SCALE;
+        let y = f64::from(dy) / WIRE_SCALE;
+        let gain = self.gain(x.hypot(y), now);
+        let (x, y) = whole(&mut self.motion.move_rest, x * gain, y * gain);
+        if (x, y) != (0, 0) {
+            // A lost movement is not worth retrying.
+            let _ = self.device.backend.move_rel(x, y);
+        }
+    }
+
+    fn gain(&mut self, distance: f64, now: Instant) -> f64 {
+        let t = &self.tuning;
+        let speed = self.motion.pointer.measure(distance, now, t);
+        self.pointer_speed * t.base_gain * t.accel(speed, self.acceleration)
+    }
+
+    fn scroll_by(&mut self, dx: i16, dy: i16, now: Instant) {
+        let x = f64::from(dx) / WIRE_SCALE;
+        let y = f64::from(dy) / WIRE_SCALE;
+        let t = &self.tuning;
+        let speed = self.motion.scroll.measure(x.hypot(y), now, t);
+        // Natural: the content follows the finger. +y is wheel up, +x is right.
+        let direction = if self.natural_scroll { 1.0 } else { -1.0 };
+        let gain = direction * self.scroll_speed * t.scroll_units_per_px * t.scroll_accel(speed);
+        let (x, y) = whole(&mut self.motion.scroll_rest, -x * gain, y * gain);
+        if (x, y) != (0, 0) {
+            let _ = self.device.backend.scroll(x, y);
+        }
+    }
+
+    fn shortcut(&mut self, id: u16) {
+        if let Some(shortcut) = self.shortcuts.iter().find(|s| s.id == id) {
+            self.device.chord(&shortcut.modifiers, shortcut.key);
+        }
+    }
+
+    fn gesture(&mut self, gesture: Gesture) {
+        match self.gestures.get(gesture) {
+            Action::Nothing => {}
+            Action::MiddleClick => {
+                self.click(MouseButton::Middle);
+            }
+            Action::Shortcut { modifiers, key, .. } => self.device.chord(modifiers, *key),
+        }
+    }
+
+    fn zoom_by(&mut self, value: i16, now: Instant) {
+        let t = &self.tuning;
+        let motion = &mut self.motion;
+        let paused = motion
+            .zoomed_at
+            .is_none_or(|at| now.saturating_duration_since(at) > t.zoom_reset);
+        if paused {
+            motion.zoom_rest = 0.0;
+        }
+        motion.zoomed_at = Some(now);
+        let doublings = f64::from(value) / PINCH_SCALE / std::f64::consts::LN_2;
+        motion.zoom_rest += doublings * t.zoom_units_per_doubling;
+        let steps = (motion.zoom_rest / f64::from(t.zoom_step)).trunc() as i32;
+        motion.zoom_rest -= f64::from(steps * t.zoom_step);
+
+        let delta = steps.signum() * t.zoom_step;
+        // A key stuck by an earlier failure would turn this into something else.
+        if !self.device.keys.is_empty() {
+            return;
+        }
+        for _ in 0..steps.unsigned_abs() {
+            match self.device.backend.zoom(delta) {
+                Ok(()) => {}
+                Err(error) => {
+                    if error == InputError::Partial {
+                        // Released, and retried if that fails, like any key.
+                        self.device
+                            .keys
+                            .push(Modifier::Primary.key(TargetOs::current()));
+                        self.device.release_keys();
+                    }
+                    break;
+                }
+            }
+        }
+    }
+}
+
+impl Drop for InputEngine {
+    fn drop(&mut self) {
+        self.release_all();
+    }
+}
+
+/// Adds to the carried fraction and takes out the whole part.
+fn whole(rest: &mut [f64; 2], x: f64, y: f64) -> (i32, i32) {
+    rest[0] += x;
+    rest[1] += y;
+    let out = [rest[0].trunc(), rest[1].trunc()];
+    rest[0] -= out[0];
+    rest[1] -= out[1];
+    (out[0] as i32, out[1] as i32)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use super::*;
+    use crate::config::{Action, Gestures, Shortcut};
+    use crate::input::{InputError, Key, Modifier, MouseButton, TargetOs};
+    use crate::protocol::{ButtonState, Gesture};
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Call {
+        Move(i32, i32),
+        Button(MouseButton, bool),
+        Scroll(i32, i32),
+        Key(Key, bool),
+        Zoom(i32),
+    }
+
+    #[derive(Default)]
+    struct Shared {
+        /// Every attempted call, including failed ones.
+        calls: Vec<Call>,
+        failing: Vec<Call>,
+        /// What every zoom fails with.
+        zoom_error: Option<InputError>,
+    }
+
+    #[derive(Clone, Default)]
+    struct Recorder(Arc<Mutex<Shared>>);
+
+    impl Recorder {
+        fn take(&self) -> Vec<Call> {
+            std::mem::take(&mut self.0.lock().unwrap().calls)
+        }
+
+        fn fail(&self, calls: &[Call]) {
+            self.0.lock().unwrap().failing = calls.to_vec();
+        }
+
+        fn record(&self, call: Call) -> Result<(), InputError> {
+            let mut shared = self.0.lock().unwrap();
+            shared.calls.push(call);
+            if shared.failing.contains(&call) {
+                Err(InputError::Rejected)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    impl InputBackend for Recorder {
+        fn move_rel(&mut self, dx: i32, dy: i32) -> Result<(), InputError> {
+            self.record(Call::Move(dx, dy))
+        }
+        fn button(&mut self, b: MouseButton, down: bool) -> Result<(), InputError> {
+            self.record(Call::Button(b, down))
+        }
+        fn scroll(&mut self, dx: i32, dy: i32) -> Result<(), InputError> {
+            self.record(Call::Scroll(dx, dy))
+        }
+        fn key(&mut self, k: Key, down: bool) -> Result<(), InputError> {
+            self.record(Call::Key(k, down))
+        }
+        fn zoom(&mut self, delta: i32) -> Result<(), InputError> {
+            let mut shared = self.0.lock().unwrap();
+            shared.calls.push(Call::Zoom(delta));
+            shared.zoom_error.map_or(Ok(()), Err)
+        }
+    }
+
+    struct Rig {
+        engine: InputEngine,
+        rec: Recorder,
+        session: u64,
+        start: Instant,
+    }
+
+    impl Rig {
+        fn new(settings: Settings) -> Self {
+            let rec = Recorder::default();
+            let mut engine = InputEngine::new(Box::new(rec.clone()), &settings);
+            let session = engine.begin_session();
+            Self {
+                engine,
+                rec,
+                session,
+                start: Instant::now(),
+            }
+        }
+
+        fn at(&mut self, ms: u64, event: ClientEvent) {
+            let now = self.start + Duration::from_millis(ms);
+            self.engine.handle(self.session, &event, now);
+        }
+
+        fn at_us(&mut self, us: u64, event: ClientEvent) {
+            let now = self.start + Duration::from_micros(us);
+            self.engine.handle(self.session, &event, now);
+        }
+
+        fn send(&mut self, event: ClientEvent) {
+            self.at(0, event);
+        }
+
+        fn button(&mut self, button: MouseButton, state: ButtonState) {
+            self.send(ClientEvent::Button { button, state });
+        }
+
+        /// Wheel units sent since the last call, summed per axis.
+        fn wheel(&self) -> (i32, i32) {
+            self.rec.take().into_iter().fold((0, 0), |sum, c| match c {
+                Call::Scroll(x, y) => (sum.0 + x, sum.1 + y),
+                _ => sum,
+            })
+        }
+
+        fn moves(&self) -> Vec<(i32, i32)> {
+            self.rec
+                .take()
+                .into_iter()
+                .filter_map(|c| match c {
+                    Call::Move(x, y) => Some((x, y)),
+                    _ => None,
+                })
+                .collect()
+        }
+    }
+
+    fn scroll_y(dy: i16) -> ClientEvent {
+        ClientEvent::Scroll { dx: 0, dy }
+    }
+
+    fn settings(acceleration: f32) -> Settings {
+        Settings {
+            acceleration,
+            shortcuts: vec![
+                Shortcut {
+                    id: 7,
+                    label: "t".into(),
+                    modifiers: vec![Modifier::Ctrl, Modifier::Shift],
+                    key: Key::KeyT,
+                },
+                Shortcut {
+                    id: 8,
+                    label: "c".into(),
+                    modifiers: vec![Modifier::Primary, Modifier::Primary],
+                    key: Key::KeyC,
+                },
+            ],
+            ..Settings::default()
+        }
+    }
+
+    fn move_x(dx: i16) -> ClientEvent {
+        ClientEvent::Move { dx, dy: 0 }
+    }
+
+    fn total_x(moves: &[(i32, i32)]) -> i32 {
+        moves.iter().map(|m| m.0).sum()
+    }
+
+    const CTRL_DOWN: Call = Call::Key(Key::ControlLeft, true);
+    const CTRL_UP: Call = Call::Key(Key::ControlLeft, false);
+    const SHIFT_DOWN: Call = Call::Key(Key::ShiftLeft, true);
+    const SHIFT_UP: Call = Call::Key(Key::ShiftLeft, false);
+    const T_DOWN: Call = Call::Key(Key::KeyT, true);
+    const T_UP: Call = Call::Key(Key::KeyT, false);
+    const LEFT_DOWN: Call = Call::Button(MouseButton::Left, true);
+    const LEFT_UP: Call = Call::Button(MouseButton::Left, false);
+    const RIGHT_DOWN: Call = Call::Button(MouseButton::Right, true);
+    const RIGHT_UP: Call = Call::Button(MouseButton::Right, false);
+
+    #[test]
+    fn subpixel_accumulates() {
+        let mut rig = Rig::new(settings(0.0));
+        for i in 0..32 {
+            rig.at(i * 16, move_x(1));
+        }
+        let moves = rig.moves();
+        // 32/16 finger px at gain 1.5
+        assert_eq!(total_x(&moves), 3);
+        assert!(moves.iter().all(|&m| m != (0, 0)));
+    }
+
+    #[test]
+    fn slow_negative_motion_is_symmetric() {
+        let run = |dx: i16| {
+            let mut rig = Rig::new(settings(1.0));
+            for i in 0..100 {
+                rig.at(i * 16, ClientEvent::Move { dx, dy: dx });
+            }
+            rig.moves()
+        };
+        let forward = run(3);
+        let back = run(-3);
+        assert!(!forward.is_empty());
+        let mirrored: Vec<_> = back.iter().map(|&(x, y)| (-x, -y)).collect();
+        assert_eq!(forward, mirrored);
+    }
+
+    #[test]
+    fn accel_zero_is_linear() {
+        for interval in [6, 16, 50] {
+            let mut rig = Rig::new(settings(0.0));
+            for i in 0..10 {
+                rig.at(i * interval, move_x(160));
+                rig.at(i * interval, move_x(1600));
+            }
+            assert_eq!(total_x(&rig.moves()), 10 * (15 + 150));
+        }
+    }
+
+    #[test]
+    fn pointer_speed_scales_movement() {
+        let mut rig = Rig::new(Settings {
+            pointer_speed: 2.0,
+            ..settings(0.0)
+        });
+        rig.send(ClientEvent::Move { dx: 160, dy: -320 });
+        assert_eq!(rig.moves(), [(30, -60)]);
+    }
+
+    #[test]
+    fn accel_monotonic_and_bounded() {
+        let tuning = Tuning::default();
+        for acceleration in [0.0, 0.3, 1.0] {
+            let mut previous = 0.0;
+            for step in 0..2000 {
+                let gain = tuning.accel(f64::from(step) * 0.01, acceleration);
+                assert!(gain >= previous);
+                assert!(gain <= tuning.accel_fast);
+                previous = gain;
+            }
+        }
+        assert_eq!(tuning.accel(0.0, 0.0), 1.0);
+        assert_eq!(tuning.accel(100.0, 0.0), 1.0);
+        assert!((tuning.accel(0.0, 1.0) - 0.6).abs() < 1e-9);
+        assert!((tuning.accel(100.0, 1.0) - tuning.accel_fast).abs() < 1e-9);
+    }
+
+    #[test]
+    fn fast_motion_gets_more_gain_than_slow() {
+        let run = |dx: i16| {
+            let mut rig = Rig::new(settings(1.0));
+            for i in 0..50 {
+                rig.at(i * 16, move_x(dx));
+            }
+            f64::from(total_x(&rig.moves())) / (50.0 * f64::from(dx) / 16.0)
+        };
+        assert!(run(8) < 1.0, "slow gain {}", run(8));
+        assert!(run(640) > 3.0, "fast gain {}", run(640));
+    }
+
+    #[test]
+    fn burst_does_not_spike() {
+        // Packets delivered together count as no closer than 6ms apart.
+        let mut steady = Rig::new(settings(1.0));
+        for i in 0..40 {
+            steady.at(i * 6, move_x(64));
+        }
+        let settled = steady.moves().last().unwrap().0;
+
+        let mut rig = Rig::new(settings(1.0));
+        for i in 0..10 {
+            rig.at(i * 16, move_x(64));
+        }
+        rig.moves();
+        for _ in 0..40 {
+            rig.at(160, move_x(64));
+        }
+        let burst = rig.moves();
+        assert!(
+            burst.iter().all(|m| m.0 <= settled + 1),
+            "{settled} {burst:?}"
+        );
+    }
+
+    #[test]
+    fn long_intervals_are_capped() {
+        let run = |interval: u64| {
+            let mut rig = Rig::new(settings(1.0));
+            for i in 0..40 {
+                rig.at(i * interval, move_x(640));
+            }
+            rig.moves();
+            for i in 40..50 {
+                rig.at(i * interval, move_x(640));
+            }
+            total_x(&rig.moves())
+        };
+        assert!((run(90) - run(50)).abs() <= 1, "{} {}", run(90), run(50));
+    }
+
+    const FRAME_US: u64 = 16_667;
+
+    #[test]
+    fn bunched_packets_travel_like_even_ones() {
+        // A 60Hz path, held back and delivered `group` packets at a time.
+        let total = |dx: i16, group: u64| {
+            let mut rig = Rig::new(settings(0.5));
+            for i in 0..120 {
+                let delivered = i / group * group + group - 1;
+                rig.at_us(delivered * FRAME_US, move_x(dx));
+            }
+            f64::from(total_x(&rig.moves()))
+        };
+        for dx in [32, 80, 160, 224, 320, 480] {
+            let even = total(dx, 1);
+            for group in 2..=4 {
+                let off = total(dx, group) / even - 1.0;
+                assert!(off.abs() <= 0.12, "dx {dx} group {group}: {off:+.3}");
+            }
+        }
+    }
+
+    #[test]
+    fn first_packets_after_a_reset_neither_spike_nor_stall() {
+        let lone = {
+            let mut rig = Rig::new(settings(1.0));
+            rig.send(move_x(320));
+            total_x(&rig.moves())
+        };
+        for (name, spacing) in [("burst", 0), ("even", FRAME_US)] {
+            let mut rig = Rig::new(settings(1.0));
+            for start in [0, 1_000_000] {
+                for i in 0..4 {
+                    rig.at_us(start + i * spacing, move_x(320));
+                    let moved = total_x(&rig.moves());
+                    assert!((moved - lone).abs() <= 2, "{name} {i}: {moved} vs {lone}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gap_resets_speed() {
+        let mut fresh = Rig::new(settings(1.0));
+        fresh.send(move_x(160));
+        let expected = fresh.moves();
+
+        let mut rig = Rig::new(settings(1.0));
+        for i in 0..20 {
+            rig.at(i * 8, move_x(1600));
+        }
+        rig.moves();
+        rig.at(500, move_x(160));
+        let got = rig.moves();
+        // The leftover fraction from before the gap may add one pixel.
+        assert!(
+            (total_x(&got) - total_x(&expected)).abs() <= 1,
+            "{got:?} {expected:?}"
+        );
+    }
+
+    #[test]
+    fn natural_scroll_flips_sign() {
+        let run = |natural_scroll: bool| {
+            let mut rig = Rig::new(Settings {
+                natural_scroll,
+                ..settings(0.0)
+            });
+            // Slow enough for no acceleration.
+            rig.send(ClientEvent::Scroll { dx: 8, dy: 16 });
+            rig.rec.take()
+        };
+        // 2.5 wheel units per finger px, whole units only
+        assert_eq!(run(true), [Call::Scroll(-1, 2)]);
+        assert_eq!(run(false), [Call::Scroll(1, -2)]);
+    }
+
+    #[test]
+    fn scroll_accumulates_apart_from_movement() {
+        let mut rig = Rig::new(Settings {
+            scroll_speed: 0.5,
+            ..settings(0.0)
+        });
+        // 12/16 px at 1.25 units per px is just short of one unit.
+        for _ in 0..12 {
+            rig.send(ClientEvent::Scroll { dx: 0, dy: 1 });
+            rig.send(move_x(1));
+        }
+        assert_eq!(
+            rig.rec
+                .take()
+                .iter()
+                .filter(|c| matches!(c, Call::Scroll(..)))
+                .count(),
+            0
+        );
+        rig.send(ClientEvent::Scroll { dx: 0, dy: 1 });
+        assert_eq!(rig.rec.take(), [Call::Scroll(0, 1)]);
+    }
+
+    #[test]
+    fn slow_scroll_is_2_5_units_per_px() {
+        // 1px per 60Hz frame is 0.06 px/ms.
+        let mut rig = Rig::new(settings(1.0));
+        for i in 0..100 {
+            rig.at_us(i * FRAME_US, scroll_y(16));
+        }
+        assert_eq!(rig.wheel(), (0, 250));
+    }
+
+    #[test]
+    fn scroll_accel_monotonic_and_bounded() {
+        let tuning = Tuning::default();
+        let mut previous = 1.0;
+        for step in 0..1000 {
+            let gain = tuning.scroll_accel(f64::from(step) * 0.01);
+            assert!(gain >= previous);
+            assert!(gain <= 2.2);
+            previous = gain;
+        }
+        assert_eq!(tuning.scroll_accel(0.0), 1.0);
+        assert_eq!(tuning.scroll_accel(0.1), 1.0);
+        assert!(tuning.scroll_accel(0.2) > 1.0);
+        assert!(tuning.scroll_accel(1.9) < 2.2);
+        assert_eq!(tuning.scroll_accel(2.0), 2.2);
+    }
+
+    #[test]
+    fn fast_swipe_scrolls_about_twice_the_old_flat_gain() {
+        // 300px in 300ms at 60Hz.
+        let mut rig = Rig::new(settings(0.0));
+        for i in 0..18 {
+            rig.at_us(i * FRAME_US, scroll_y(if i % 3 == 0 { 266 } else { 267 }));
+        }
+        let ratio = f64::from(rig.wheel().1) / (300.0 * 2.0);
+        assert!((1.8..=2.4).contains(&ratio), "{ratio}");
+    }
+
+    #[test]
+    fn bunched_scroll_packets_travel_like_even_ones() {
+        let total = |dy: i16, group: u64| {
+            let mut rig = Rig::new(settings(0.5));
+            for i in 0..120 {
+                let delivered = i / group * group + group - 1;
+                rig.at_us(delivered * FRAME_US, scroll_y(dy));
+            }
+            f64::from(rig.wheel().1)
+        };
+        for dy in [32, 80, 160, 224, 320, 480] {
+            let even = total(dy, 1);
+            for group in 2..=4 {
+                let off = total(dy, group) / even - 1.0;
+                assert!(off.abs() <= 0.12, "dy {dy} group {group}: {off:+.3}");
+            }
+        }
+    }
+
+    #[test]
+    fn pointer_acceleration_does_not_affect_scroll() {
+        let run = |acceleration: f32| {
+            let mut rig = Rig::new(settings(acceleration));
+            for i in 0..30 {
+                rig.at(i * 16, scroll_y(320));
+            }
+            rig.wheel()
+        };
+        assert_eq!(run(0.0), run(1.0));
+    }
+
+    #[test]
+    fn scroll_speed_multiplies_the_accelerated_gain() {
+        let run = |scroll_speed: f32| {
+            let mut rig = Rig::new(Settings {
+                scroll_speed,
+                ..settings(0.0)
+            });
+            for i in 0..30 {
+                rig.at(i * 16, scroll_y(320));
+            }
+            rig.wheel().1
+        };
+        assert!((run(2.0) - 2 * run(1.0)).abs() <= 1);
+    }
+
+    #[test]
+    fn both_scroll_axes_use_the_vector_speed() {
+        let y = |dx: i16| {
+            let mut rig = Rig::new(settings(0.0));
+            for i in 0..30 {
+                rig.at(i * 16, ClientEvent::Scroll { dx, dy: 16 });
+            }
+            rig.wheel().1
+        };
+        // A slow y component is accelerated by a fast x one.
+        assert_eq!(y(0), 75);
+        assert!(y(320) > 100, "{}", y(320));
+    }
+
+    #[test]
+    fn scroll_speed_is_measured_apart_from_the_pointer() {
+        // A fast pointer does not speed up the scroll right after it.
+        let mut rig = Rig::new(settings(1.0));
+        for i in 0..20 {
+            rig.at(i * 8, move_x(1600));
+        }
+        rig.rec.take();
+        for i in 0..40 {
+            rig.at(160 + i * 16, scroll_y(16));
+        }
+        assert_eq!(rig.wheel(), (0, 100));
+
+        // Nor does a fast scroll change the pointer.
+        let moves = |scrolling: bool| {
+            let mut rig = Rig::new(settings(1.0));
+            for i in 0..20 {
+                if scrolling {
+                    rig.at(i * 16, scroll_y(1600));
+                }
+                rig.at(i * 16, move_x(32));
+            }
+            rig.moves()
+        };
+        assert_eq!(moves(true), moves(false));
+    }
+
+    #[test]
+    fn gap_resets_scroll_speed() {
+        let mut rig = Rig::new(settings(0.0));
+        for i in 0..20 {
+            rig.at(i * 8, scroll_y(1600));
+        }
+        rig.wheel();
+        for i in 0..40 {
+            rig.at(500 + i * 16, scroll_y(16));
+        }
+        assert!((rig.wheel().1 - 100).abs() <= 1);
+    }
+
+    #[test]
+    fn applied_settings_take_effect() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.engine.apply_settings(&Settings {
+            pointer_speed: 3.0,
+            shortcuts: Vec::new(),
+            ..settings(0.0)
+        });
+        rig.send(move_x(160));
+        rig.send(ClientEvent::Shortcut { id: 7 });
+        assert_eq!(rig.rec.take(), [Call::Move(45, 0)]);
+    }
+
+    #[test]
+    fn duplicate_down_sent_once() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.button(MouseButton::Left, ButtonState::Down);
+        rig.button(MouseButton::Left, ButtonState::Down);
+        rig.button(MouseButton::Left, ButtonState::Up);
+        rig.button(MouseButton::Left, ButtonState::Up);
+        rig.button(MouseButton::Right, ButtonState::Up);
+        assert_eq!(rig.rec.take(), [LEFT_DOWN, LEFT_UP]);
+    }
+
+    #[test]
+    fn back_and_forward_ignore_the_scroll_direction() {
+        for natural_scroll in [true, false] {
+            let mut rig = Rig::new(Settings {
+                natural_scroll,
+                ..settings(0.0)
+            });
+            rig.button(MouseButton::Back, ButtonState::Click);
+            rig.button(MouseButton::Forward, ButtonState::Click);
+            assert_eq!(
+                rig.rec.take(),
+                [
+                    Call::Button(MouseButton::Back, true),
+                    Call::Button(MouseButton::Back, false),
+                    Call::Button(MouseButton::Forward, true),
+                    Call::Button(MouseButton::Forward, false),
+                ]
+            );
+        }
+    }
+
+    fn click(rig: &mut Rig, button: MouseButton, state: ButtonState) -> Option<Navigation> {
+        let event = ClientEvent::Button { button, state };
+        rig.engine.handle(rig.session, &event, rig.start)
+    }
+
+    #[test]
+    fn only_an_injected_side_button_click_is_a_navigation() {
+        use ButtonState::{Click, Down, Up};
+        let mut rig = Rig::new(settings(0.0));
+        assert_eq!(
+            click(&mut rig, MouseButton::Back, Click),
+            Some(Navigation::Back)
+        );
+        assert_eq!(
+            click(&mut rig, MouseButton::Forward, Click),
+            Some(Navigation::Forward)
+        );
+        for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+            assert_eq!(click(&mut rig, button, Click), None);
+        }
+        assert_eq!(click(&mut rig, MouseButton::Back, Down), None);
+        // Ignored while held, so nothing was injected.
+        assert_eq!(click(&mut rig, MouseButton::Back, Click), None);
+        assert_eq!(click(&mut rig, MouseButton::Back, Up), None);
+        assert_eq!(
+            rig.engine.handle(rig.session, &move_x(160), rig.start),
+            None
+        );
+
+        rig.rec.fail(&[Call::Button(MouseButton::Back, true)]);
+        assert_eq!(click(&mut rig, MouseButton::Back, Click), None);
+        rig.rec.fail(&[]);
+        let old = rig.session;
+        rig.engine.begin_session();
+        assert_eq!(rig.session, old);
+        assert_eq!(click(&mut rig, MouseButton::Back, Click), None);
+    }
+
+    #[test]
+    fn held_back_and_forward_are_released_on_disconnect() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.button(MouseButton::Back, ButtonState::Down);
+        rig.button(MouseButton::Forward, ButtonState::Down);
+        rig.rec.take();
+        rig.engine.end_session(rig.session);
+        assert_eq!(
+            rig.rec.take(),
+            [
+                Call::Button(MouseButton::Back, false),
+                Call::Button(MouseButton::Forward, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn click_is_down_up_and_ignored_while_held() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.button(MouseButton::Right, ButtonState::Click);
+        assert_eq!(rig.rec.take(), [RIGHT_DOWN, RIGHT_UP]);
+        rig.button(MouseButton::Left, ButtonState::Down);
+        rig.button(MouseButton::Left, ButtonState::Click);
+        assert_eq!(rig.rec.take(), [LEFT_DOWN]);
+    }
+
+    #[test]
+    fn shortcut_order() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.send(ClientEvent::Shortcut { id: 7 });
+        assert_eq!(
+            rig.rec.take(),
+            [CTRL_DOWN, SHIFT_DOWN, T_DOWN, T_UP, SHIFT_UP, CTRL_UP]
+        );
+        rig.engine.release_all();
+        assert_eq!(rig.rec.take(), []);
+    }
+
+    #[test]
+    fn repeated_modifier_is_pressed_once() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.send(ClientEvent::Shortcut { id: 8 });
+        let primary = Modifier::Primary.key(TargetOs::current());
+        assert_eq!(
+            rig.rec.take(),
+            [
+                Call::Key(primary, true),
+                Call::Key(Key::KeyC, true),
+                Call::Key(Key::KeyC, false),
+                Call::Key(primary, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn unknown_shortcut_and_pong_do_nothing() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.send(ClientEvent::Shortcut { id: 999 });
+        rig.send(ClientEvent::Pong { timestamp: 1 });
+        rig.send(ClientEvent::Move { dx: 0, dy: 0 });
+        assert_eq!(rig.rec.take(), []);
+    }
+
+    #[test]
+    fn failed_shortcut_releases_modifiers() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.rec.fail(&[T_DOWN]);
+        rig.send(ClientEvent::Shortcut { id: 7 });
+        assert_eq!(
+            rig.rec.take(),
+            [CTRL_DOWN, SHIFT_DOWN, T_DOWN, SHIFT_UP, CTRL_UP]
+        );
+
+        rig.rec.fail(&[SHIFT_DOWN]);
+        rig.send(ClientEvent::Shortcut { id: 7 });
+        assert_eq!(rig.rec.take(), [CTRL_DOWN, SHIFT_DOWN, CTRL_UP]);
+
+        rig.engine.release_all();
+        assert_eq!(rig.rec.take(), []);
+    }
+
+    #[test]
+    fn stuck_modifier_is_retried_before_the_next_shortcut() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.rec.fail(&[CTRL_UP]);
+        rig.send(ClientEvent::Shortcut { id: 7 });
+        rig.rec.take();
+        rig.rec.fail(&[]);
+        rig.send(ClientEvent::Shortcut { id: 7 });
+        assert_eq!(
+            rig.rec.take(),
+            [CTRL_UP, CTRL_DOWN, SHIFT_DOWN, T_DOWN, T_UP, SHIFT_UP, CTRL_UP]
+        );
+    }
+
+    #[test]
+    fn release_all_releases_buttons_and_modifiers() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.button(MouseButton::Left, ButtonState::Down);
+        rig.button(MouseButton::Right, ButtonState::Down);
+        rig.rec.fail(&[SHIFT_UP, CTRL_UP]);
+        rig.send(ClientEvent::Shortcut { id: 7 });
+        rig.rec.take();
+
+        // One failure must not stop the others.
+        rig.rec.fail(&[LEFT_UP, SHIFT_UP]);
+        rig.engine.release_all();
+        assert_eq!(rig.rec.take(), [LEFT_UP, RIGHT_UP, SHIFT_UP, CTRL_UP]);
+
+        rig.rec.fail(&[]);
+        rig.engine.release_all();
+        assert_eq!(rig.rec.take(), [LEFT_UP, SHIFT_UP]);
+        rig.engine.release_all();
+        assert_eq!(rig.rec.take(), []);
+    }
+
+    #[test]
+    fn failed_up_stays_held_and_failed_down_does_not() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.rec.fail(&[LEFT_UP]);
+        rig.button(MouseButton::Left, ButtonState::Click);
+        assert_eq!(rig.rec.take(), [LEFT_DOWN, LEFT_UP]);
+        rig.rec.fail(&[]);
+        rig.engine.release_all();
+        assert_eq!(rig.rec.take(), [LEFT_UP]);
+
+        rig.rec.fail(&[LEFT_DOWN]);
+        rig.button(MouseButton::Left, ButtonState::Click);
+        rig.button(MouseButton::Left, ButtonState::Down);
+        rig.engine.release_all();
+        assert_eq!(rig.rec.take(), [LEFT_DOWN, LEFT_DOWN]);
+    }
+
+    #[test]
+    fn stale_session_ignored() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.button(MouseButton::Left, ButtonState::Down);
+        let old = rig.session;
+        rig.session = rig.engine.begin_session();
+        assert_ne!(old, rig.session);
+        assert_eq!(rig.rec.take(), [LEFT_DOWN, LEFT_UP]);
+
+        rig.button(MouseButton::Right, ButtonState::Down);
+        rig.rec.take();
+        rig.engine.handle(old, &move_x(160), rig.start);
+        rig.engine.end_session(old);
+        assert_eq!(rig.rec.take(), []);
+
+        rig.engine.end_session(rig.session);
+        assert_eq!(rig.rec.take(), [RIGHT_UP]);
+        rig.send(move_x(160));
+        rig.button(MouseButton::Left, ButtonState::Down);
+        assert_eq!(rig.rec.take(), []);
+    }
+
+    #[test]
+    fn click_with_a_failed_up_is_retried_before_the_next_event() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.rec.fail(&[LEFT_UP]);
+        rig.button(MouseButton::Left, ButtonState::Click);
+        assert_eq!(rig.rec.take(), [LEFT_DOWN, LEFT_UP]);
+        rig.send(move_x(160));
+        assert_eq!(rig.rec.take(), [LEFT_UP, Call::Move(15, 0)]);
+
+        rig.rec.fail(&[]);
+        rig.send(move_x(160));
+        assert_eq!(rig.rec.take(), [LEFT_UP, Call::Move(15, 0)]);
+        rig.button(MouseButton::Left, ButtonState::Click);
+        assert_eq!(rig.rec.take(), [LEFT_DOWN, LEFT_UP]);
+    }
+
+    #[test]
+    fn pressing_again_cancels_the_pending_release() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.rec.fail(&[LEFT_UP]);
+        rig.button(MouseButton::Left, ButtonState::Click);
+        rig.button(MouseButton::Left, ButtonState::Down);
+        rig.rec.take();
+
+        rig.rec.fail(&[]);
+        rig.send(move_x(160));
+        assert!(rig.engine.retry_pending());
+        assert_eq!(rig.rec.take(), [Call::Move(15, 0)]);
+        rig.button(MouseButton::Left, ButtonState::Up);
+        assert_eq!(rig.rec.take(), [LEFT_UP]);
+    }
+
+    #[test]
+    fn shortcut_is_abandoned_while_a_modifier_is_stuck() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.rec.fail(&[CTRL_UP]);
+        rig.send(ClientEvent::Shortcut { id: 7 });
+        rig.rec.take();
+        rig.send(ClientEvent::Shortcut { id: 7 });
+        assert_eq!(rig.rec.take(), [CTRL_UP]);
+    }
+
+    #[test]
+    fn failed_release_at_session_end_is_reported_and_retried() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.button(MouseButton::Left, ButtonState::Down);
+        rig.rec.take();
+        rig.rec.fail(&[LEFT_UP]);
+        assert!(!rig.engine.end_session(rig.session));
+        assert_eq!(rig.rec.take(), [LEFT_UP]);
+        assert!(!rig.engine.retry_pending());
+        assert_eq!(rig.rec.take(), [LEFT_UP]);
+
+        rig.rec.fail(&[]);
+        assert!(rig.engine.retry_pending());
+        assert_eq!(rig.rec.take(), [LEFT_UP]);
+        assert!(rig.engine.retry_pending());
+        assert_eq!(rig.rec.take(), []);
+    }
+
+    #[test]
+    fn release_results_are_reported() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.button(MouseButton::Right, ButtonState::Down);
+        rig.rec.fail(&[RIGHT_UP]);
+        assert!(!rig.engine.release_all());
+        rig.rec.fail(&[]);
+        assert!(rig.engine.release_all());
+        assert!(rig.engine.end_session(rig.session));
+    }
+
+    #[test]
+    fn retry_pending_leaves_a_held_button_alone() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.button(MouseButton::Left, ButtonState::Down);
+        rig.rec.take();
+        assert!(rig.engine.retry_pending());
+        assert_eq!(rig.rec.take(), []);
+    }
+
+    #[test]
+    fn dropping_the_engine_releases_everything() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.button(MouseButton::Left, ButtonState::Down);
+        rig.rec.take();
+        let rec = rig.rec.clone();
+        drop(rig);
+        assert_eq!(rec.take(), [LEFT_UP]);
+    }
+
+    #[test]
+    fn unsanitized_settings_are_tamed() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.engine.apply_settings(&Settings {
+            pointer_speed: 100.0,
+            ..settings(0.0)
+        });
+        rig.send(move_x(160));
+        assert_eq!(rig.rec.take(), [Call::Move(75, 0)]);
+
+        rig.engine.apply_settings(&Settings {
+            pointer_speed: f32::NAN,
+            scroll_speed: f32::NAN,
+            ..settings(0.0)
+        });
+        rig.send(move_x(160));
+        rig.send(scroll_y(16));
+        assert_eq!(rig.rec.take(), [Call::Move(15, 0), Call::Scroll(0, 2)]);
+    }
+
+    #[test]
+    fn new_session_starts_without_leftover_fraction() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.send(move_x(10));
+        rig.session = rig.engine.begin_session();
+        rig.send(move_x(1));
+        assert_eq!(rig.rec.take(), []);
+    }
+
+    fn pinch(value: i16) -> ClientEvent {
+        ClientEvent::Pinch { value }
+    }
+
+    /// ln 2 is a little over 693 thousandths, so 694 is a doubling.
+    const DOUBLE: i16 = 694;
+    const NOTCH_IN: Call = Call::Zoom(120);
+    const NOTCH_OUT: Call = Call::Zoom(-120);
+
+    #[test]
+    fn doubling_the_spacing_is_600_wheel_units_in_notches() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.send(pinch(DOUBLE));
+        assert_eq!(rig.rec.take(), [NOTCH_IN; 5]);
+        rig.send(pinch(-DOUBLE));
+        assert_eq!(rig.rec.take(), [NOTCH_OUT; 5]);
+    }
+
+    #[test]
+    fn small_pinches_add_up_to_whole_notches() {
+        let mut rig = Rig::new(settings(0.0));
+        // 138 thousandths are 119.5 units.
+        for i in 0..138 {
+            rig.at(i * 8, pinch(1));
+        }
+        assert_eq!(rig.rec.take(), []);
+        rig.at(1104, pinch(1));
+        assert_eq!(rig.rec.take(), [NOTCH_IN]);
+    }
+
+    #[test]
+    fn a_pause_forgets_what_was_short_of_a_notch() {
+        let reset = Tuning::default().zoom_reset.as_millis() as u64;
+        let mut rig = Rig::new(settings(0.0));
+        rig.at(0, pinch(100));
+        rig.at(reset, pinch(100));
+        assert_eq!(rig.rec.take(), [NOTCH_IN]);
+        rig.at(1000, pinch(100));
+        rig.at(1000 + reset + 1, pinch(100));
+        assert_eq!(rig.rec.take(), []);
+
+        rig.session = rig.engine.begin_session();
+        rig.at(1000 + reset + 2, pinch(100));
+        assert_eq!(rig.rec.take(), []);
+    }
+
+    #[test]
+    fn zoom_takes_no_notice_of_the_scroll_settings() {
+        let mut rig = Rig::new(Settings {
+            natural_scroll: false,
+            scroll_speed: 3.0,
+            ..settings(0.0)
+        });
+        rig.send(pinch(DOUBLE));
+        assert_eq!(rig.rec.take(), [NOTCH_IN; 5]);
+    }
+
+    #[test]
+    fn a_partly_sent_zoom_lets_go_of_the_modifier() {
+        let mut rig = Rig::new(settings(0.0));
+        let up = Call::Key(Modifier::Primary.key(TargetOs::current()), false);
+        rig.rec.0.lock().unwrap().zoom_error = Some(InputError::Partial);
+        rig.send(pinch(DOUBLE));
+        // The first notch failed, so no more are tried.
+        assert_eq!(rig.rec.take(), [NOTCH_IN, up]);
+        assert!(!rig.engine.release_pending());
+
+        // A release that fails too is kept and tried again.
+        rig.rec.fail(&[up]);
+        rig.send(pinch(DOUBLE));
+        assert_eq!(rig.rec.take(), [NOTCH_IN, up]);
+        assert!(rig.engine.release_pending());
+        rig.rec.fail(&[]);
+        assert!(rig.engine.retry_pending());
+        assert_eq!(rig.rec.take(), [up]);
+    }
+
+    #[test]
+    fn a_refused_zoom_sends_nothing_more() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.rec.0.lock().unwrap().zoom_error = Some(InputError::Rejected);
+        rig.send(pinch(DOUBLE));
+        assert_eq!(rig.rec.take(), [NOTCH_IN]);
+        assert!(!rig.engine.release_pending());
+    }
+
+    #[test]
+    fn no_zoom_while_a_key_is_stuck_down() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.rec.fail(&[CTRL_UP]);
+        rig.send(ClientEvent::Shortcut { id: 7 });
+        rig.rec.take();
+        rig.send(pinch(DOUBLE));
+        assert_eq!(rig.rec.take(), [CTRL_UP]);
+        rig.rec.fail(&[]);
+        rig.send(pinch(DOUBLE));
+        let mut expected = vec![CTRL_UP];
+        expected.extend([NOTCH_IN; 5]);
+        assert_eq!(rig.rec.take(), expected);
+    }
+
+    fn gesture(gesture: Gesture) -> ClientEvent {
+        ClientEvent::Gesture { gesture }
+    }
+
+    fn assigned(swipe_up: Action) -> Settings {
+        Settings {
+            gestures: Gestures {
+                swipe_up,
+                swipe_down: Action::Nothing,
+                tap: Action::MiddleClick,
+                ..Gestures::default()
+            },
+            ..settings(0.0)
+        }
+    }
+
+    fn ctrl_shift_t() -> Action {
+        Action::Shortcut {
+            label: "t".into(),
+            modifiers: vec![Modifier::Ctrl, Modifier::Shift],
+            key: Key::KeyT,
+        }
+    }
+
+    #[test]
+    fn a_gesture_runs_its_shortcut_like_the_bar_does() {
+        let mut rig = Rig::new(assigned(ctrl_shift_t()));
+        rig.send(gesture(Gesture::SwipeUp));
+        assert_eq!(
+            rig.rec.take(),
+            [CTRL_DOWN, SHIFT_DOWN, T_DOWN, T_UP, SHIFT_UP, CTRL_UP]
+        );
+
+        rig.rec.fail(&[T_DOWN]);
+        rig.send(gesture(Gesture::SwipeUp));
+        assert_eq!(
+            rig.rec.take(),
+            [CTRL_DOWN, SHIFT_DOWN, T_DOWN, SHIFT_UP, CTRL_UP]
+        );
+
+        rig.rec.fail(&[CTRL_UP]);
+        rig.send(gesture(Gesture::SwipeUp));
+        rig.rec.take();
+        rig.send(gesture(Gesture::SwipeUp));
+        assert_eq!(rig.rec.take(), [CTRL_UP]);
+        rig.engine.release_all();
+    }
+
+    #[test]
+    fn a_gesture_bound_to_middle_click_clicks() {
+        let mut rig = Rig::new(assigned(Action::Nothing));
+        let middle = |down| Call::Button(MouseButton::Middle, down);
+        rig.send(gesture(Gesture::Tap));
+        assert_eq!(rig.rec.take(), [middle(true), middle(false)]);
+        // Ignored while the button is held, like any click.
+        rig.button(MouseButton::Middle, ButtonState::Down);
+        rig.send(gesture(Gesture::Tap));
+        assert_eq!(rig.rec.take(), [middle(true)]);
+    }
+
+    #[test]
+    fn an_unassigned_gesture_does_nothing() {
+        let mut rig = Rig::new(assigned(Action::Nothing));
+        rig.send(gesture(Gesture::SwipeUp));
+        rig.send(gesture(Gesture::SwipeDown));
+        assert_eq!(rig.rec.take(), []);
+    }
+
+    #[test]
+    fn applied_gestures_take_effect() {
+        let mut rig = Rig::new(assigned(Action::Nothing));
+        rig.engine.apply_settings(&assigned(ctrl_shift_t()));
+        rig.send(gesture(Gesture::SwipeUp));
+        assert_eq!(rig.rec.take().len(), 6);
+    }
+
+    #[test]
+    fn a_stale_session_neither_zooms_nor_gestures() {
+        let mut rig = Rig::new(assigned(ctrl_shift_t()));
+        let old = rig.session;
+        rig.session = rig.engine.begin_session();
+        rig.engine.handle(old, &pinch(DOUBLE), rig.start);
+        rig.engine
+            .handle(old, &gesture(Gesture::SwipeUp), rig.start);
+        assert_eq!(rig.rec.take(), []);
+    }
+}

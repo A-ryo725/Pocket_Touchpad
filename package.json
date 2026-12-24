@@ -1,0 +1,14 @@
+{
+  "name": "pocketpad",
+  "private": true,
+  "packageManager": "pnpm@10.28.0",
+  "scripts": {
+    "build:web": "pnpm -r build",
+    "build:app": "tauri build --no-bundle",
+    "check": "pnpm -r exec tsc --noEmit && pnpm -r test && pnpm build:web && cd src-tauri && cargo test && cargo clippy --all-targets -- -D warnings",
+    "e2e": "pnpm build:web && node e2e/run.mjs"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1"
+  }
+}
