@@ -153,42 +153,144 @@ jobs:
           name: monitor_spike
           path: src-tauri/target/release/examples/monitor_spike.exe
           if-no-files-found: error
-      # Windows may ask whether to trust the driver's publisher, and nobody is
-      # there to answer. That is something to learn, not to get around.
+      # Built beforehand, so that the trial's time goes to the trial.
+      - name: "Temporary: the monitor trial, build the capture test"
+        shell: pwsh
+        working-directory: src-tauri
+        run: |
+          $test = cargo test --release --locked --lib --no-run --message-format=json |
+            ForEach-Object { $_ | ConvertFrom-Json } |
+            Where-Object { $_.reason -eq 'compiler-artifact' -and $_.profile.test -and $_.executable } |
+            Select-Object -Last 1
+          if (-not $test) { throw 'no test executable' }
+          "SCREEN_TEST=$($test.executable)" >> $env:GITHUB_ENV
+      # ONLY for this disposable machine, where nobody is there to answer the
+      # question whether to trust the driver's publisher. NEVER do this on a
+      # user's PC, and monitor_spike itself never touches certificates: there the
+      # person reads the prompt and decides. Only the publisher's own
+      # certificate goes in, none of those that issued it.
+      - name: "Temporary: the monitor trial, trust the publisher on this disposable machine"
+        shell: pwsh
+        run: |
+          $signer = (Get-AuthenticodeSignature src-tauri/examples/monitor_spike/driver/MttVDD.cat).SignerCertificate
+          if ($signer.GetNameInfo('SimpleName', $false) -ne 'SignPath Foundation') {
+            throw "unexpected signer: $($signer.Subject)"
+          }
+          $store = [Security.Cryptography.X509Certificates.X509Store]::new('TrustedPublisher', 'LocalMachine')
+          $store.Open('ReadWrite')
+          $store.Add($signer)
+          $store.Close()
+          Get-ChildItem Cert:\LocalMachine\TrustedPublisher |
+            ForEach-Object { "trusted publisher: $($_.Subject) [$($_.Thumbprint)]" }
       - name: "Temporary: the monitor trial"
         timeout-minutes: 5
         continue-on-error: true
         shell: pwsh
         run: |
           [Console]::OutputEncoding = [Text.Encoding]::UTF8
-          $exe = 'src-tauri/target/release/examples/monitor_spike.exe'
+          $exe = (Resolve-Path 'src-tauri/target/release/examples/monitor_spike.exe').Path
+          $script:number = 0
+          $script:failed = @()
           Write-Host "session $((Get-Process -Id $PID).SessionId), interactive $([Environment]::UserInteractive)"
-          $commands = 'status', 'install', 'status', 'attach', 'status', 'detach', 'status',
-                      'attach', 'status', 'touch', 'detach', 'status', 'uninstall', 'status'
-          $failed = @()
-          $number = 0
-          foreach ($command in $commands) {
-            $number++
-            Write-Host "===== $number. monitor_spike $command ====="
-            $out = "$env:RUNNER_TEMP\spike-$number.txt"
-            $process = Start-Process $exe $command -NoNewWindow -PassThru -RedirectStandardOutput $out
+
+          # Runs a program for a limited time, and prints what it said and returned.
+          function Limited($file, $arguments) {
+            $out = "$env:RUNNER_TEMP\limited.txt"
+            $process = Start-Process $file $arguments -NoNewWindow -PassThru -RedirectStandardOutput $out
             # Without the handle there is no exit code to read later.
             $null = $process.Handle
-            if (-not $process.WaitForExit(60000)) {
-              Write-Host 'Still running after 60 s. Windows with a title now:'
+            if (-not $process.WaitForExit(45000)) {
+              Write-Host 'Still running after 45 s. Windows with a title now:'
               Get-Process | Where-Object MainWindowTitle |
                 ForEach-Object { Write-Host "  $($_.ProcessName): $($_.MainWindowTitle)" }
-              Get-Process drvinst, rundll32 -ErrorAction SilentlyContinue |
-                ForEach-Object { Write-Host "  running: $($_.ProcessName) in session $($_.SessionId)" }
               $process.Kill()
               $process.WaitForExit()
             }
-            Get-Content -Encoding utf8 $out | Write-Host
-            Write-Host "exit code: $($process.ExitCode)"
-            if ($process.ExitCode -ne 0) { $failed += "$number. $command" }
+            $script:last = Get-Content -Raw -Encoding utf8 $out
+            $script:code = $process.ExitCode
+            Write-Host $script:last
+            Write-Host "exit code: $script:code"
           }
-          if ($failed) {
-            Write-Host "failed: $($failed -join ', ')"
+          function Spike($command) {
+            $script:number++
+            Write-Host "===== $script:number. monitor_spike $command ====="
+            Limited $exe $command
+            if ($script:code -ne 0) { $script:failed += "$script:number. $command" }
+          }
+          # With a restricted token, in which the administrators' group only denies.
+          function Restricted($command) {
+            $script:number++
+            Write-Host "===== $script:number. monitor_spike $command, by runas /trustlevel:0x20000 ====="
+            $out = "$env:RUNNER_TEMP\restricted-$script:number.txt"
+            $batch = "$env:RUNNER_TEMP\restricted-$script:number.cmd"
+            Set-Content -Encoding ascii -Path $batch -Value '@echo off',
+              "`"$exe`" $command > `"$out`" 2>&1",
+              "echo exit code: %errorlevel% >> `"$out`""
+            runas.exe /trustlevel:0x20000 "cmd.exe /c $batch" | Out-Host
+            $until = (Get-Date).AddSeconds(45)
+            while (-not ((Test-Path $out) -and (Select-String -Quiet -Path $out -Pattern 'exit code:'))) {
+              if ((Get-Date) -gt $until) { break }
+              Start-Sleep -Milliseconds 500
+            }
+            $text = if (Test-Path $out) { Get-Content -Raw -Encoding utf8 $out } else { '(no output)' }
+            Write-Host $text
+            if ($text -notmatch 'exit code: 0') { $script:failed += "$script:number. $command restricted" }
+          }
+          function Packages($when) {
+            Write-Host "--- pnputil /enum-drivers, MttVDD, $when ---"
+            $found = pnputil /enum-drivers | Select-String -Pattern 'mttvdd' -Context 1, 7
+            if ($found) { $found | Out-String | Write-Host } else { Write-Host '(none)' }
+          }
+          function Film($what) {
+            Write-Host "===== capture test, $what ====="
+            Limited $env:SCREEN_TEST @('screen::windows::tests::the_screen_of_this_machine_is_filmed_or_a_reason_given',
+              '--exact', '--nocapture')
+          }
+
+          Packages 'before install'
+          Spike status
+          Spike install
+          $from = Get-Date
+          do {
+            Start-Sleep 2
+            $text = & $exe status | Out-String
+          } until ($text -match '仮想モニター: 見つかりました' -or ((Get-Date) - $from).TotalSeconds -gt 30)
+          Write-Host "waited $([int]((Get-Date) - $from).TotalSeconds) s for the monitor"
+          Packages 'after install'
+          Spike status
+          Spike detach
+          Spike status
+          Spike attach
+          Spike status
+          $name = if ($script:last -match '画面の名前: (\S+)') { $Matches[1] }
+          Spike touch
+          if ($name) {
+            $env:POCKETPAD_SPIKE_DISPLAY = $name
+            Film "the virtual screen $name"
+            $env:POCKETPAD_SPIKE_DISPLAY = '\\.\DISPLAY99'
+            Film 'a screen that is not there (shows that the variable counts)'
+            Remove-Item Env:POCKETPAD_SPIKE_DISPLAY
+            Film 'the main screen'
+          } else {
+            Write-Host 'no virtual screen to film'
+          }
+          Spike detach
+          Spike attach
+          Spike detach
+          Restricted attach
+          Spike status
+          Restricted detach
+          Spike status
+          Spike uninstall
+          Spike status
+          Packages 'after uninstall'
+          Write-Host '--- left over ---'
+          Get-PnpDevice -Class Display, Monitor -ErrorAction SilentlyContinue |
+            Format-Table Status, Class, FriendlyName, InstanceId -AutoSize | Out-String -Width 200 | Write-Host
+          Write-Host "HKLM\SOFTWARE\MikeTheTech: $(Test-Path HKLM:\SOFTWARE\MikeTheTech)"
+          Write-Host "$env:ProgramFiles\PocketPad\display: $(Test-Path "$env:ProgramFiles\PocketPad\display")"
+          if ($script:failed) {
+            Write-Host "failed: $($script:failed -join ', ')"
             exit 1
           }
       - name: "Temporary: the monitor trial, what Windows noted"
@@ -204,7 +306,6 @@ jobs:
           Get-AuthenticodeSignature src-tauri/examples/monitor_spike/driver/MttVDD.cat |
             Format-List Status, StatusMessage, @{ n = 'Signer'; e = { $_.SignerCertificate.Subject } } |
             Out-String | Write-Host
-          Write-Host '--- trusted publishers of this machine (read only) ---'
-          Get-ChildItem Cert:\LocalMachine\TrustedPublisher | ForEach-Object { Write-Host $_.Subject }
-          Write-Host '--- setupapi.dev.log, the end ---'
-          Get-Content C:\Windows\INF\setupapi.dev.log -Tail 300 | Write-Host
+          Write-Host '--- setupapi.dev.log, about the driver ---'
+          Select-String -Path C:\Windows\INF\setupapi.dev.log -Pattern 'mttvdd|Signer Score|0xe00002|ROOT\\DISPLAY' |
+            ForEach-Object { Write-Host $_.Line }
