@@ -2,10 +2,9 @@
 <style>
 body{margin:0;padding:24px;font:16px/1.7 system-ui;background:#f4f4f4;color:#222}
 button,select{font:inherit;padding:6px 14px}
-#patch{width:60vw;height:36vh;margin-top:8px;background:#222}
-#mover{width:40px;height:40px;background:#c33;margin-top:8px;visibility:hidden}
-#mover.on{visibility:visible;animation:go 1s linear infinite alternate}
-@keyframes go{to{transform:translateX(50vw)}}
+#test{display:flex;gap:8px;margin-top:8px}
+#patch{margin:0;width:10vw;height:10vw}
+#scribble{width:20vw;height:10vw;background:#fff}
 </style>
 <h1>画面表示の試作</h1>
 <p>1. タブレットで、黒いウィンドウのQRコードを読み取る。<br>
@@ -15,8 +14,7 @@ button,select{font:inherit;padding:6px 14px}
 大きさ: <select id="width"><option value="0">そのまま</option><option value="1920">横1920まで</option><option value="1280">横1280まで</option></select>
 <button id="start">画面を映す</button></p>
 <p id="info">接続中…</p>
-<div id="mover"></div>
-<div id="patch"></div>
+<div id="test"><div id="patch"></div><canvas id="scribble" width="400" height="200"></canvas></div>
 <script>
 const $ = id => document.getElementById(id);
 const ws = new WebSocket(`ws://${location.host}/ws/pc${location.search}`);
@@ -46,8 +44,13 @@ ws.onmessage = async ({ data }) => {
   if (m.gone) { ips = null; pc?.close(); pc = null; say('タブレットを待っています'); }
   if (m.answer) log(`返事を受信。候補 ${paths(withIp(m.answer, ips.tablet))}`);
   if (m.answer && pc) await pc.setRemoteDescription({ type: 'answer', sdp: withIp(m.answer, ips.tablet) });
-  if (m.mode) { mode = m.mode; await sender?.replaceTrack(mode === 'video' ? track : null); drawn = null; picture(); }
-  if ('moving' in m) $('mover').classList.toggle('on', m.moving);
+  if (m.mode) {
+    mode = m.mode;
+    await sender?.replaceTrack(mode === 'video' ? track : mode === 'steady' ? steady : null);
+    drawn = sentPixels = null;
+    picture();
+  }
+  if ('moving' in m) scribbling = m.moving;
   if (m.flip) { bright = !bright; $('patch').style.background = bright ? '#ddd' : '#222'; }
 };
 
@@ -61,28 +64,79 @@ async function capture(source) {
     const { value, done } = await reader.read();
     if (done) return;
     newest?.close(); newest = value;
-    if (mode === 'image') picture();
+    picture();
   }
 }
-let drawn = null;
+// Video at an even pace, moving or not, so that the tablet need not wait for late frames.
+const generator = new MediaStreamTrackGenerator({ kind: 'video' }), writer = generator.writable.getWriter();
+const steady = generator;
+// A worker's timer keeps going while this page is hidden.
+const clock = new Worker(URL.createObjectURL(new Blob(['setInterval(() => postMessage(0), 1000 / 60)'])));
+clock.onmessage = () => {
+  if (mode !== 'steady' || !newest || writer.desiredSize <= 0) return;
+  writer.write(new VideoFrame(newest, { timestamp: performance.now() * 1000 })).catch(e => log(`動画のエラー ${e}`));
+};
+
+let drawn = null, sentPixels = null;
+const reading = new OffscreenCanvas(1, 1), readInk = reading.getContext('2d', { alpha: false, willReadFrequently: true });
+/** What differs from the last picture sent, as [x, y, w, h]; null if nothing. */
+function difference(w, h) {
+  const now = new Uint32Array(readInk.getImageData(0, 0, w, h).data.buffer), old = sentPixels;
+  sentPixels = now;
+  if (!old || old.length !== now.length) return [0, 0, w, h];
+  let top = -1, bottom = 0, left = w, right = 0;
+  for (let y = 0, at = 0; y < h; y++, at += w) {
+    let x = 0;
+    while (x < w && now[at + x] === old[at + x]) x++;
+    if (x === w) continue;
+    let end = w - 1;
+    while (now[at + end] === old[at + end]) end--;
+    if (top < 0) top = y;
+    bottom = y; left = Math.min(left, x); right = Math.max(right, end);
+  }
+  if (top < 0) return null;
+  // On the grid of JPEG's blocks.
+  left &= ~15; top &= ~15;
+  return [left, top, Math.min(w, (right | 15) + 1) - left, Math.min(h, (bottom | 15) + 1) - top];
+}
 async function picture() {
   if (busy) return;
   busy = true;
   try {
     // Only the newest, and none while the last is on its way.
-    while (mode === 'image' && newest && newest !== drawn && channel?.readyState === 'open' && channel.bufferedAmount < CHUNK) {
+    while ((mode === 'image' || mode === 'part') && newest && newest !== drawn && channel?.readyState === 'open' && channel.bufferedAmount < CHUNK) {
       const frame = drawn = newest, from = performance.now(), limit = Number($('width').value);
       const scale = limit ? Math.min(1, limit / frame.displayWidth) : 1;
       const w = Math.round(frame.displayWidth * scale), h = Math.round(frame.displayHeight * scale);
-      if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
-      paint.drawImage(frame, 0, 0, w, h);
-      const bytes = await (await canvas.convertToBlob({ type: 'image/jpeg', quality: .75 })).arrayBuffer();
+      let box = [0, 0, w, h], source = frame, quality = .75;
+      if (mode === 'part') {
+        if (reading.width !== w || reading.height !== h) { reading.width = w; reading.height = h; }
+        readInk.drawImage(frame, 0, 0, w, h);
+        box = difference(w, h);
+        if (!box) continue;
+        source = reading; quality = .85;
+      }
+      const [x, y, bw, bh] = box;
+      if (canvas.width !== bw || canvas.height !== bh) { canvas.width = bw; canvas.height = bh; }
+      paint.drawImage(source, -x, -y, w, h);
+      const bytes = await (await canvas.convertToBlob({ type: 'image/jpeg', quality })).arrayBuffer();
       if (channel?.readyState !== 'open') break;
-      channel.send(JSON.stringify({ size: bytes.byteLength, made: performance.now() - from }));
+      channel.send(JSON.stringify({ size: bytes.byteLength, made: performance.now() - from, x, y, w, h }));
       for (let at = 0; at < bytes.byteLength; at += CHUNK) channel.send(bytes.slice(at, at + CHUNK));
     }
   } catch (error) { log(`画像のエラー ${error}`); } finally { busy = false; }
 }
+
+// Lines like a pen's: strokes of half a second with rests between.
+let scribbling = false, pen = [200, 100];
+const lines = $('scribble').getContext('2d');
+(function scribble(now) {
+  requestAnimationFrame(scribble);
+  if (!scribbling || now % 800 > 500) return;
+  if (now % 8000 < 20) lines.clearRect(0, 0, 400, 200);
+  const next = [200 + 180 * Math.sin(now / 90), 100 + 80 * Math.sin(now / 61)];
+  lines.lineWidth = 2; lines.beginPath(); lines.moveTo(...pen); lines.lineTo(...next); lines.stroke(); pen = next;
+})(0);
 
 async function connect() {
   pc?.close();
@@ -91,6 +145,8 @@ async function connect() {
   mine.onconnectionstatechange = () => say(`映像の接続: ${mine.connectionState}`);
   track = stream.getVideoTracks()[0];
   mode = 'video';
+  sentPixels = drawn = null;
+  steady.contentHint = $('hint').value;
   channel = mine.createDataChannel('pictures');
   channel.bufferedAmountLowThreshold = CHUNK - 1;
   channel.onbufferedamountlow = () => picture();

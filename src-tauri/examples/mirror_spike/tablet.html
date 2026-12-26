@@ -12,7 +12,7 @@ video{width:100%;height:100%;object-fit:fill;pointer-events:none;display:block}
 button{font:inherit;padding:10px 16px;background:#222;color:#fff;border:1px solid #555;border-radius:8px}
 </style>
 <div id="sheet"><video id="video" autoplay playsinline muted></video><canvas id="image" hidden></canvas></div>
-<div id="panel"><div id="info">接続中…</div><button id="switch">画像方式にする</button><button id="measure">遅れを測る</button></div>
+<div id="panel"><div id="info">接続中…</div><button id="switch">方式</button><button id="measure">遅れを測る</button></div>
 <script>
 const $ = id => document.getElementById(id), video = $('video'), sheet = $('sheet');
 const aspect = ASPECT, ROUNDS = 12;
@@ -21,7 +21,7 @@ const pick = (list, share) => [...list].sort((a, b) => a - b)[Math.min(list.leng
 const both = list => list.length ? `中央値 ${pick(list, .5).toFixed(0)}ms・p95 ${pick(list, .95).toFixed(0)}ms` : '—';
 let state = 'PCの「画面を映す」を待っています', encoder = '', result = 'まだ測っていません', stats = '', pc = null, before = null;
 const pings = { without: [], with: [] };
-let measuring = false, ticks = 0;
+let roundTrips = [], measuring = false, ticks = 0;
 
 function fit() {
   const w = innerWidth, h = innerHeight - 190, width = Math.min(w, h * aspect);
@@ -51,6 +51,7 @@ ws.onmessage = async ({ data }) => {
   if (typeof data !== 'string') {
     const list = video.videoWidth ? pings.with : pings.without;
     list.push(performance.now() - new DataView(data).getFloat64(1, true));
+    roundTrips.push(list.at(-1));
     if (list.length > 200) list.shift();
     return;
   }
@@ -68,11 +69,11 @@ async function answer(sdp) {
   setMode('video', false);
   mine.ondatachannel = ({ channel }) => {
     channel.binaryType = 'arraybuffer';
-    let parts = [], left = 0;
+    let parts = [], left = 0, head = null;
     channel.onmessage = ({ data }) => {
-      if (typeof data === 'string') { const m = JSON.parse(data); left = m.size; parts = []; made = m.made; return; }
+      if (typeof data === 'string') { head = JSON.parse(data); left = head.size; parts = []; made = head.made; return; }
       parts.push(data); left -= data.byteLength;
-      if (left <= 0) showImage(new Blob(parts, { type: 'image/jpeg' }));
+      if (left <= 0) showImage(new Blob(parts, { type: 'image/jpeg' }), head);
     };
   };
   mine.ontrack = ({ track, receiver }) => {
@@ -94,33 +95,36 @@ async function answer(sdp) {
 }
 video.addEventListener('resize', () => log(`映像の大きさ ${video.videoWidth}×${video.videoHeight}`));
 const image = $('image'), imageInk = image.getContext('2d', { alpha: false });
-let mode = 'video', made = 0, shown = 0, bytes = 0, waiting = null, decoding = false;
-async function showImage(blob) {
-  waiting = blob;
+const WAYS = { video: '動画A（前と同じ）', steady: '動画B（一定の間隔）', image: '画像A（画面全体）', part: '画像B（変わった所だけ）' };
+const isImage = () => mode === 'image' || mode === 'part';
+let mode = 'video', made = 0, shown = 0, bytes = 0, waiting = [], decoding = false;
+async function showImage(blob, { x, y, w, h }) {
+  // A whole picture makes those before it pointless; a part does not.
+  if (mode === 'image') waiting = [];
+  waiting.push([blob, x, y, w, h]);
   if (decoding) return;
   decoding = true;
   try {
-    while (waiting) {
-      const next = waiting; waiting = null;
+    while (waiting.length) {
+      const [next, x, y, w, h] = waiting.shift();
       const picture = await createImageBitmap(next);
-      if (image.width !== picture.width || image.height !== picture.height) { image.width = picture.width; image.height = picture.height; }
-      imageInk.drawImage(picture, 0, 0); picture.close();
-      shown++; bytes += next.size; hasImage = true;
-      if (mode === 'image') image.hidden = false;
+      if (image.width !== w || image.height !== h) { image.width = w; image.height = h; }
+      imageInk.drawImage(picture, x, y); picture.close();
+      shown++; bytes += next.size;
+      if (isImage()) image.hidden = false;
     }
   } catch (error) { log(`画像を表示できない ${error}`); } finally { decoding = false; }
 }
-let hasImage = false;
 function setMode(next, tell = true) {
-  mode = next; hasImage = false; image.hidden = true;
-  $('switch').textContent = mode === 'video' ? '画像方式にする' : '動画方式にする';
+  mode = next; image.hidden = true; waiting = [];
+  $('switch').textContent = `方式: ${WAYS[mode]}`;
   if (tell && open()) ws.send(JSON.stringify({ mode }));
 }
-$('switch').onclick = () => { if (!measuring && video.videoWidth) setMode(mode === 'video' ? 'image' : 'video'); };
+$('switch').onclick = () => { if (!measuring && video.videoWidth) { const all = Object.keys(WAYS); setMode(all[(all.indexOf(mode) + 1) % all.length]); } };
 addEventListener('pointerup', () => video.srcObject && video.paused && video.play().catch(() => {}));
 
 function show() {
-  $('info').textContent = `${state}\n${mode === 'video' ? '動画' : '画像'}  ${stats}  ${mode === 'video' ? encoder : ''}\n画面の遅れ: ${result}\n` +
+  $('info').textContent = `${state}\n${WAYS[mode]}  ${stats}  ${isImage() ? '' : encoder}\n画面の遅れ: ${result}\n` +
     `入力の往復: 映像なし ${both(pings.without)} / 映像あり ${both(pings.with)}`;
 }
 setInterval(() => {
@@ -138,8 +142,8 @@ setInterval(async () => {
     }
     if (!video.videoWidth || !ticks++) log(`受信 ${s.bytesReceived}バイト 復号 ${s.framesDecoded}枚 再生 ${!video.paused}`);
     before = s;
-    if (mode === 'image') {
-      stats = `画像 ${image.width}×${image.height}  ${shown}枚/秒  ${(bytes * 8 / 1e6).toFixed(1)}Mbps  1枚の作成 ${made.toFixed(0)}ms`;
+    if (isImage()) {
+      stats = `${image.width}×${image.height}  ${shown}枚/秒  ${(bytes * 8 / 1e6).toFixed(1)}Mbps  1枚の作成 ${made.toFixed(0)}ms`;
       shown = bytes = 0;
     }
   }
@@ -147,28 +151,29 @@ setInterval(async () => {
 }, 1000);
 
 // From here to the PC, its screen, and back in the video.
-const small = document.createElement('canvas'); small.width = 64; small.height = 36;
+const small = document.createElement('canvas'); small.width = 128; small.height = 72;
 const ink = small.getContext('2d', { willReadFrequently: true });
-function look() { ink.drawImage(mode === 'image' ? image : video, 0, 0, 64, 36); return ink.getImageData(0, 0, 64, 36).data; }
+function look() { ink.drawImage(isImage() ? image : video, 0, 0, 128, 72); return ink.getImageData(0, 0, 128, 72).data; }
 // Looks at every refresh, not only when a new picture is announced: on a still
 // screen there may be no second one.
 const nextFrame = () => new Promise(requestAnimationFrame);
 function changed(a, b) {
   let count = 0;
   for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i + 1] - b[i + 1]) > 60) count++;
-  return count >= 64 * 36 * .02;
+  return count >= 20;
 }
 $('measure').onclick = async () => {
   if (measuring) return;
   if (!video.videoWidth) { result = '映像がまだ届いていません'; show(); return; }
   measuring = true;
   const wasMode = mode, lines = [];
-  for (const [way, name] of [['video', '動画'], ['image', '画像']]) {
-    setMode(way);
-    for (const moving of [false, true]) {
-      ws.send(JSON.stringify({ moving }));
-      await sleep(1500);
-      const label = `${name}・${moving ? '動きあり' : '静止'}`, times = []; let lost = 0;
+  ws.send('{"moving":true}');
+  for (const [way, label] of Object.entries(WAYS)) {
+    {
+      setMode(way);
+      await sleep(2500);
+      const times = []; let lost = 0;
+      roundTrips = [];
       for (let i = 0; i < ROUNDS; i++) {
         // Uneven, so as not to fall in step with the frames.
         await sleep(500 + Math.random() * 200);
@@ -179,7 +184,7 @@ $('measure').onclick = async () => {
         if (seen) times.push(performance.now() - from); else lost++;
         result = [...lines, `${label} 測定中 ${i + 1}/${ROUNDS}`].join('\n　'); show();
       }
-      lines.push(`${label}: ${both(times)}（${times.length}回${lost ? `、見えず ${lost}回` : ''}） ${stats}`);
+      lines.push(`${label}: ${both(times)}（${times.length}回${lost ? `、見えず ${lost}回` : ''}） 入力p95 ${roundTrips.length ? pick(roundTrips, .95).toFixed(0) : '—'}ms  ${stats}`);
       log(lines.at(-1));
     }
   }
