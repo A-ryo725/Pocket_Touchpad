@@ -363,7 +363,7 @@ impl InputEngine {
             ClientEvent::Shortcut { id } => self.shortcut(id),
             ClientEvent::Pinch { value } => self.zoom_by(value, now),
             ClientEvent::Gesture { gesture } => self.gesture(gesture),
-            ClientEvent::Pong { .. } => {}
+            ClientEvent::Pong { .. } | ClientEvent::Pen(_) => {}
         }
         None
     }

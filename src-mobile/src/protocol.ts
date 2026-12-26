@@ -22,12 +22,20 @@ export const enum Gesture {
   Tap,
 }
 
+/** Whether the pen is out of reach, in the air over the tablet, or on it. */
+export const enum PenPhase {
+  Leave,
+  Hover,
+  Contact,
+}
+
 const MOVE = 0x01;
 const BUTTON = 0x02;
 const SCROLL = 0x03;
 const GESTURE = 0x04;
 const PING = 0x05;
 const SHORTCUT = 0x06;
+const PEN = 0x08;
 
 function motion(type: number, dx: number, dy: number): ArrayBuffer {
   const view = new DataView(new ArrayBuffer(5));
@@ -73,6 +81,17 @@ export function encodeShortcut(id: number): ArrayBuffer {
   return view.buffer;
 }
 
+/** `x` and `y` are 0 to 65535, `pressure` 1 to 1024 in contact and otherwise 0. */
+export function encodePen(phase: PenPhase, x: number, y: number, pressure: number): ArrayBuffer {
+  const view = new DataView(new ArrayBuffer(8));
+  view.setUint8(0, PEN);
+  view.setUint8(1, phase);
+  view.setUint16(2, x, true);
+  view.setUint16(4, y, true);
+  view.setUint16(6, pressure, true);
+  return view.buffer;
+}
+
 export function isPing(d: ArrayBuffer): boolean {
   return d.byteLength === 5 && new Uint8Array(d)[0] === PING;
 }
@@ -101,6 +120,10 @@ export interface ClientConfig {
   shortcuts: Shortcut[];
   /** The PC drops all input, so the phone sends none. */
   paused: boolean;
+  /** Only a pen works, and it works like one: fingers are ignored. */
+  penMode: boolean;
+  /** Width / height of the screen the pen draws on. */
+  screenAspect: number;
 }
 
 export function parseConfig(text: string): ClientConfig | null {
@@ -121,12 +144,15 @@ export function parseConfig(text: string): ClientConfig | null {
     'swipeNavigation',
     'pinchZoom',
     'paused',
+    'penMode',
   ];
   const valid =
     flags.every((key) => typeof config[key] === 'boolean') &&
     ['top', 'bottom'].includes(config.shortcutBarPosition) &&
     ['auto', 'portrait', 'landscape'].includes(config.orientation) &&
     ['auto', 'on', 'off'].includes(config.palmRejection) &&
+    Number.isFinite(config.screenAspect) &&
+    config.screenAspect > 0 &&
     Array.isArray(config.gestures) &&
     config.gestures.every((g: any) => typeof g === 'number') &&
     Array.isArray(config.shortcuts) &&

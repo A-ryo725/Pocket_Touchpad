@@ -289,6 +289,8 @@ describe('Connection', () => {
         gestures: [1, 2, 3, 4, 5],
         shortcuts: [],
         paused: false,
+        penMode: false,
+        screenAspect: 1.6,
       }),
     );
     expect(configs).toHaveLength(1);

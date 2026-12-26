@@ -5,11 +5,13 @@ import {
   Gesture,
   encodeButton,
   encodeGesture,
+  encodePen,
   encodePinch,
   encodeMove,
   encodeScroll,
   encodeShortcut,
   isPing,
+  PenPhase,
   parseConfig,
 } from './protocol';
 
@@ -63,6 +65,13 @@ describe('binary frames', () => {
     expect(encodeGesture(Gesture.Tap).byteLength).toBe(4);
   });
 
+  it('encodes a pen in 8 bytes, as the PC reads them', () => {
+    expect([...new Uint8Array(encodePen(PenPhase.Contact, 0x1234, 65535, 1024))]).toEqual([
+      0x08, 2, 0x34, 0x12, 0xff, 0xff, 0x00, 0x04,
+    ]);
+    expect([...new Uint8Array(encodePen(PenPhase.Leave, 0, 1, 0))]).toEqual([8, 0, 0, 0, 1, 0, 0, 0]);
+  });
+
   it('recognises only 5 byte ping frames', () => {
     expect(isPing(new Uint8Array([0x05, 1, 2, 3, 4]).buffer)).toBe(true);
     expect(isPing(new Uint8Array([0x05, 1, 2]).buffer)).toBe(false);
@@ -86,6 +95,8 @@ describe('parseConfig', () => {
     gestures: [1, 5],
     shortcuts: [{ id: 3, label: 'コピー' }],
     paused: false,
+    penMode: false,
+    screenAspect: 1.6,
   };
   const frame = (patch: object = {}) => JSON.stringify({ type: 'config', ...config, ...patch });
 
@@ -110,6 +121,10 @@ describe('parseConfig', () => {
     expect(parseConfig(frame({ paused: undefined }))).toBeNull();
     expect(parseConfig(frame({ palmRejection: undefined }))).toBeNull();
     expect(parseConfig(frame({ palmRejection: true }))).toBeNull();
+    expect(parseConfig(frame({ penMode: undefined }))).toBeNull();
+    for (const screenAspect of [undefined, 0, -1, '1.6']) {
+      expect(parseConfig(frame({ screenAspect }))).toBeNull();
+    }
     expect(parseConfig(frame({ gestures: undefined }))).toBeNull();
     expect(parseConfig(frame({ gestures: ['1'] }))).toBeNull();
     expect(parseConfig(frame({ orientation: 'sideways' }))).toBeNull();
