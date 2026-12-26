@@ -8,6 +8,8 @@ class FakeElement extends EventTarget {
   hidden = false;
   textContent = '';
   children: FakeElement[] = [];
+  properties: Record<string, string> = {};
+  style = { setProperty: (name: string, value: string) => (this.properties[name] = value) };
   classes = new Set<string>();
   classList = {
     add: (name: string) => this.classes.add(name),
@@ -31,6 +33,7 @@ let left: FakeElement;
 let zone: FakeElement;
 let bar: FakeElement;
 let status: FakeElement;
+let sheet: FakeElement;
 let page: EventTarget;
 let calls: string[];
 let ui: ReturnType<typeof createUi>;
@@ -42,7 +45,8 @@ beforeEach(() => {
   zone = new FakeElement([left]);
   bar = new FakeElement();
   status = new FakeElement();
-  const known: Record<string, FakeElement> = { zone, bar, status };
+  sheet = new FakeElement();
+  const known: Record<string, FakeElement> = { zone, bar, status, sheet };
   vi.stubGlobal('document', {
     getElementById: (id: string) => known[id] ?? new FakeElement(),
     createElement: () => new FakeElement(),
@@ -192,5 +196,37 @@ describe('while the PC is paused', () => {
     expect(calls).toEqual(['press']);
     bar.children[0]!.dispatchEvent(pointer('pointerdown', 2));
     expect(calls).toEqual(['press', 'shortcut 7']);
+  });
+});
+
+describe('in pen mode', () => {
+  const config = (penMode: boolean) =>
+    ({
+      showButtons: true,
+      showShortcutBar: true,
+      shortcutBarPosition: 'bottom',
+      shortcuts: [],
+      paused: false,
+      penMode,
+      screenAspect: 1.6,
+    }) as unknown as ClientConfig;
+
+  it('shows the frame of the PC screen in place of the click buttons', () => {
+    ui.apply(config(true));
+    expect([zone.hidden, sheet.hidden, bar.hidden]).toEqual([true, false, false]);
+    expect(sheet.properties['--aspect']).toBe('1.6');
+    ui.apply(config(false));
+    expect([zone.hidden, sheet.hidden, bar.hidden]).toEqual([false, true, false]);
+  });
+
+  it('forgets what a finger held before, whose lift it will not hear of', () => {
+    ui.apply(config(false));
+    left.dispatchEvent(pointer('pointerdown', 1));
+    ui.apply(config(true));
+    expect(left.classes.has('pressed')).toBe(false);
+    ui.apply(config(false));
+    left.dispatchEvent(pointer('pointerdown', 2));
+    page.dispatchEvent(pointer('pointerup', 2));
+    expect(calls).toEqual(['press', 'press', 'release']);
   });
 });

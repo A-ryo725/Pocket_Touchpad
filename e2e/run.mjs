@@ -905,6 +905,89 @@ async function main(browser, binary, host) {
     await small.context.close();
   });
 
+  const desk = await startServer(binary, host, ['--pen', '--show-bar', '--show-buttons']);
+  await step(
+    'in pen mode a pen draws with pressure and fingers do nothing',
+    async () => {
+      const size = { width: 1180, height: 820 };
+      const slate = await openPhone(await newContext(browser, size), desk.url);
+      await slate.status('');
+      await slate.page.locator('#sheet').waitFor();
+      const pen = (type, [x, y], force = 0) =>
+        slate.page.context().newCDPSession(slate.page).then((cdp) =>
+          cdp.send('Input.dispatchMouseEvent', {
+            type,
+            x,
+            y,
+            force,
+            pointerType: 'pen',
+            button: force || type === 'mouseReleased' ? 'left' : 'none',
+            buttons: force ? 1 : 0,
+            clickCount: 1,
+          }),
+        );
+      const contact = (text) => text.startsWith('pen contact ');
+      const near = (text, wanted) => {
+        const got = text.split(' ').slice(2).map(Number);
+        got.forEach((value, i) => assert.ok(Math.abs(value - wanted[i]) <= 200, text));
+      };
+      assert.deepEqual(await slate.controls(), LABELS);
+      const box = await slate.page.locator('#sheet').boundingBox();
+      assert.ok(Math.abs(box.width / box.height - 16 / 9) < 0.01, 'the shape of the screen');
+      const middle = await slate.center('#sheet');
+      const [x, y] = middle;
+
+      // Fingers: on the pad and on a shortcut.
+      let from = desk.mark();
+      await slate.start([x, y, 1]);
+      await slate.slide([x, y, 1], 5);
+      await slate.end();
+      await slate.tap([x, y, 1]);
+      await slate.tap(await slate.center('#bar button >> nth=0'));
+      await sleep(300);
+      assert.deepEqual(desk.since(from), []);
+
+      // A hand rests there first and lifts in the middle of the stroke.
+      await slate.start([x - 300, y + 100, 5]);
+      await pen('mousePressed', middle, 0.5);
+      const down = await desk.wait(from, contact, 'a pen in contact');
+      near(desk.lines[down].text, [32768, 32768, 512]);
+      await slate.end();
+      await pen('mouseMoved', [box.x + box.width - 1, y], 1);
+      const edge = (text) => contact(text) && text.endsWith(' 1024');
+      near(desk.lines[await desk.wait(down, edge)].text, [65535, 32768, 1024]);
+      // Longer than a lift that never came would take to be given up.
+      await sleep(150);
+      assert.ok(desk.since(down).every(contact), 'the stroke goes on without the hand');
+      await pen('mouseReleased', middle);
+      await desk.wait(down, (text) => text.startsWith('pen hover '));
+
+      // The pen presses shortcuts.
+      from = desk.mark();
+      const copy = await slate.center('#bar button >> nth=0');
+      await pen('mouseMoved', copy);
+      await desk.wait(from, 'pen leave', 'the pen to leave the pad');
+      await pen('mousePressed', copy, 0.5);
+      await desk.wait(from, COPY[3], 'the copy shortcut');
+      await pen('mouseReleased', copy);
+
+      // A pause in the middle of a stroke lifts the pen, and it stays away.
+      from = desk.mark();
+      await pen('mousePressed', middle, 0.5);
+      await desk.wait(from, contact);
+      desk.tell('pause');
+      const left = await desk.wait(from, 'pen leave');
+      await slate.status('一時停止中');
+      await pen('mouseMoved', [x + 50, y], 0.5);
+      await sleep(150);
+      assert.deepEqual(desk.since(left), ['pen leave']);
+      await pen('mouseReleased', middle);
+      assert.deepEqual(slate.errors, []);
+      await slate.context.close();
+    },
+    desk,
+  );
+
   const plain = await startServer(binary, host, []);
   await step(
     'by default the phone shows no control at all',

@@ -4,7 +4,7 @@ use axum::extract::ws::{Message, WebSocket};
 use tokio::time::{interval, sleep, timeout_at, Instant, MissedTickBehavior};
 
 use super::hub::Claim;
-use crate::protocol;
+use crate::protocol::{self, ClientEvent};
 
 /// Ends when the phone goes quiet or away, or loses its claim; dropping the
 /// claim then releases all input.
@@ -16,6 +16,9 @@ pub(super) async fn run(mut socket: WebSocket, mut claim: Claim) {
     let mut heard = Instant::now();
     let idle = sleep(timing.idle_timeout);
     tokio::pin!(idle);
+    let mut pen_said = heard;
+    let rest = sleep(timing.pen_refresh);
+    tokio::pin!(rest);
     // Send the config that is already there.
     claim.config.mark_changed();
 
@@ -27,6 +30,9 @@ pub(super) async fn run(mut socket: WebSocket, mut claim: Claim) {
                     heard = Instant::now();
                     if let Message::Binary(frame) = message {
                         if let Ok(event) = protocol::decode(&frame) {
+                            if matches!(event, ClientEvent::Pen(_)) {
+                                pen_said = heard;
+                            }
                             hub.handle(claim.session, event);
                         }
                     }
@@ -42,6 +48,15 @@ pub(super) async fn run(mut socket: WebSocket, mut claim: Claim) {
                 Message::text(config)
             }
             _ = ping.tick() => Message::binary(hub.ping_frame(claim.session)),
+            () = &mut rest, if hub.pen_active(claim.session) => {
+                // As with `idle`: a pen that moves does not touch the timer.
+                if pen_said.elapsed() >= timing.pen_refresh {
+                    hub.refresh_pen(claim.session);
+                    pen_said = Instant::now();
+                }
+                rest.as_mut().reset(pen_said + timing.pen_refresh);
+                continue;
+            }
             () = &mut idle => {
                 // Frames only move `heard`, so the timer is reset just here.
                 let deadline = heard + timing.idle_timeout;

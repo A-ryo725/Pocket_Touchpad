@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use super::{InputBackend, InputError, Key, Modifier, MouseButton, TargetOs};
+use super::{InputBackend, InputError, Key, Modifier, MouseButton, PenPhase, PenSample, TargetOs};
 use crate::config::{Action, Gestures, Settings, Shortcut};
 use crate::protocol::{ButtonState, ClientEvent, Gesture};
 
@@ -118,6 +118,9 @@ struct Device {
     /// In press order. Shortcuts release their keys at once, so any key left
     /// here between events is waiting for a release.
     keys: Vec<Key>,
+    /// What the pen last did, while it is there. Leaving cannot fail, so it is
+    /// never pending.
+    pen: Option<PenSample>,
 }
 
 impl Device {
@@ -176,6 +179,20 @@ impl Device {
             if self.backend.key(self.keys[i], false).is_ok() {
                 self.keys.remove(i);
             }
+        }
+    }
+
+    fn pen(&mut self, sample: PenSample) {
+        if sample.phase == PenPhase::Leave {
+            self.pen_leave();
+        } else {
+            self.pen = self.backend.pen(sample).is_ok().then_some(sample);
+        }
+    }
+
+    fn pen_leave(&mut self) {
+        if self.pen.take().is_some() {
+            self.backend.pen_leave();
         }
     }
 
@@ -262,6 +279,7 @@ pub struct InputEngine {
     natural_scroll: bool,
     shortcuts: Vec<Shortcut>,
     gestures: Gestures,
+    pen_mode: bool,
     motion: Motion,
     session: Option<u64>,
     last_session: u64,
@@ -274,6 +292,7 @@ impl InputEngine {
                 backend,
                 buttons: [Hold::Up; BUTTONS.len()],
                 keys: Vec::with_capacity(8),
+                pen: None,
             },
             tuning: Tuning::default(),
             pointer_speed: 1.0,
@@ -282,6 +301,7 @@ impl InputEngine {
             natural_scroll: true,
             shortcuts: Vec::new(),
             gestures: Gestures::default(),
+            pen_mode: false,
             motion: Motion::default(),
             session: None,
             last_session: 0,
@@ -298,6 +318,11 @@ impl InputEngine {
         self.natural_scroll = settings.natural_scroll;
         self.shortcuts = settings.shortcuts;
         self.gestures = settings.gestures;
+        if self.pen_mode != settings.pen_mode {
+            self.pen_mode = settings.pen_mode;
+            // The other mode has no way to let go of these.
+            self.release_all();
+        }
     }
 
     /// Releases everything and makes any earlier session stale.
@@ -350,7 +375,18 @@ impl InputEngine {
         if self.session != Some(session) {
             return None;
         }
+        // Frames of the other mode were sent before the phone heard of this one,
+        // and what they press would never be released.
+        let wanted = match event {
+            ClientEvent::Pen(_) => self.pen_mode,
+            ClientEvent::Shortcut { .. } | ClientEvent::Pong { .. } => true,
+            _ => !self.pen_mode,
+        };
+        if !wanted {
+            return None;
+        }
         match *event {
+            ClientEvent::Pen(sample) => self.device.pen(sample),
             ClientEvent::Move { dx, dy } => self.move_by(dx, dy, now),
             ClientEvent::Scroll { dx, dy } => self.scroll_by(dx, dy, now),
             ClientEvent::Button { button, state } => match state {
@@ -368,6 +404,21 @@ impl InputEngine {
         None
     }
 
+    /// Whether a pen is there, which the OS wants to keep hearing about.
+    pub fn pen_active(&self) -> bool {
+        self.device.pen.is_some()
+    }
+
+    /// Says again where a pen that may be resting is.
+    pub fn refresh_pen(&mut self, session: u64) {
+        if self.session != Some(session) {
+            return;
+        }
+        if let Some(sample) = self.device.pen {
+            self.device.pen(sample);
+        }
+    }
+
     fn click(&mut self, button: MouseButton) -> Option<Navigation> {
         if self.device.buttons[button as usize] != Hold::Up {
             return None;
@@ -383,6 +434,7 @@ impl InputEngine {
 
     /// Returns true when everything has been released.
     pub fn release_all(&mut self) -> bool {
+        self.device.pen_leave();
         for button in BUTTONS {
             self.device.release_button(button);
         }
@@ -498,7 +550,7 @@ mod tests {
 
     use super::*;
     use crate::config::{Action, Gestures, Shortcut};
-    use crate::input::{InputError, Key, Modifier, MouseButton, TargetOs};
+    use crate::input::{InputError, Key, Modifier, MouseButton, PenPhase, PenSample, TargetOs};
     use crate::protocol::{ButtonState, Gesture};
 
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -508,6 +560,8 @@ mod tests {
         Scroll(i32, i32),
         Key(Key, bool),
         Zoom(i32),
+        Pen(PenSample),
+        PenLeave,
     }
 
     #[derive(Default)]
@@ -559,6 +613,12 @@ mod tests {
             let mut shared = self.0.lock().unwrap();
             shared.calls.push(Call::Zoom(delta));
             shared.zoom_error.map_or(Ok(()), Err)
+        }
+        fn pen(&mut self, sample: PenSample) -> Result<(), InputError> {
+            self.record(Call::Pen(sample))
+        }
+        fn pen_leave(&mut self) {
+            let _ = self.record(Call::PenLeave);
         }
     }
 
@@ -1566,5 +1626,153 @@ mod tests {
         rig.engine
             .handle(old, &gesture(Gesture::SwipeUp), rig.start);
         assert_eq!(rig.rec.take(), []);
+    }
+
+    fn pen_settings(pen_mode: bool) -> Settings {
+        Settings {
+            pen_mode,
+            ..settings(0.0)
+        }
+    }
+
+    fn sample(phase: PenPhase, x: u16) -> PenSample {
+        PenSample {
+            phase,
+            x,
+            y: 5,
+            pressure: if phase == PenPhase::Contact { 600 } else { 0 },
+        }
+    }
+
+    const LEAVE: ClientEvent = ClientEvent::Pen(PenSample {
+        phase: PenPhase::Leave,
+        x: 0,
+        y: 0,
+        pressure: 0,
+    });
+
+    #[test]
+    fn a_pen_hovers_draws_and_leaves() {
+        let mut rig = Rig::new(pen_settings(true));
+        let hover = sample(PenPhase::Hover, 1);
+        let contact = sample(PenPhase::Contact, 2);
+        for event in [ClientEvent::Pen(hover), ClientEvent::Pen(contact), LEAVE] {
+            rig.send(event);
+        }
+        assert_eq!(
+            rig.rec.take(),
+            [Call::Pen(hover), Call::Pen(contact), Call::PenLeave]
+        );
+        // It has left already.
+        rig.send(LEAVE);
+        assert_eq!(rig.rec.take(), []);
+    }
+
+    #[test]
+    fn a_pen_is_ignored_outside_pen_mode() {
+        let mut rig = Rig::new(pen_settings(false));
+        rig.send(ClientEvent::Pen(sample(PenPhase::Contact, 1)));
+        assert!(!rig.engine.pen_active());
+        assert_eq!(rig.rec.take(), []);
+    }
+
+    #[test]
+    fn only_the_pen_and_shortcuts_work_in_pen_mode() {
+        let mut rig = Rig::new(pen_settings(true));
+        rig.send(ClientEvent::Move { dx: 160, dy: 160 });
+        rig.send(ClientEvent::Scroll { dx: 160, dy: 160 });
+        rig.button(MouseButton::Left, ButtonState::Down);
+        rig.button(MouseButton::Left, ButtonState::Click);
+        rig.send(ClientEvent::Pinch { value: 1000 });
+        rig.send(ClientEvent::Gesture {
+            gesture: Gesture::Tap,
+        });
+        assert_eq!(rig.rec.take(), []);
+        rig.send(ClientEvent::Shortcut { id: 7 });
+        assert!(rig.rec.take().contains(&T_DOWN));
+    }
+
+    #[test]
+    fn leaving_pen_mode_lifts_the_pen_for_good() {
+        let mut rig = Rig::new(pen_settings(true));
+        let drawing = ClientEvent::Pen(sample(PenPhase::Contact, 1));
+        rig.send(drawing);
+        rig.rec.take();
+        rig.engine.apply_settings(&pen_settings(false));
+        assert_eq!(rig.rec.take(), [Call::PenLeave]);
+        // Sent before the phone heard of it.
+        rig.send(drawing);
+        assert_eq!(rig.rec.take(), []);
+    }
+
+    #[test]
+    fn entering_pen_mode_releases_buttons() {
+        let mut rig = Rig::new(pen_settings(false));
+        rig.button(MouseButton::Left, ButtonState::Down);
+        rig.rec.take();
+        rig.engine.apply_settings(&pen_settings(true));
+        assert_eq!(rig.rec.take(), [LEFT_UP]);
+    }
+
+    #[test]
+    fn other_settings_do_not_interrupt_a_stroke() {
+        let mut rig = Rig::new(pen_settings(true));
+        rig.send(ClientEvent::Pen(sample(PenPhase::Contact, 1)));
+        rig.rec.take();
+        rig.engine.apply_settings(&Settings {
+            haptics: false,
+            ..pen_settings(true)
+        });
+        assert_eq!(rig.rec.take(), []);
+        assert!(rig.engine.pen_active());
+    }
+
+    #[test]
+    fn release_all_and_the_end_of_a_session_lift_the_pen() {
+        let mut rig = Rig::new(pen_settings(true));
+        let drawing = ClientEvent::Pen(sample(PenPhase::Contact, 1));
+        rig.send(drawing);
+        rig.rec.take();
+        rig.engine.release_all();
+        rig.engine.release_all();
+        assert_eq!(rig.rec.take(), [Call::PenLeave]);
+        rig.send(drawing);
+        rig.rec.take();
+        rig.engine.end_session(rig.session);
+        assert_eq!(rig.rec.take(), [Call::PenLeave]);
+    }
+
+    #[test]
+    fn refresh_repeats_the_last_sample_while_the_pen_is_there() {
+        let mut rig = Rig::new(pen_settings(true));
+        let drawing = sample(PenPhase::Contact, 9);
+        rig.engine.refresh_pen(rig.session);
+        assert_eq!(rig.rec.take(), []);
+        rig.send(ClientEvent::Pen(drawing));
+        rig.rec.take();
+        rig.engine.refresh_pen(rig.session);
+        assert_eq!(rig.rec.take(), [Call::Pen(drawing)]);
+        rig.engine.refresh_pen(rig.session + 1);
+        assert_eq!(rig.rec.take(), [], "another session");
+        rig.send(LEAVE);
+        rig.rec.take();
+        rig.engine.refresh_pen(rig.session);
+        assert_eq!(rig.rec.take(), []);
+    }
+
+    #[test]
+    fn a_refused_pen_has_left() {
+        let mut rig = Rig::new(pen_settings(true));
+        let drawing = sample(PenPhase::Contact, 9);
+        rig.rec.fail(&[Call::Pen(drawing)]);
+        rig.send(ClientEvent::Pen(drawing));
+        assert!(!rig.engine.pen_active());
+        rig.rec.take();
+        rig.engine.refresh_pen(rig.session);
+        rig.engine.release_all();
+        assert_eq!(rig.rec.take(), []);
+        rig.rec.fail(&[]);
+        rig.send(ClientEvent::Pen(drawing));
+        assert!(rig.engine.pen_active());
     }
 }

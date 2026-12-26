@@ -38,6 +38,24 @@ impl Gesture {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PenPhase {
+    /// Out of reach, or lifted off a tablet that cannot see a pen in the air.
+    Leave,
+    Hover,
+    Contact,
+}
+
+/// Where the pen is. `x` and `y` run from 0 to 65535 across the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PenSample {
+    pub phase: PenPhase,
+    pub x: u16,
+    pub y: u16,
+    /// 1 to 1024 in contact, otherwise 0.
+    pub pressure: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClientEvent {
     Move {
         dx: i16,
@@ -64,6 +82,7 @@ pub enum ClientEvent {
     Shortcut {
         id: u16,
     },
+    Pen(PenSample),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,6 +99,11 @@ const SCROLL: u8 = 0x03;
 const GESTURE: u8 = 0x04;
 const PING: u8 = 0x05;
 const SHORTCUT: u8 = 0x06;
+/// 0x07 is the config, which is sent as text.
+const PEN: u8 = 0x08;
+const MAX_PRESSURE: u16 = 1024;
+/// The longest frame.
+const MAX_FRAME: usize = 8;
 /// The gesture id of a pinch.
 const PINCH: u8 = 0;
 
@@ -129,12 +153,28 @@ pub fn decode(frame: &[u8]) -> Result<ClientEvent, DecodeError> {
         SHORTCUT => Ok(ClientEvent::Shortcut {
             id: u16::from_le_bytes(exact(payload)?),
         }),
+        PEN => {
+            let [phase, x0, x1, y0, y1, p0, p1] = exact(payload)?;
+            let pressure = u16::from_le_bytes([p0, p1]);
+            let phase = match (phase, pressure) {
+                (0, 0) => PenPhase::Leave,
+                (1, 0) => PenPhase::Hover,
+                (2, 1..=MAX_PRESSURE) => PenPhase::Contact,
+                _ => return Err(DecodeError::Value),
+            };
+            Ok(ClientEvent::Pen(PenSample {
+                phase,
+                x: u16::from_le_bytes([x0, x1]),
+                y: u16::from_le_bytes([y0, y1]),
+                pressure,
+            }))
+        }
         _ => Err(DecodeError::UnknownType),
     }
 }
 
 /// The frame is the first `len` bytes of the returned buffer.
-pub fn encode(ev: &ClientEvent) -> ([u8; 5], usize) {
+pub fn encode(ev: &ClientEvent) -> ([u8; MAX_FRAME], usize) {
     let (kind, payload, len) = match *ev {
         ClientEvent::Move { dx, dy } => (MOVE, pair(dx, dy), 5),
         ClientEvent::Scroll { dx, dy } => (SCROLL, pair(dx, dy), 5),
@@ -149,9 +189,15 @@ pub fn encode(ev: &ClientEvent) -> ([u8; 5], usize) {
             let [lo, hi] = id.to_le_bytes();
             (SHORTCUT, [lo, hi, 0, 0], 3)
         }
+        ClientEvent::Pen(sample) => {
+            let [x0, x1] = sample.x.to_le_bytes();
+            let [y0, y1] = sample.y.to_le_bytes();
+            let [p0, p1] = sample.pressure.to_le_bytes();
+            return ([PEN, sample.phase as u8, x0, x1, y0, y1, p0, p1], 8);
+        }
     };
     let [a, b, c, d] = payload;
-    ([kind, a, b, c, d], len)
+    ([kind, a, b, c, d, 0, 0, 0], len)
 }
 
 fn exact<const N: usize>(payload: &[u8]) -> Result<[u8; N], DecodeError> {
@@ -207,6 +253,19 @@ mod tests {
         for gesture in Gesture::ALL {
             all.push(ClientEvent::Gesture { gesture });
         }
+        for (phase, x, y, pressure) in [
+            (PenPhase::Leave, 0, u16::MAX, 0),
+            (PenPhase::Hover, u16::MAX, 0, 0),
+            (PenPhase::Contact, 0x8000, 1, 1),
+            (PenPhase::Contact, 1, 0x8000, 1024),
+        ] {
+            all.push(ClientEvent::Pen(PenSample {
+                phase,
+                x,
+                y,
+                pressure,
+            }));
+        }
         all
     }
 
@@ -220,7 +279,7 @@ mod tests {
 
     #[test]
     fn exact_bytes_are_little_endian() {
-        let cases: [(&[u8], ClientEvent); 10] = [
+        let cases: [(&[u8], ClientEvent); 11] = [
             (&[4, 0, 0xb5, 0x02], ClientEvent::Pinch { value: 693 }),
             (&[4, 0, 0x00, 0x80], ClientEvent::Pinch { value: i16::MIN }),
             (
@@ -268,6 +327,15 @@ mod tests {
                 },
             ),
             (&[6, 0x02, 0x01], ClientEvent::Shortcut { id: 0x0102 }),
+            (
+                &[8, 2, 0x34, 0x12, 0xff, 0xff, 0x00, 0x04],
+                ClientEvent::Pen(PenSample {
+                    phase: PenPhase::Contact,
+                    x: 0x1234,
+                    y: 65535,
+                    pressure: 1024,
+                }),
+            ),
         ];
         for (bytes, ev) in cases {
             assert_eq!(decode(bytes), Ok(ev));
@@ -296,6 +364,19 @@ mod tests {
         assert_eq!(decode(&[2, 5, 0]), Err(DecodeError::Value));
         assert_eq!(decode(&[2, 0xff, 0]), Err(DecodeError::Value));
         assert_eq!(decode(&[2, 0, 3]), Err(DecodeError::Value));
+    }
+
+    #[test]
+    fn a_pen_presses_in_contact_only_and_no_harder_than_1024() {
+        for bad in [
+            [8, 3, 0, 0, 0, 0, 0, 0],
+            [8, 2, 0, 0, 0, 0, 0, 0],
+            [8, 2, 0, 0, 0, 0, 1, 4],
+            [8, 1, 0, 0, 0, 0, 1, 0],
+            [8, 0, 0, 0, 0, 0, 1, 0],
+        ] {
+            assert_eq!(decode(&bad), Err(DecodeError::Value), "{bad:?}");
+        }
     }
 
     #[test]

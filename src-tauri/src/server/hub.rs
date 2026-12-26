@@ -8,7 +8,7 @@ use tokio::sync::{watch, Notify};
 use tokio::time::sleep;
 
 use crate::config::Settings;
-use crate::input::{InputEngine, Navigation};
+use crate::input::{screen_aspect, InputEngine, Navigation};
 use crate::network::{generate_token, token_matches};
 use crate::protocol::{self, ClientEvent};
 
@@ -24,6 +24,9 @@ pub struct Timing {
     pub idle_timeout: Duration,
     /// Pause between attempts to release what the OS would not let go of.
     pub release_retry: Duration,
+    /// How often a pen that is there is said again: Windows takes one it has
+    /// not heard of for a while to be gone.
+    pub pen_refresh: Duration,
 }
 
 impl Default for Timing {
@@ -32,6 +35,7 @@ impl Default for Timing {
             ping_interval: Duration::from_millis(500),
             idle_timeout: Duration::from_secs(2),
             release_retry: Duration::from_millis(200),
+            pen_refresh: Duration::from_millis(40),
         }
     }
 }
@@ -249,7 +253,8 @@ impl Hub {
     pub fn update_settings(&self, settings: Settings) {
         let settings = settings.sanitized();
         // Built before locking, as input waits for the lock.
-        let mut json = [false, true].map(|paused| settings.client_config_json(paused));
+        let aspect = screen_aspect();
+        let mut json = [false, true].map(|paused| settings.client_config_json(paused, aspect));
         self.update(|state| {
             state.engine.apply_settings(&settings);
             if let Some(phone) = &state.phone {
@@ -283,7 +288,7 @@ impl Hub {
             state.engine.release_all();
         }
         if let Some(phone) = &state.phone {
-            phone.send(state.settings.client_config_json(paused));
+            phone.send(state.settings.client_config_json(paused, screen_aspect()));
         }
         self.publish(state);
     }
@@ -340,7 +345,9 @@ impl Hub {
         self.update(|state| {
             state.check(token, client)?;
             let session = state.engine.begin_session();
-            let json = state.settings.client_config_json(state.paused);
+            let json = state
+                .settings
+                .client_config_json(state.paused, screen_aspect());
             let (config, receiver) = watch::channel(json);
             state.phone = Some(Phone {
                 client: client.to_string(),
@@ -379,6 +386,16 @@ impl Hub {
                 }
             }
         }
+    }
+
+    /// Whether `session` has a pen there that `refresh_pen` should keep there.
+    pub(super) fn pen_active(&self, session: u64) -> bool {
+        let state = self.lock();
+        state.phone.as_ref().is_some_and(|p| p.session == session) && state.engine.pen_active()
+    }
+
+    pub(super) fn refresh_pen(&self, session: u64) {
+        self.lock().engine.refresh_pen(session);
     }
 
     /// The next ping for `session`, which is also when its input is counted.
@@ -482,7 +499,7 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     use super::*;
-    use crate::input::{InputBackend, InputError, Key, MouseButton, Navigation};
+    use crate::input::{InputBackend, InputError, Key, MouseButton, Navigation, PenSample};
     use crate::protocol::ButtonState;
 
     struct Recorder {
@@ -518,6 +535,10 @@ mod tests {
         fn zoom(&mut self, _: i32) -> Result<(), InputError> {
             Ok(())
         }
+        fn pen(&mut self, _: PenSample) -> Result<(), InputError> {
+            Ok(())
+        }
+        fn pen_leave(&mut self) {}
     }
 
     const DOWN: ClientEvent = ClientEvent::Button {
@@ -557,6 +578,7 @@ mod tests {
         assert_eq!(timing.ping_interval, Duration::from_millis(500));
         assert_eq!(timing.idle_timeout, Duration::from_secs(2));
         assert_eq!(timing.release_retry, Duration::from_millis(200));
+        assert_eq!(timing.pen_refresh, Duration::from_millis(40));
     }
 
     #[test]

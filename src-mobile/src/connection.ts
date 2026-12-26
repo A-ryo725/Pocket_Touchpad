@@ -4,10 +4,12 @@ import {
   encodeButton,
   encodeGesture,
   encodeMove,
+  encodePen,
   encodePinch,
   encodeScroll,
   encodeShortcut,
   isPing,
+  PenPhase,
   parseConfig,
   type ClientConfig,
   type Gesture,
@@ -48,6 +50,9 @@ export class Sender implements Output {
   private scrollX = 0;
   private scrollY = 0;
   private zoom = 0;
+  /** The pen's newest unsent motion, and the phase last sent. */
+  private penMotion: [x: number, y: number, pressure: number] | null = null;
+  private penPhase = PenPhase.Leave;
   private lastSend = -Infinity;
   private framePending = false;
 
@@ -96,8 +101,30 @@ export class Sender implements Output {
     this.openSocket()?.send(encodeShortcut(id));
   }
 
+  /** Motion within a phase may be skipped; a change of phase is always sent. */
+  pen(phase: PenPhase, x: number, y: number, pressure: number): void {
+    const socket = this.openSocket();
+    if (!socket) return;
+    if (phase === this.penPhase) {
+      this.penMotion = [x, y, pressure];
+      this.schedule();
+      return;
+    }
+    this.flush();
+    this.penPhase = phase;
+    socket.send(encodePen(phase, x, y, pressure));
+    this.lastSend = this.now();
+  }
+
+  /** The PC has let go of everything, the pen included. */
   clear(): void {
+    this.dropMotion();
+    this.penPhase = PenPhase.Leave;
+  }
+
+  private dropMotion(): void {
     this.moveX = this.moveY = this.scrollX = this.scrollY = this.zoom = 0;
+    this.penMotion = null;
   }
 
   private openSocket(): SocketLike | null {
@@ -121,12 +148,17 @@ export class Sender implements Output {
     const socket = this.openSocket();
     // A backed-up socket would replay old motion late, so it is dropped instead.
     if (!socket || socket.bufferedAmount > linkTuning.maxBufferedBytes) {
-      this.clear();
+      this.dropMotion();
       return;
     }
     [this.moveX, this.moveY] = this.sendMotion(socket, encodeMove, this.moveX, this.moveY);
     [this.scrollX, this.scrollY] = this.sendMotion(socket, encodeScroll, this.scrollX, this.scrollY);
     this.sendZoom(socket);
+    if (this.penMotion) {
+      socket.send(encodePen(this.penPhase, ...this.penMotion));
+      this.penMotion = null;
+      this.lastSend = this.now();
+    }
   }
 
   /** As `sendMotion`, for the single value of a pinch. */

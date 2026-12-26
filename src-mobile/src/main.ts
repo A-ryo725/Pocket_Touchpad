@@ -2,6 +2,7 @@ import { ButtonArbiter } from './buttons';
 import { Connection, Sender, checkAuth, clientId } from './connection';
 import { lostLiftCheck } from './lifts';
 import { createPalmFilter } from './palm';
+import { createPen } from './pen';
 import { ButtonState, type ClientConfig } from './protocol';
 import { TouchpadMachine, defaultTuning } from './touchpad';
 import { createUi } from './ui';
@@ -19,13 +20,17 @@ const link = new Connection(
     status: (text) => ui.status(text),
     config(next) {
       config = next;
+      const switched = next.penMode !== pen.on;
       // The PC has let go of everything. Nothing that is still under way here
       // may be sent, now or after it resumes.
-      if (next.paused) {
+      if (next.paused || switched) {
         lostLifts.clear();
         sender.clear();
         arbiter.clear();
+        pen.reset();
       }
+      if (switched) machine.reset();
+      pen.setMode(next.penMode);
       machine.setOptions(next);
       palms.setMode(next.palmRejection);
       ui.apply(next);
@@ -34,6 +39,7 @@ const link = new Connection(
     closed() {
       lostLifts.clear();
       machine.reset();
+      pen.reset();
       sender.clear();
       arbiter.clear();
       ui.reset();
@@ -102,6 +108,20 @@ const palms = createPalmFilter((pointerId) => {
   pump();
 }, screen);
 
+const pad = document.getElementById('pad')!;
+const sheet = document.getElementById('sheet')!;
+const pen = createPen(
+  () => sheet.getBoundingClientRect(),
+  (phase, x, y, pressure) => {
+    if (!config?.paused) sender.pen(phase, x, y, pressure);
+  },
+);
+
+// In pen mode nothing below hears of a finger.
+for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'] as const) {
+  addEventListener(type, (e) => pen.blocks(e) && e.stopPropagation(), true);
+}
+
 // Ahead of the pad's and the buttons' own listeners, which never hear of a touch
 // that lands as a palm; what follows from it they do not know, and ignore.
 addEventListener('pointerdown', (e) => palms.down(e) || e.stopPropagation(), true);
@@ -112,31 +132,41 @@ for (const type of ['touchstart', 'touchmove'] as const) {
   addEventListener(type, (e) => palms.touch(e.changedTouches), { capture: true, passive: true });
 }
 
-const pad = document.getElementById('pad')!;
 pad.addEventListener('pointerdown', (e) => {
   pad.setPointerCapture(e.pointerId);
+  if (pen.on) return pen.down(e);
   machine.down(e.pointerId, e.clientX, e.clientY, performance.now());
   pump();
 });
 pad.addEventListener('pointermove', (e) => {
+  if (pen.on) return pen.move(e);
   machine.move(e.pointerId, e.clientX, e.clientY, performance.now());
 });
 pad.addEventListener('pointerup', (e) => {
+  if (pen.on) return pen.up(e);
   machine.up(e.pointerId, performance.now(), e.clientX, e.clientY);
   pump();
 });
 pad.addEventListener('pointercancel', (e) => {
+  if (pen.on) return pen.leave(e);
   machine.cancel(e.pointerId, performance.now());
   pump();
 });
+// A finger leaves as well, which must not take the pen away.
+pad.addEventListener('pointerleave', (e) => {
+  if (pen.on && !pen.blocks(e)) pen.leave(e);
+});
 
 const lostLifts = lostLiftCheck(
-  [() => machine.snapshot(), () => ui.snapshot()],
+  [() => machine.snapshot(), () => ui.snapshot(), pen.snapshot],
   defaultTuning.lostLiftMs,
 );
 for (const type of ['touchend', 'touchcancel'] as const) {
   addEventListener(type, (e) => {
-    if (palms.touchesEnded(e.changedTouches, e.touches)) lostLifts.touchesEnded();
+    const over = palms.touchesEnded(e.changedTouches, e.touches);
+    // A pen may lift while the hand rests, and the hand while the pen draws.
+    const lifted = pen.on ? [...e.changedTouches].some((touch) => pen.isTouch(touch)) : over;
+    if (lifted) lostLifts.touchesEnded();
   });
 }
 
@@ -154,6 +184,7 @@ function lockOrientation() {
   }
 }
 
+// Capturing, as a finger in pen mode gets no further but may do this.
 addEventListener('pointerup', async () => {
   // Element fullscreen on WebKit has an exit gesture and overlay that fight a touchpad.
   if ('ongesturestart' in window) return;
@@ -164,7 +195,7 @@ addEventListener('pointerup', async () => {
     return;
   }
   lockOrientation();
-});
+}, true);
 
 for (const type of ['touchstart', 'touchmove', 'gesturestart', 'contextmenu']) {
   // Touches that arrive while the browser is busy cannot be cancelled.

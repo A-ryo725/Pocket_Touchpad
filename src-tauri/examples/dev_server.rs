@@ -1,6 +1,6 @@
 //! Runs the server with a backend that prints instead of injecting input.
 //!
-//! cargo run --example dev_server -- [--show-buttons] [--show-bar] [--bar-top] [--ignore-palms] [--port N] [--host IP]
+//! cargo run --example dev_server -- [--show-buttons] [--show-bar] [--bar-top] [--ignore-palms] [--pen] [--port N] [--host IP]
 //!
 //! The first line of output is `URL http://...`, then one line per injected call.
 //! Typing `pause` or `resume` does what the hotkey of the app does.
@@ -10,7 +10,9 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::thread;
 
 use pocketpad_lib::config::{BarPosition, PalmRejection, Settings};
-use pocketpad_lib::input::{InputBackend, InputEngine, InputError, Key, MouseButton};
+use pocketpad_lib::input::{
+    InputBackend, InputEngine, InputError, Key, MouseButton, PenPhase, PenSample,
+};
 use pocketpad_lib::network::candidates;
 use pocketpad_lib::server::{self, Hub};
 use tokio::net::TcpListener;
@@ -63,6 +65,19 @@ impl InputBackend for Printer {
         line(format_args!("zoom {delta}"));
         Ok(())
     }
+
+    fn pen(&mut self, s: PenSample) -> Result<(), InputError> {
+        if s.phase == PenPhase::Contact {
+            line(format_args!("pen contact {} {} {}", s.x, s.y, s.pressure));
+        } else {
+            line(format_args!("pen hover {} {}", s.x, s.y));
+        }
+        Ok(())
+    }
+
+    fn pen_leave(&mut self) {
+        line(format_args!("pen leave"));
+    }
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -77,6 +92,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--show-bar" => settings.show_shortcut_bar = true,
             "--bar-top" => settings.shortcut_bar_position = BarPosition::Top,
             "--ignore-palms" => settings.palm_rejection = PalmRejection::Auto,
+            "--pen" => settings.pen_mode = true,
             "--port" => port = Some(args.next().ok_or("--port needs a number")?.parse()?),
             "--host" => host = Some(args.next().ok_or("--host needs an IP address")?.parse()?),
             _ => return Err(format!("unknown argument: {arg}").into()),
