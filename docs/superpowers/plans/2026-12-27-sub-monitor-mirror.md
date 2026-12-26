@@ -21,7 +21,7 @@
 
 - `0x0A` は7バイト固定、Little Endian: `id: uint8`（0〜9）, `phase: uint8`（0:離れた, 1:触れた, 2:動いた, 3:取り消し）, `x: uint16`, `y: uint16`。範囲外は不正なフレーム。
 - 指の動きは、指ごとに最新だけを最大120Hz（8ms間隔）で送る。触れた・離れた・取り消しは、まとめず順番どおりに送る。
-- 触れている間は50msごとに注入し直す。
+- 触れている間は、ペンと同じ40msごとに注入し直す。
 - 操作の経路にJSON、待ち合わせ、ファイルの読み書きを足さない。
 - 切断、タイムアウト、一時停止、使い方の変更で、触れている指とペンをすべて取り消す。
 - 使い方の初期値は「タッチパッド」。スマホ側に設定UIを置かない。
@@ -143,7 +143,7 @@ fn touch(&mut self, contacts: &[Contact]) -> Result<(), InputError>;
 /// 触れている指をすべて取り消す。失敗しない。
 fn touch_cancel(&mut self);
 ```
-- `InputEngine::pen_active` → `pointer_active`、`refresh_pen` → `refresh_pointers`、`Timing::pen_refresh` → `pointer_refresh`。ペンとタッチの両方を扱う。値が50msより長ければ50msにする
+- `InputEngine::pen_active` → `pointer_active`、`refresh_pen` → `refresh_pointers`、`Timing::pen_refresh` → `pointer_refresh`。ペンとタッチの両方を扱う。値は今の40msのまま
 - `dev_server` の出力: `touch 0 down 100 200`（`down`/`move`/`up`/`cancel`。変わった指だけ）と `touch cancel`
 
 - [ ] **Step 1: 失敗するテストを書く（engine）**
