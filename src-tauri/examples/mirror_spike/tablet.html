@@ -19,7 +19,7 @@ const pick = (list, share) => [...list].sort((a, b) => a - b)[Math.min(list.leng
 const both = list => list.length ? `中央値 ${pick(list, .5).toFixed(0)}ms・p95 ${pick(list, .95).toFixed(0)}ms` : '—';
 let state = 'PCの「画面を映す」を待っています', encoder = '', result = 'まだ測っていません', stats = '', pc = null, before = null;
 const pings = { without: [], with: [] };
-let measuring = false;
+let measuring = false, ticks = 0;
 
 function fit() {
   const w = innerWidth, h = innerHeight - 130, width = Math.min(w, h * aspect);
@@ -32,6 +32,18 @@ for (const t of ['touchstart', 'touchmove', 'gesturestart', 'contextmenu'])
 const ws = new WebSocket(`ws://${location.host}/ws/tablet${location.search}`);
 ws.binaryType = 'arraybuffer';
 const open = () => ws.readyState === 1;
+
+// Everything that can go wrong is told to the black window.
+const log = text => open() && ws.send(JSON.stringify({ log: String(text) }));
+addEventListener('error', e => log(`エラー ${e.message}`));
+addEventListener('unhandledrejection', e => log(`エラー ${e.reason}`));
+function watch(mine) {
+  mine.addEventListener('iceconnectionstatechange', () => log(`経路 ${mine.iceConnectionState}`));
+  mine.addEventListener('connectionstatechange', () => log(`接続 ${mine.connectionState}`));
+  mine.addEventListener('icecandidateerror', e => log(`候補のエラー ${e.errorCode} ${e.errorText}`));
+}
+const paths = sdp => sdp.split('\n').filter(l => l.startsWith('a=candidate')).map(l => l.split(' ').slice(2, 8).filter((_, i) => i !== 1 && i !== 4).join(' ')).join(' / ') || 'なし';
+ws.onopen = () => log(`${navigator.userAgent} WebRTC ${typeof RTCPeerConnection}`);
 ws.onclose = () => { state = '切断しました。再読み込みしてください'; show(); };
 ws.onmessage = async ({ data }) => {
   if (typeof data !== 'string') {
@@ -47,14 +59,17 @@ ws.onmessage = async ({ data }) => {
 
 async function answer(sdp) {
   pc?.close(); before = null;
+  log(`映像の申し出を受信。候補 ${paths(sdp)}`);
   const mine = pc = new RTCPeerConnection();
+  watch(mine);
   mine.onconnectionstatechange = () => { state = `映像の接続: ${mine.connectionState}`; show(); };
   mine.ontrack = ({ track, receiver }) => {
+    log('映像を受け取る準備ができた');
     // As little waiting as the browser allows.
     if ('jitterBufferTarget' in receiver) receiver.jitterBufferTarget = 0;
     if ('playoutDelayHint' in receiver) receiver.playoutDelayHint = 0;
     video.srcObject = new MediaStream([track]);
-    video.play().catch(() => { state = '画面に触れると映ります'; show(); });
+    video.play().catch(error => { log(`再生できない ${error}`); state = '画面に触れると映ります'; show(); });
   };
   await mine.setRemoteDescription({ type: 'offer', sdp });
   await mine.setLocalDescription();
@@ -62,8 +77,10 @@ async function answer(sdp) {
     mine.addEventListener('icegatheringstatechange', () => mine.iceGatheringState === 'complete' && done());
     setTimeout(done, 1500);
   });
+  log(`返事を送信。候補 ${paths(mine.localDescription.sdp)}`);
   if (mine === pc && open()) ws.send(JSON.stringify({ answer: mine.localDescription.sdp }));
 }
+video.addEventListener('resize', () => log(`映像の大きさ ${video.videoWidth}×${video.videoHeight}`));
 addEventListener('pointerup', () => video.srcObject && video.paused && video.play().catch(() => {}));
 
 function show() {
@@ -83,6 +100,7 @@ setInterval(async () => {
       stats = `${video.videoWidth}×${video.videoHeight}  ${((s.framesDecoded - before.framesDecoded) / seconds).toFixed(0)}枚/秒  ` +
         `${((s.bytesReceived - before.bytesReceived) * 8 / seconds / 1e6).toFixed(1)}Mbps  受信後の待ち ${Number.isFinite(waited) ? waited.toFixed(0) : '—'}ms  失った数 ${s.packetsLost}`;
     }
+    if (!video.videoWidth || !ticks++) log(`受信 ${s.bytesReceived}バイト 復号 ${s.framesDecoded}枚 再生 ${!video.paused}`);
     before = s;
   }
   show();
@@ -103,7 +121,8 @@ function changed(a, b) {
   return count >= 64 * 36 * .02;
 }
 $('measure').onclick = async () => {
-  if (measuring || !video.videoWidth) return;
+  if (measuring) return;
+  if (!video.videoWidth) { result = '映像がまだ届いていません'; show(); return; }
   measuring = true;
   const times = []; let lost = 0;
   for (let i = 0; i < ROUNDS; i++) {

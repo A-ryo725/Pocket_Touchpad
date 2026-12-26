@@ -166,6 +166,9 @@ async fn run(mut socket: WebSocket, shared: Arc<Shared>, side: Side, ip: IpAddr)
                 let Some(Ok(message)) = received else { break };
                 heard = Instant::now();
                 match message {
+                    Message::Text(ref text) if text.starts_with(r#"{"log":"#) => {
+                        println!("[{name}] {}", &text[7..text.len() - 1]);
+                    }
                     Message::Text(_) => shared.peers.lock().unwrap().tell(other, message),
                     // A ping, by its length.
                     Message::Binary(ref frame) if frame.len() == 9 => {
@@ -256,7 +259,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("PC {pc}");
     println!("このPCのアドレス: {ips:?}（つながらないときは mirror_spike.exe アドレス で起動）");
     #[cfg(windows)]
-    let _ = std::process::Command::new("explorer").arg(&pc).spawn();
+    let _ = std::process::Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", &pc])
+        .spawn();
 
     let app = Router::new()
         .route("/", get(tablet_page))

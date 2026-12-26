@@ -17,17 +17,30 @@ button,select{font:inherit;padding:6px 14px}
 const $ = id => document.getElementById(id);
 const ws = new WebSocket(`ws://${location.host}/ws/pc${location.search}`);
 const send = message => ws.readyState === 1 && ws.send(JSON.stringify(message));
-let ips = null, stream = null, pc = null, bright = false;
+const open = () => ws.readyState === 1;
+
+// Everything that can go wrong is told to the black window.
+const log = text => open() && ws.send(JSON.stringify({ log: String(text) }));
+addEventListener('error', e => log(`エラー ${e.message}`));
+addEventListener('unhandledrejection', e => log(`エラー ${e.reason}`));
+function watch(mine) {
+  mine.addEventListener('iceconnectionstatechange', () => log(`経路 ${mine.iceConnectionState}`));
+  mine.addEventListener('connectionstatechange', () => log(`接続 ${mine.connectionState}`));
+  mine.addEventListener('icecandidateerror', e => log(`候補のエラー ${e.errorCode} ${e.errorText}`));
+}
+const paths = sdp => sdp.split('\n').filter(l => l.startsWith('a=candidate')).map(l => l.split(' ').slice(2, 8).filter((_, i) => i !== 1 && i !== 4).join(' ')).join(' / ') || 'なし';
+let ips = null, stream = null, pc = null, bright = false, sent = 0;
 const say = text => { $('info').textContent = text; };
 // Browsers hide addresses behind names that the other side may not resolve.
 const withIp = (sdp, ip) => sdp.replace(/[0-9a-f-]{36}\.local/g, ip);
 
 ws.onclose = () => say('試作ソフトとの接続が切れました');
-ws.onopen = () => say('タブレットを待っています');
+ws.onopen = () => { log(navigator.userAgent); say('タブレットを待っています'); };
 ws.onmessage = async ({ data }) => {
   const m = JSON.parse(data);
   if (m.ips) { ips = m.ips; say('タブレットが接続しました'); if (stream) await connect(); }
   if (m.gone) { ips = null; pc?.close(); pc = null; say('タブレットを待っています'); }
+  if (m.answer) log(`返事を受信。候補 ${paths(withIp(m.answer, ips.tablet))}`);
   if (m.answer && pc) await pc.setRemoteDescription({ type: 'answer', sdp: withIp(m.answer, ips.tablet) });
   if (m.flip) { bright = !bright; $('patch').style.background = bright ? '#ddd' : '#222'; }
 };
@@ -35,10 +48,13 @@ ws.onmessage = async ({ data }) => {
 async function connect() {
   pc?.close();
   const mine = pc = new RTCPeerConnection();
+  watch(mine);
   mine.onconnectionstatechange = () => say(`映像の接続: ${mine.connectionState}`);
   const [track] = stream.getVideoTracks();
   track.contentHint = $('hint').value;
-  const { width } = track.getSettings(), limit = Number($('width').value);
+  const { width, height, displaySurface } = track.getSettings();
+  log(`映す画面 ${displaySurface} ${width}×${height}`);
+  const limit = Number($('width').value);
   const transceiver = mine.addTransceiver(track, {
     direction: 'sendonly', streams: [stream],
     sendEncodings: [{ maxBitrate: 20e6, maxFramerate: 60, scaleResolutionDownBy: limit ? Math.max(1, width / limit) : 1 }],
@@ -52,6 +68,7 @@ async function connect() {
     mine.addEventListener('icegatheringstatechange', () => mine.iceGatheringState === 'complete' && done());
     setTimeout(done, 1500);
   });
+  log(`映像を申し出る。候補 ${paths(withIp(mine.localDescription.sdp, ips?.pc))}`);
   if (mine === pc && ips) send({ offer: withIp(mine.localDescription.sdp, ips.pc) });
 }
 
@@ -60,12 +77,15 @@ $('start').onclick = async () => {
     stream?.getTracks().forEach(t => t.stop());
     stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 60, cursor: 'always' }, audio: false });
     if (ips) await connect(); else say('映す準備ができました。タブレットを待っています');
-  } catch (error) { say(`映せませんでした: ${error}`); }
+  } catch (error) { log(`映せない ${error}`); say(`映せませんでした: ${error}`); }
 };
 // The tablet shows how the pictures were made as well.
 setInterval(async () => {
   if (!pc) return;
   for (const s of (await pc.getStats()).values())
-    if (s.type === 'outbound-rtp') send({ encoder: `${s.encoderImplementation ?? '?'} ${s.framesEncoded ? (s.totalEncodeTime / s.framesEncoded * 1000).toFixed(1) : '?'}ms/枚` });
+    if (s.type === 'outbound-rtp') {
+      if (sent++ < 5) log(`送信 ${s.bytesSent}バイト 符号化 ${s.framesEncoded}枚 ${s.encoderImplementation}`);
+      send({ encoder: `${s.encoderImplementation ?? '?'} ${s.framesEncoded ? (s.totalEncodeTime / s.framesEncoded * 1000).toFixed(1) : '?'}ms/枚` });
+    }
 }, 1000);
 </script></html>
