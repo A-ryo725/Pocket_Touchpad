@@ -1,10 +1,13 @@
 import type { Snapshot } from './lifts';
 import { PenPhase } from './protocol';
+import { defaultTuning } from './touchpad';
 
 type PenEvent = Pick<
   PointerEvent,
   'pointerId' | 'pointerType' | 'clientX' | 'clientY' | 'pressure'
 >;
+/** `touchType` is Safari's. */
+type PenTouch = Pick<Touch, 'clientX' | 'clientY'> & { touchType?: string };
 type Frame = Pick<DOMRect, 'left' | 'top' | 'width' | 'height'>;
 /** `x` and `y` are 0 to 65535 across the frame, `pressure` 0 to 1024. */
 type PenOut = (phase: PenPhase, x: number, y: number, pressure: number) => void;
@@ -22,7 +25,7 @@ const share = (at: number, from: number, size: number) =>
 export function createPen(frame: () => Frame, out: PenOut) {
   let on = false;
   /** The pen now touching; `outside` if it landed off the frame, so not to draw. */
-  let stroke: { pointerId: number; outside: boolean } | null = null;
+  let stroke: { pointerId: number; outside: boolean; x: number; y: number } | null = null;
   /** The PC has a pen over or on its screen. */
   let there = false;
 
@@ -63,13 +66,23 @@ export function createPen(frame: () => Frame, out: PenOut) {
     },
     /** Whether a pointer is to be ignored: only pens count while the mode is on. */
     blocks: (e: Pick<PointerEvent, 'pointerType'>) => on && e.pointerType !== 'pen',
+    /** Whether a touch is the pen's, rather than of a hand resting beside it. */
+    isTouch({ clientX, clientY, touchType }: PenTouch): boolean {
+      if (touchType) return touchType === 'stylus';
+      return (
+        stroke !== null &&
+        Math.hypot(clientX - stroke.x, clientY - stroke.y) <= defaultTuning.palmMatchPx
+      );
+    },
     down(e: PenEvent) {
       if (busy(e)) return;
-      stroke = { pointerId: e.pointerId, outside: !inside(e) };
+      stroke = { pointerId: e.pointerId, outside: !inside(e), x: e.clientX, y: e.clientY };
       if (!stroke.outside) send(PenPhase.Contact, e);
     },
     move(e: PenEvent) {
-      if (busy(e) || stroke?.outside) return;
+      if (busy(e)) return;
+      if (stroke) [stroke.x, stroke.y] = [e.clientX, e.clientY];
+      if (stroke?.outside) return;
       // A stroke is held at the edge; a pen in the air goes over it.
       if (stroke) send(PenPhase.Contact, e);
       else if (inside(e)) send(PenPhase.Hover, e);

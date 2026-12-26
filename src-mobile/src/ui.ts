@@ -10,12 +10,14 @@ export function createUi(actions: UiActions) {
   const app = document.getElementById('app')!;
   const bar = document.getElementById('bar')!;
   const zone = document.getElementById('zone')!;
+  const sheet = document.getElementById('sheet')!;
   const status = document.getElementById('status')!;
   /** Pointers resting on a button. */
   const held = new Map<number, { element: Element; button?: Button }>();
   /** What the connection has to say. */
   let message = '';
   let paused = false;
+  let penMode = false;
 
   function showStatus() {
     status.textContent = message || (paused ? '一時停止中' : '');
@@ -76,7 +78,12 @@ export function createUi(actions: UiActions) {
       showStatus();
     },
     apply(config: ClientConfig) {
-      zone.hidden = !config.showButtons;
+      // Fingers pressed these, and in the other mode their lift is not heard of.
+      if (config.penMode !== penMode) forget();
+      penMode = config.penMode;
+      sheet.hidden = !penMode;
+      sheet.style.setProperty('--aspect', String(config.screenAspect));
+      zone.hidden = !config.showButtons || penMode;
       bar.hidden = !config.showShortcutBar;
       app.dataset.bar = config.shortcutBarPosition;
       bar.replaceChildren(

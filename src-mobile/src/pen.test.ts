@@ -138,6 +138,20 @@ describe('a lift that never arrived', () => {
   });
 });
 
+it('knows its own touch from that of a hand', () => {
+  const touch = (clientX: number, clientY: number, touchType?: string) => ({ clientX, clientY, touchType });
+  expect(pen.isTouch(touch(500, 275))).toBe(false);
+  pen.down(at(500, 275));
+  pen.move(at(550, 275));
+  expect(pen.isTouch(touch(553, 275))).toBe(true);
+  expect(pen.isTouch(touch(500, 275))).toBe(false);
+  // Safari says which it is.
+  expect(pen.isTouch(touch(550, 275, 'direct'))).toBe(false);
+  expect(pen.isTouch(touch(500, 275, 'stylus'))).toBe(true);
+  pen.up(at(550, 275));
+  expect(pen.isTouch(touch(550, 275))).toBe(false);
+});
+
 it('blocks everything but a pen, and only while on', () => {
   for (const pointerType of ['touch', 'mouse']) expect(pen.blocks({ pointerType })).toBe(true);
   expect(pen.blocks({ pointerType: 'pen' })).toBe(false);

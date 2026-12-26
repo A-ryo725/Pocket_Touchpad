@@ -65,3 +65,16 @@ it('switches pinch to zoom', () => {
   pinch.dispatchEvent(new Event('input'));
   expect(changes.at(-1)).toEqual({ pinchZoom: false });
 });
+
+it('switches pen tablet mode', () => {
+  const form = document.getElementById('settings') as HTMLFormElement;
+  const pen = form.querySelector<HTMLInputElement>('[data-setting="penMode"]')!;
+  const changes: Partial<Settings>[] = [];
+  bindControls(form, (patch) => changes.push(patch));
+
+  showSettings(form, { penMode: false } as Settings);
+  expect(pen.checked).toBe(false);
+  pen.click();
+  pen.dispatchEvent(new Event('input'));
+  expect(changes.at(-1)).toEqual({ penMode: true });
+});
