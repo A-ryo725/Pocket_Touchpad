@@ -320,63 +320,32 @@ impl Screen {
     }
 }
 
-/// Stands in for a screen in the self test.
-pub struct Pattern {
-    context: ID3D11DeviceContext,
-    target: ID3D11RenderTargetView,
-    latest: ID3D11Texture2D,
-    converter: Converter,
-    size: (u32, u32),
-}
-
-impl Pattern {
-    pub fn new(gpu: &Gpu, size: (u32, u32)) -> Result<Self> {
-        let latest = gpu.texture(
-            size,
-            DXGI_FORMAT_B8G8R8A8_UNORM,
-            D3D11_USAGE_DEFAULT,
-            D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
-            false,
-        )?;
-        let mut target = None;
-        // SAFETY: the pointers outlive the call.
-        unsafe {
-            gpu.device
-                .CreateRenderTargetView(&latest, None, Some(&mut target))?
-        };
-        Ok(Self {
-            context: gpu.context.clone(),
-            target: target.unwrap(),
-            converter: Converter::new(gpu, &latest, size, size)?,
-            latest,
-            size,
-        })
+/// Stands in for a converted screen in the self test, whose machine may have no
+/// GPU to convert one: white, with a red box that moves right.
+pub fn pattern(gpu: &Gpu, (width, height): (u32, u32), step: u32) -> Result<ID3D11Texture2D> {
+    let (w, h) = (width as usize, height as usize);
+    let left = (step as usize * 10) % (w - 200) & !1;
+    let mut pixels = vec![235; w * h];
+    pixels.resize(w * h * 3 / 2, 128);
+    for y in 300..500 {
+        pixels[y * w + left..][..200].fill(63);
     }
-
-    /// White, with a red box that moves right.
-    pub fn draw(&mut self, step: u32) -> Result<ID3D11Texture2D> {
-        let red: Vec<u8> = [0, 0, 255, 255].repeat(200 * 200);
-        let left = (step * 10) % (self.size.0 - 200);
-        let place = D3D11_BOX {
-            left,
-            top: 300,
-            front: 0,
-            right: left + 200,
-            bottom: 500,
-            back: 1,
-        };
-        // SAFETY: the box lies in the texture and the pixels fill it.
-        unsafe {
-            self.context.ClearRenderTargetView(&self.target, &[1.0; 4]);
-            self.context.UpdateSubresource(
-                &self.latest,
-                0,
-                Some(&place),
-                red.as_ptr().cast(),
-                800,
-                0,
-            );
+    for y in 150..250 {
+        for pair in pixels[(h + y) * w + left..][..200].chunks_exact_mut(2) {
+            pair.copy_from_slice(&[102, 240]);
         }
-        self.converter.convert()
     }
+    let texture = gpu.texture(
+        (width, height),
+        DXGI_FORMAT_NV12,
+        D3D11_USAGE_DEFAULT,
+        D3D11_BIND_SHADER_RESOURCE,
+        false,
+    )?;
+    // SAFETY: the pixels fill the texture.
+    unsafe {
+        gpu.context
+            .UpdateSubresource(&texture, 0, None, pixels.as_ptr().cast(), width, 0);
+    }
+    Ok(texture)
 }

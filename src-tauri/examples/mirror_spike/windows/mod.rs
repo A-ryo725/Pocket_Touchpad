@@ -121,13 +121,12 @@ pub fn self_test() -> Result<()> {
     begin();
     let gpu = Gpu::any()?;
     let size = (1920, 1080);
-    let mut pattern = capture::Pattern::new(&gpu, size)?;
     let mut encoder = Encoder::new(&gpu, size)?;
     println!("{}", encoder.name);
     let mut file = Vec::new();
     let mut empty = 0;
     for i in 0..120 {
-        let texture = pattern.draw(i)?;
+        let texture = capture::pattern(&gpu, size, i)?;
         let from = Instant::now();
         let units = encoder.encode(&texture, i % 60 == 0)?;
         if i % 20 == 0 {
