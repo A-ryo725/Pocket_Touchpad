@@ -123,3 +123,10 @@ jobs:
           name: PocketPad
           path: src-tauri/target/release/PocketPad.exe
           if-no-files-found: error
+      - name: TEMPORARY repro
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          npm i --silent --prefix "$RUNNER_TEMP/pw" playwright
+          cp e2e/repro.cjs "$RUNNER_TEMP/pw/"
+          node "$RUNNER_TEMP/pw/repro.cjs" "$PWD/src-tauri/target/release/PocketPad.exe"

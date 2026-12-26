@@ -111,7 +111,17 @@ impl Refusal {
     }
 }
 
-async fn auth(State(hub): State<Arc<Hub>>, Query(who): Query<Credentials>) -> StatusCode {
+async fn auth(state: State<Arc<Hub>>, who: Query<Credentials>) -> Response {
+    let last = session::LAST.lock().map(|l| l.clone()).unwrap_or_default();
+    let last: String = last
+        .chars()
+        .filter(|c| c.is_ascii_graphic() || *c == ' ')
+        .take(200)
+        .collect();
+    (auth_status(state, who).await, [("x-last", last)]).into_response()
+}
+
+async fn auth_status(State(hub): State<Arc<Hub>>, Query(who): Query<Credentials>) -> StatusCode {
     // Without an id a reconnecting phone could not be told from another one.
     if who.c.is_empty() {
         return StatusCode::BAD_REQUEST;
@@ -137,8 +147,12 @@ async fn ws(
             .read_buffer_size(READ_BUFFER_BYTES)
             .max_message_size(MAX_MESSAGE_BYTES)
             .max_frame_size(MAX_MESSAGE_BYTES)
+            .on_failed_upgrade(|error| session::last(format!("upgrade {error}")))
             .on_upgrade(move |socket| session::run(socket, claim, peer.ip().to_canonical())),
-        Err(refusal) => refusal.status().into_response(),
+        Err(refusal) => {
+            session::last(format!("refused {}", refusal.status()));
+            refusal.status().into_response()
+        }
     }
 }
 

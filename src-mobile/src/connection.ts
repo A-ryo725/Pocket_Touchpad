@@ -206,6 +206,14 @@ export interface LinkEvents {
   closed(): void;
 }
 
+export const diag: string[] = [];
+const t0 = Date.now();
+export function note(text: string): void {
+  diag.push(`${((Date.now() - t0) / 1000).toFixed(1)} ${text}`);
+  if (diag.length > 14) diag.splice(4, 1);
+}
+addEventListener('error', (e) => note(`error ${e.message}`));
+addEventListener('unhandledrejection', (e) => note(`reject ${e.reason}`));
 const CONNECTING = '接続中…';
 const BUSY = '別のスマホが接続中です';
 const RESCAN = 'QRコードを読み取り直してください';
@@ -243,12 +251,14 @@ export class Connection {
 
   start(): void {
     this.events.status(CONNECTING);
+    note(`start hidden=${this.hidden()}`);
     if (this.hidden()) this.asleep = true;
     else this.connect();
   }
 
   /** The page is going out of sight: close at once, so the PC releases all input. */
   suspend(): void {
+    note('suspend');
     this.asleep = true;
     this.attempt++;
     clearTimeout(this.retryTimer);
@@ -278,14 +288,19 @@ export class Connection {
     const socket = this.open(`/ws?${this.query}`);
     this.current = socket;
     socket.binaryType = 'arraybuffer';
+    note('ws try');
     socket.onopen = () => {
+      note('ws open');
       this.delay = linkTuning.retryMinMs;
       this.lastHeard = Date.now();
       this.events.status('');
       this.watch();
     };
     socket.onmessage = ({ data }: MessageEvent) => this.receive(socket, data);
-    socket.onclose = () => this.drop();
+    socket.onclose = (e: any) => {
+      note(`ws close ${e?.code} ${e?.reason}`);
+      this.drop();
+    };
     this.watch();
   }
 
@@ -304,7 +319,10 @@ export class Connection {
 
   private watch(): void {
     clearTimeout(this.watchdog);
-    this.watchdog = setTimeout(() => this.drop(), linkTuning.silenceMs);
+    this.watchdog = setTimeout(() => {
+      note('silence');
+      this.drop();
+    }, linkTuning.silenceMs);
   }
 
   /** Abandons the socket without waiting for a close handshake that may never end. */
@@ -333,8 +351,9 @@ export class Connection {
     let code: number | undefined;
     try {
       code = await this.auth(`/auth?${this.query}`);
-    } catch {
-      // Unreachable for now; the socket attempt will tell.
+      note(`auth ${code}`);
+    } catch (error) {
+      note(`auth ${error}`);
     }
     if (attempt !== this.attempt) return;
     if (code === 401) {
@@ -356,7 +375,9 @@ export async function checkAuth(path: string, request: typeof fetch = fetch): Pr
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), linkTuning.silenceMs);
   try {
-    return (await request(path, { cache: 'no-store', signal: abort.signal })).status;
+    const response = await request(path, { cache: 'no-store', signal: abort.signal });
+    note(`PC: ${response.headers?.get('x-last')}`);
+    return response.status;
   } finally {
     clearTimeout(timer);
   }
