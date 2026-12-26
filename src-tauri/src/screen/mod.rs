@@ -1,8 +1,15 @@
 //! Shows the main screen on the tablet, over a connection of its own. Input
 //! neither waits for it nor shares a lock with it.
 
+#[cfg(any(windows, test))]
+mod geometry;
+#[cfg(any(windows, test))]
+mod pace;
 mod stream;
+#[cfg(not(windows))]
 mod unsupported;
+#[cfg(windows)]
+mod windows;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
@@ -76,5 +83,8 @@ pub type Source = Arc<dyn Fn(&Wanted, &Pictures) -> Result<(), String> + Send + 
 
 /// The real screen of this PC.
 pub fn platform_source() -> Source {
+    #[cfg(windows)]
+    return windows::source();
+    #[cfg(not(windows))]
     unsupported::source()
 }
