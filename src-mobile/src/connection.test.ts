@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Connection, Sender, checkAuth, clientId, type SocketLike } from './connection';
-import { Button, ButtonState, Gesture } from './protocol';
+import { Button, ButtonState, Gesture, PenPhase } from './protocol';
 
 class FakeSocket implements SocketLike {
   readyState = 0;
@@ -198,6 +198,70 @@ describe('Sender', () => {
     sender.clear();
     nextFrame();
     expect(socket.sent).toHaveLength(1);
+  });
+
+  /** Phase, x and pressure of every pen frame. */
+  const penFrames = () =>
+    socket.sent.map((f) => {
+      const view = new DataView(new Uint8Array(f).buffer);
+      expect(f).toHaveLength(8);
+      return [f[1], view.getUint16(2, true), view.getUint16(6, true)];
+    });
+
+  it('sends the newest of the pen samples between two frames', () => {
+    sender.pen(PenPhase.Contact, 1, 0, 10);
+    for (const x of [2, 3, 4]) sender.pen(PenPhase.Contact, x, 0, 10 * x);
+    expect(penFrames()).toEqual([[PenPhase.Contact, 1, 10]]);
+    time += 8;
+    nextFrame();
+    nextFrame();
+    expect(penFrames()).toEqual([
+      [PenPhase.Contact, 1, 10],
+      [PenPhase.Contact, 4, 40],
+    ]);
+  });
+
+  it('sends a change of phase at once, after the motion before it', () => {
+    sender.pen(PenPhase.Contact, 1, 0, 10);
+    sender.pen(PenPhase.Contact, 2, 0, 20);
+    sender.pen(PenPhase.Hover, 3, 0, 0);
+    sender.pen(PenPhase.Leave, 3, 0, 0);
+    expect(penFrames()).toEqual([
+      [PenPhase.Contact, 1, 10],
+      [PenPhase.Contact, 2, 20],
+      [PenPhase.Hover, 3, 0],
+      [PenPhase.Leave, 3, 0],
+    ]);
+  });
+
+  it('drops pen motion but never a lift while the socket is backed up', () => {
+    sender.pen(PenPhase.Contact, 1, 0, 10);
+    socket.bufferedAmount = 1000;
+    time += 100;
+    sender.pen(PenPhase.Contact, 2, 0, 10);
+    expect(penFrames()).toHaveLength(1);
+    sender.pen(PenPhase.Leave, 2, 0, 0);
+    expect(penFrames().at(-1)).toEqual([PenPhase.Leave, 2, 0]);
+  });
+
+  it('forgets the pen when cleared, so that it touches down anew at once', () => {
+    sender.pen(PenPhase.Contact, 1, 0, 10);
+    sender.pen(PenPhase.Contact, 2, 0, 10);
+    sender.clear();
+    time += 8;
+    nextFrame();
+    expect(penFrames()).toHaveLength(1);
+    time += 1;
+    sender.pen(PenPhase.Contact, 5, 0, 10);
+    expect(penFrames()).toHaveLength(2);
+  });
+
+  it('keeps no pen for a connection to come', () => {
+    current = null;
+    sender.pen(PenPhase.Contact, 1, 0, 10);
+    current = socket;
+    sender.pen(PenPhase.Contact, 2, 0, 10);
+    expect(penFrames()).toEqual([[PenPhase.Contact, 2, 10]]);
   });
 });
 
