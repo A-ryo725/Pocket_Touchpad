@@ -71,6 +71,14 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
         working-directory: src-tauri
       # Temporary: the screen trial, which `cargo test` has built.
+      - run: ./target/debug/examples/mirror_spike.exe --self-test
+        working-directory: src-tauri
+        timeout-minutes: 3
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mirror_self_test
+          path: src-tauri/self_test*.h264
+          if-no-files-found: error
       - uses: actions/upload-artifact@v7
         with:
           name: mirror_spike

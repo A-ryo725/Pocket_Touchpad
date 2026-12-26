@@ -7,128 +7,22 @@ button,select{font:inherit;padding:6px 14px}
 #scribble{width:20vw;height:10vw;background:#fff}
 </style>
 <h1>画面表示の試作</h1>
-<p>1. タブレットで、黒いウィンドウのQRコードを読み取る。<br>
-2. 「画面を映す」を押し、<b>画面全体</b>のメインの画面を選ぶ。<br>
-3. タブレットで「遅れを測る」を押す。測る間は、下の四角を隠さない。</p>
-<p>優先: <select id="hint"><option value="motion">なめらかさ</option><option value="detail">文字のきれいさ</option></select>
-大きさ: <select id="width"><option value="0">そのまま</option><option value="1920">横1920まで</option><option value="1280">横1280まで</option></select>
-<button id="start">画面を映す</button></p>
+<p>1. タブレットで、黒いウィンドウのQRコードを読み取る。少し待つとメインの画面が映る。<br>
+2. タブレットで「遅れを測る」を押す。測る間は、下の四角と白い枠を隠さない。</p>
 <p id="info">接続中…</p>
 <div id="test"><div id="patch"></div><canvas id="scribble" width="400" height="200"></canvas></div>
 <script>
 const $ = id => document.getElementById(id);
 const ws = new WebSocket(`ws://${location.host}/ws/pc${location.search}`);
-const send = message => ws.readyState === 1 && ws.send(JSON.stringify(message));
-const open = () => ws.readyState === 1;
-
-// Everything that can go wrong is told to the black window.
-const log = text => open() && ws.send(JSON.stringify({ log: String(text) }));
-addEventListener('error', e => log(`エラー ${e.message}`));
-addEventListener('unhandledrejection', e => log(`エラー ${e.reason}`));
-function watch(mine) {
-  mine.addEventListener('iceconnectionstatechange', () => log(`経路 ${mine.iceConnectionState}`));
-  mine.addEventListener('connectionstatechange', () => log(`接続 ${mine.connectionState}`));
-  mine.addEventListener('icecandidateerror', e => log(`候補のエラー ${e.errorCode} ${e.errorText}`));
-}
-const paths = sdp => sdp.split('\n').filter(l => l.startsWith('a=candidate')).map(l => l.split(' ').slice(2, 8).filter((_, i) => i !== 1 && i !== 4).join(' ')).join(' / ') || 'なし';
-let ips = null, stream = null, pc = null, bright = false, sent = 0;
-const say = text => { $('info').textContent = text; };
-// Browsers hide addresses behind names that the other side may not resolve.
-const withIp = (sdp, ip) => sdp.replace(/[0-9a-f-]{36}\.local/g, ip);
-
-ws.onclose = () => say('試作ソフトとの接続が切れました');
-ws.onopen = () => { log(navigator.userAgent); say('タブレットを待っています'); };
-ws.onmessage = async ({ data }) => {
+let bright = false, scribbling = false, pen = [200, 100];
+ws.onopen = () => { $('info').textContent = '準備ができました'; };
+ws.onclose = () => { $('info').textContent = '試作ソフトとの接続が切れました'; };
+ws.onmessage = ({ data }) => {
   const m = JSON.parse(data);
-  if (m.ips) { ips = m.ips; say('タブレットが接続しました'); if (stream) await connect(); }
-  if (m.gone) { ips = null; pc?.close(); pc = null; say('タブレットを待っています'); }
-  if (m.answer) log(`返事を受信。候補 ${paths(withIp(m.answer, ips.tablet))}`);
-  if (m.answer && pc) await pc.setRemoteDescription({ type: 'answer', sdp: withIp(m.answer, ips.tablet) });
-  if (m.mode) {
-    mode = m.mode;
-    await sender?.replaceTrack(mode === 'video' ? track : mode === 'steady' ? steady : null);
-    drawn = sentPixels = null;
-    picture();
-  }
   if ('moving' in m) scribbling = m.moving;
   if (m.flip) { bright = !bright; $('patch').style.background = bright ? '#ddd' : '#222'; }
 };
-
-// The other way: a JPEG of each new picture, over the encrypted data channel.
-let mode = 'video', sender = null, track = null, channel = null, newest = null, busy = false;
-const canvas = new OffscreenCanvas(1, 1), paint = canvas.getContext('2d', { alpha: false });
-const CHUNK = 60000;
-async function capture(source) {
-  const reader = new MediaStreamTrackProcessor({ track: source, maxBufferSize: 1 }).readable.getReader();
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) return;
-    newest?.close(); newest = value;
-    picture();
-  }
-}
-// Video at an even pace, moving or not, so that the tablet need not wait for late frames.
-const generator = new MediaStreamTrackGenerator({ kind: 'video' }), writer = generator.writable.getWriter();
-const steady = generator;
-// A worker's timer keeps going while this page is hidden.
-const clock = new Worker(URL.createObjectURL(new Blob(['setInterval(() => postMessage(0), 1000 / 60)'])));
-clock.onmessage = () => {
-  if (mode !== 'steady' || !newest || writer.desiredSize <= 0) return;
-  writer.write(new VideoFrame(newest, { timestamp: performance.now() * 1000 })).catch(e => log(`動画のエラー ${e}`));
-};
-
-let drawn = null, sentPixels = null;
-const reading = new OffscreenCanvas(1, 1), readInk = reading.getContext('2d', { alpha: false, willReadFrequently: true });
-/** What differs from the last picture sent, as [x, y, w, h]; null if nothing. */
-function difference(w, h) {
-  const now = new Uint32Array(readInk.getImageData(0, 0, w, h).data.buffer), old = sentPixels;
-  sentPixels = now;
-  if (!old || old.length !== now.length) return [0, 0, w, h];
-  let top = -1, bottom = 0, left = w, right = 0;
-  for (let y = 0, at = 0; y < h; y++, at += w) {
-    let x = 0;
-    while (x < w && now[at + x] === old[at + x]) x++;
-    if (x === w) continue;
-    let end = w - 1;
-    while (now[at + end] === old[at + end]) end--;
-    if (top < 0) top = y;
-    bottom = y; left = Math.min(left, x); right = Math.max(right, end);
-  }
-  if (top < 0) return null;
-  // On the grid of JPEG's blocks.
-  left &= ~15; top &= ~15;
-  return [left, top, Math.min(w, (right | 15) + 1) - left, Math.min(h, (bottom | 15) + 1) - top];
-}
-async function picture() {
-  if (busy) return;
-  busy = true;
-  try {
-    // Only the newest, and none while the last is on its way.
-    while ((mode === 'image' || mode === 'part') && newest && newest !== drawn && channel?.readyState === 'open' && channel.bufferedAmount < CHUNK) {
-      const frame = drawn = newest, from = performance.now(), limit = Number($('width').value);
-      const scale = limit ? Math.min(1, limit / frame.displayWidth) : 1;
-      const w = Math.round(frame.displayWidth * scale), h = Math.round(frame.displayHeight * scale);
-      let box = [0, 0, w, h], source = frame, quality = .75;
-      if (mode === 'part') {
-        if (reading.width !== w || reading.height !== h) { reading.width = w; reading.height = h; }
-        readInk.drawImage(frame, 0, 0, w, h);
-        box = difference(w, h);
-        if (!box) continue;
-        source = reading; quality = .85;
-      }
-      const [x, y, bw, bh] = box;
-      if (canvas.width !== bw || canvas.height !== bh) { canvas.width = bw; canvas.height = bh; }
-      paint.drawImage(source, -x, -y, w, h);
-      const bytes = await (await canvas.convertToBlob({ type: 'image/jpeg', quality })).arrayBuffer();
-      if (channel?.readyState !== 'open') break;
-      channel.send(JSON.stringify({ size: bytes.byteLength, made: performance.now() - from, x, y, w, h }));
-      for (let at = 0; at < bytes.byteLength; at += CHUNK) channel.send(bytes.slice(at, at + CHUNK));
-    }
-  } catch (error) { log(`画像のエラー ${error}`); } finally { busy = false; }
-}
-
 // Lines like a pen's: strokes of half a second with rests between.
-let scribbling = false, pen = [200, 100];
 const lines = $('scribble').getContext('2d');
 (function scribble(now) {
   requestAnimationFrame(scribble);
@@ -137,56 +31,4 @@ const lines = $('scribble').getContext('2d');
   const next = [200 + 180 * Math.sin(now / 90), 100 + 80 * Math.sin(now / 61)];
   lines.lineWidth = 2; lines.beginPath(); lines.moveTo(...pen); lines.lineTo(...next); lines.stroke(); pen = next;
 })(0);
-
-async function connect() {
-  pc?.close();
-  const mine = pc = new RTCPeerConnection();
-  watch(mine);
-  mine.onconnectionstatechange = () => say(`映像の接続: ${mine.connectionState}`);
-  track = stream.getVideoTracks()[0];
-  mode = 'video';
-  sentPixels = drawn = null;
-  steady.contentHint = $('hint').value;
-  channel = mine.createDataChannel('pictures');
-  channel.bufferedAmountLowThreshold = CHUNK - 1;
-  channel.onbufferedamountlow = () => picture();
-  track.contentHint = $('hint').value;
-  const { width, height, displaySurface } = track.getSettings();
-  log(`映す画面 ${displaySurface} ${width}×${height}`);
-  const limit = Number($('width').value);
-  const transceiver = mine.addTransceiver(track, {
-    direction: 'sendonly', streams: [stream],
-    sendEncodings: [{ maxBitrate: 20e6, maxFramerate: 60, scaleResolutionDownBy: limit ? Math.max(1, width / limit) : 1 }],
-  });
-  sender = transceiver.sender;
-  // Encoded by the graphics chip on most PCs, and decoded by it on tablets.
-  const codecs = RTCRtpSender.getCapabilities('video').codecs;
-  const h264 = c => c.mimeType === 'video/H264';
-  transceiver.setCodecPreferences([...codecs.filter(h264), ...codecs.filter(c => !h264(c))]);
-  await mine.setLocalDescription();
-  if (mine.iceGatheringState !== 'complete') await new Promise(done => {
-    mine.addEventListener('icegatheringstatechange', () => mine.iceGatheringState === 'complete' && done());
-    setTimeout(done, 1500);
-  });
-  log(`映像を申し出る。候補 ${paths(withIp(mine.localDescription.sdp, ips?.pc))}`);
-  if (mine === pc && ips) send({ offer: withIp(mine.localDescription.sdp, ips.pc) });
-}
-
-$('start').onclick = async () => {
-  try {
-    stream?.getTracks().forEach(t => t.stop());
-    stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 60, cursor: 'always' }, audio: false });
-    capture(stream.getVideoTracks()[0].clone()).catch(e => log(`取り込みのエラー ${e}`));
-    if (ips) await connect(); else say('映す準備ができました。タブレットを待っています');
-  } catch (error) { log(`映せない ${error}`); say(`映せませんでした: ${error}`); }
-};
-// The tablet shows how the pictures were made as well.
-setInterval(async () => {
-  if (!pc) return;
-  for (const s of (await pc.getStats()).values())
-    if (s.type === 'outbound-rtp') {
-      if (sent++ < 5) log(`送信 ${s.bytesSent}バイト 符号化 ${s.framesEncoded}枚 ${s.encoderImplementation}`);
-      send({ encoder: `${s.encoderImplementation ?? '?'} ${s.framesEncoded ? (s.totalEncodeTime / s.framesEncoded * 1000).toFixed(1) : '?'}ms/枚` });
-    }
-}, 1000);
 </script></html>

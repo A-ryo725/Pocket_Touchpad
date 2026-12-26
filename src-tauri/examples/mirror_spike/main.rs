@@ -3,10 +3,15 @@
 //!
 //! cargo run --example mirror_spike
 //!
-//! The PC's own browser captures and encodes. This only serves the two pages,
-//! passes their messages on and injects the pen.
+//! The PC's page only shows the test pattern. The screen is captured, encoded and
+//! sent from here.
+
+#[cfg_attr(windows, path = "windows/mod.rs")]
+mod source;
+mod stream;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -39,8 +44,6 @@ enum Side {
 
 struct Peer {
     out: UnboundedSender<Message>,
-    /// Of the peer, and the one it reached here.
-    ip: IpAddr,
     id: u64,
 }
 
@@ -135,21 +138,31 @@ async fn ws(
 
 async fn run(mut socket: WebSocket, shared: Arc<Shared>, side: Side, ip: IpAddr) {
     let (out, mut inbox) = unbounded_channel();
+    let tell = out.clone();
     let id = {
         let mut peers = shared.peers.lock().unwrap();
         peers.ids += 1;
         let id = peers.ids;
         // The one before gives way: its inbox closes, which ends its loop.
-        *peers.slot(side) = Some(Peer { out, ip, id });
-        if let (Some(_), Some(tablet)) = (&peers.pc, &peers.tablet) {
-            let ips = format!(
-                r#"{{"ips":{{"pc":"{}","tablet":"{}"}}}}"#,
-                shared.host, tablet.ip
-            );
-            peers.tell(Side::Pc, Message::Text(ips.into()));
-        }
+        *peers.slot(side) = Some(Peer { out, id });
         id
     };
+    let (answers, urgent) = (
+        unbounded_channel::<String>(),
+        Arc::new(AtomicBool::new(true)),
+    );
+    let answer_to = answers.0;
+    if side == Side::Tablet {
+        let (urgent, host) = (urgent.clone(), shared.host.into());
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build();
+            runtime
+                .unwrap()
+                .block_on(stream::run(host, ip, answers.1, tell, urgent));
+        });
+    }
     let (name, other) = match side {
         Side::Pc => ("PCのページ", Side::Tablet),
         Side::Tablet => ("タブレット", Side::Pc),
@@ -168,6 +181,14 @@ async fn run(mut socket: WebSocket, shared: Arc<Shared>, side: Side, ip: IpAddr)
                 match message {
                     Message::Text(ref text) if text.starts_with(r#"{"log":"#) => {
                         println!("[{name}] {}", &text[7..text.len() - 1]);
+                    }
+                    Message::Text(ref text) if text.starts_with(r#"{"answer":"#) => {
+                        if let Ok(value) = serde_json::from_str::<serde_json::Value>(text) {
+                            let _ = answer_to.send(value["answer"].as_str().unwrap_or("").into());
+                        }
+                    }
+                    Message::Text(ref text) if text.starts_with(r#"{"mode":"#) => {
+                        urgent.store(text.contains("now"), Ordering::Relaxed);
                     }
                     Message::Text(_) => shared.peers.lock().unwrap().tell(other, message),
                     // A ping, by its length.
@@ -209,9 +230,6 @@ async fn run(mut socket: WebSocket, shared: Arc<Shared>, side: Side, ip: IpAddr)
     let mut peers = shared.peers.lock().unwrap();
     if peers.slot(side).as_ref().is_some_and(|peer| peer.id == id) {
         *peers.slot(side) = None;
-        if side == Side::Tablet {
-            peers.tell(Side::Pc, Message::Text(r#"{"gone":1}"#.into()));
-        }
     }
     println!("{name}が切断しました");
 }
@@ -231,6 +249,10 @@ fn prepare() {}
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     prepare();
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some("--self-test") {
+        return Ok(source::self_test()?);
+    }
     let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
     let port = listener.local_addr()?.port();
     let ips: Vec<_> = candidates()?.into_iter().map(|c| c.ip).collect();
@@ -254,7 +276,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .light_color(Dense1x2::Dark);
     println!("{}", picture.build());
     println!("タブレット {url}");
-    // Screen capture is allowed on localhost only.
     let pc = format!("http://localhost:{port}/pc?t={}", shared.token);
     println!("PC {pc}");
     println!("このPCのアドレス: {ips:?}（つながらないときは mirror_spike.exe アドレス で起動）");
