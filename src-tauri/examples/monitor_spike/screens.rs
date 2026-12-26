@@ -2,6 +2,8 @@
 //! Windows' display settings keep it. None of them needs an administrator.
 
 use std::mem::size_of;
+use std::thread::sleep;
+use std::time::Duration;
 
 use windows::core::PCWSTR;
 use windows::Win32::Devices::Display::*;
@@ -11,8 +13,8 @@ use windows::Win32::Graphics::Gdi::{
 };
 
 use crate::devices::{self, HARDWARE_ID};
-use crate::logic::{detach_refusal, right_of, Kept, Screen};
-use crate::report::{Failure, Outcome};
+use crate::logic::{changes, detach_refusal, right_of, Kept, Rate, Screen, Setting, Signal};
+use crate::report::{number, Failure, Outcome};
 
 /// The size the trial gives the virtual screen.
 const SIZE: (u32, u32) = (1440, 1080);
@@ -27,7 +29,7 @@ struct Config {
 pub struct Active {
     /// As GDI and DXGI call it: `\\.\DISPLAYn`.
     pub name: String,
-    pub at: Screen,
+    pub setting: Setting,
     pub ours: bool,
 }
 
@@ -81,8 +83,9 @@ fn header<T>(
     }
 }
 
-/// Whether an adapter is the driver's.
-fn is_ours(adapter: LUID) -> bool {
+/// Whether an adapter is the driver's. Not knowing is an error, as "no" would
+/// let the virtual screen pass for one of the owner's.
+fn is_ours(adapter: LUID) -> Outcome<bool> {
     let mut name = DISPLAYCONFIG_ADAPTER_NAME {
         header: header::<DISPLAYCONFIG_ADAPTER_NAME>(
             DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME,
@@ -92,20 +95,20 @@ fn is_ours(adapter: LUID) -> bool {
         ..Default::default()
     };
     // SAFETY: the header says what and how long the structure is.
-    if unsafe { DisplayConfigGetDeviceInfo(&mut name.header) } != 0 {
-        return false;
+    let code = unsafe { DisplayConfigGetDeviceInfo(&mut name.header) };
+    if code != 0 {
+        return Err(Failure::windows("アダプターの名前を読む", code as u32));
     }
-    match devices::is_our_interface(PCWSTR(name.adapterDevicePath.as_ptr())) {
-        Ok(ours) => ours,
-        Err(error) => {
-            let path = String::from_utf16_lossy(&name.adapterDevicePath);
-            println!(
-                "アダプターを調べられませんでした: {} {error}",
-                path.trim_end_matches('\0')
-            );
-            false
-        }
-    }
+    devices::is_our_interface(PCWSTR(name.adapterDevicePath.as_ptr())).map_err(|error| {
+        let path = String::from_utf16_lossy(&name.adapterDevicePath);
+        let what = format!("アダプターを調べる: {}", path.trim_end_matches('\0'));
+        Failure::windows(what, number(&error))
+    })
+}
+
+/// Whether a path leads to a plugged in monitor of the driver's.
+fn leads_to_ours(path: &DISPLAYCONFIG_PATH_INFO) -> Outcome<bool> {
+    Ok(path.targetInfo.targetAvailable.as_bool() && is_ours(path.targetInfo.adapterId)?)
 }
 
 fn gdi_name(path: &DISPLAYCONFIG_PATH_INFO) -> String {
@@ -132,37 +135,69 @@ fn current() -> Outcome<(Config, Vec<Active>)> {
     let screens = config
         .paths
         .iter()
-        .map(|path| {
-            // SAFETY: without virtual modes the union holds the number.
-            let index = unsafe { path.sourceInfo.Anonymous.modeInfoIdx };
-            let mode = config.modes.get(index as usize);
-            let mode = mode.filter(|mode| mode.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE);
-            let at = mode.map_or(
-                Screen {
-                    x: 0,
-                    y: 0,
-                    width: 0,
-                    height: 0,
-                },
-                |mode| {
-                    // SAFETY: the type says it is a source mode.
-                    let source = unsafe { mode.Anonymous.sourceMode };
-                    Screen {
-                        x: source.position.x,
-                        y: source.position.y,
-                        width: source.width,
-                        height: source.height,
-                    }
-                },
-            );
-            Active {
-                name: gdi_name(path),
-                at,
-                ours: is_ours(path.targetInfo.adapterId),
-            }
-        })
-        .collect();
+        .map(|path| active(&config, path))
+        .collect::<Outcome<_>>()?;
     Ok((config, screens))
+}
+
+fn active(config: &Config, path: &DISPLAYCONFIG_PATH_INFO) -> Outcome<Active> {
+    // SAFETY: without virtual modes both unions hold the number.
+    let (source, target) = unsafe {
+        (
+            path.sourceInfo.Anonymous.modeInfoIdx,
+            path.targetInfo.Anonymous.modeInfoIdx,
+        )
+    };
+    let name = gdi_name(path);
+    let mode = |index: u32, kind| {
+        let mode = config.modes.get(index as usize);
+        mode.filter(|mode| mode.infoType == kind)
+    };
+    // Guessed at, it would be taken for the main screen.
+    let Some(source) = mode(source, DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE) else {
+        return Err(Failure::refused(format!(
+            "画面 {name} の位置と大きさを読めませんでした。何もしません。"
+        )));
+    };
+    // SAFETY: the type says it is a source mode.
+    let source = unsafe { source.Anonymous.sourceMode };
+    let signal = mode(target, DISPLAYCONFIG_MODE_INFO_TYPE_TARGET).map(|mode| {
+        // SAFETY: the type says it is a target mode.
+        let info = unsafe { mode.Anonymous.targetMode.targetVideoSignalInfo };
+        Signal {
+            pixel_rate: info.pixelRate,
+            h_sync: rate(info.hSyncFreq),
+            v_sync: rate(info.vSyncFreq),
+            active: (info.activeSize.cx, info.activeSize.cy),
+            total: (info.totalSize.cx, info.totalSize.cy),
+            scan_line: info.scanLineOrdering.0,
+        }
+    });
+    let adapter = path.targetInfo.adapterId;
+    let adapter = (u64::from(adapter.HighPart as u32) << 32) | u64::from(adapter.LowPart);
+    Ok(Active {
+        name,
+        setting: Setting {
+            monitor: (adapter, path.targetInfo.id),
+            at: Screen {
+                x: source.position.x,
+                y: source.position.y,
+                width: source.width,
+                height: source.height,
+            },
+            pixel_format: source.pixelFormat.0,
+            rotation: path.targetInfo.rotation.0,
+            scaling: path.targetInfo.scaling.0,
+            refresh: rate(path.targetInfo.refreshRate),
+            scan_line: path.targetInfo.scanLineOrdering.0,
+            signal,
+        },
+        ours: is_ours(path.targetInfo.adapterId)?,
+    })
+}
+
+fn rate(of: DISPLAYCONFIG_RATIONAL) -> Rate {
+    Rate(of.Numerator, of.Denominator)
 }
 
 /// The virtual screen, if it is part of the desktop.
@@ -171,15 +206,21 @@ pub fn attached() -> Outcome<Option<Active>> {
 }
 
 fn print(screens: &[Active]) {
-    for Active { name, at, ours } in screens {
+    for Active {
+        name,
+        setting,
+        ours,
+    } in screens
+    {
+        let at = setting.at;
         let mark = if *ours {
             "（仮想モニター）"
         } else {
             ""
         };
         println!(
-            "画面 {name}: 位置 ({}, {}) 大きさ {}x{}{mark}",
-            at.x, at.y, at.width, at.height
+            "画面 {name}: 位置 ({}, {}) 大きさ {}x{} {}{mark}",
+            at.x, at.y, at.width, at.height, setting.refresh
         );
     }
 }
@@ -193,9 +234,10 @@ pub fn status() -> Outcome {
         println!("デバイス ({HARDWARE_ID}): {id}");
     }
     let all = query(QDC_ALL_PATHS)?;
-    let found = all.paths.iter().any(|path| {
-        path.targetInfo.targetAvailable.as_bool() && is_ours(path.targetInfo.adapterId)
-    });
+    let mut found = false;
+    for path in &all.paths {
+        found = found || leads_to_ours(path)?;
+    }
     let (_, screens) = current()?;
     print(&screens);
     let ours = screens.iter().find(|screen| screen.ours);
@@ -215,7 +257,8 @@ pub fn status() -> Outcome {
             "いいえ"
         }
     );
-    if let Some(Active { name, at, .. }) = ours {
+    if let Some(Active { name, setting, .. }) = ours {
+        let at = setting.at;
         println!("画面の名前: {name}");
         println!("位置: ({}, {})", at.x, at.y);
         println!("大きさ: {}x{}", at.width, at.height);
@@ -239,34 +282,130 @@ fn apply(what: &str, config: &Config, flags: SET_DISPLAY_CONFIG_FLAGS) -> Outcom
     Ok(())
 }
 
-/// Prints what is there now, and says whether the other screens stayed.
-fn compare(before: &[Active]) -> Outcome<Vec<Active>> {
+/// The owner's screens, or all of them, by name.
+fn named(screens: &[Active], all: bool) -> Vec<(String, Setting)> {
+    screens
+        .iter()
+        .filter(|screen| all || !screen.ours)
+        .map(|screen| (screen.name.clone(), screen.setting))
+        .collect()
+}
+
+/// Says whether the owner's screens are set as they were, which is an error if
+/// not.
+fn others_stayed(before: &[Active], after: &[Active]) -> Outcome {
+    let changed = changes(&named(before, false), &named(after, false));
+    if changed.is_empty() {
+        println!("ほかの画面の設定（位置、大きさ、リフレッシュレート、向き、拡大縮小）: 変わっていません");
+        return Ok(());
+    }
+    println!("ほかの画面の設定: 変わりました");
+    for line in changed {
+        println!("  {line}");
+    }
+    Err(Failure::refused("ほかの画面の設定が変わりました。"))
+}
+
+/// Only for the trial on CI, where Windows changes nothing by itself: lets the
+/// way back be run.
+fn pretend_changed() -> Outcome {
+    if std::env::var_os("MONITOR_SPIKE_TEST_RESTORE").is_none() {
+        return Ok(());
+    }
+    Err(Failure::refused(
+        "試験用の指定 MONITOR_SPIKE_TEST_RESTORE があるので、変わったものとして扱います。",
+    ))
+}
+
+/// Puts the desktop back as it was, without saving, and says how that went.
+/// `saved` is whether the state being left has been saved.
+fn restore(original: &Config, before: &[Active], saved: bool) {
+    println!("--- 元の画面の構成に戻します（保存はしません） ---");
+    match restore_and_compare(original, before) {
+        Ok(left) if left.is_empty() => return println!("元に戻りました。"),
+        Ok(left) => {
+            println!("元に戻りきっていません。");
+            for line in left {
+                println!("  {line}");
+            }
+        }
+        Err(failure) => println!("{failure}\n元に戻ったことを確かめられませんでした。"),
+    }
+    println!("Windowsの設定のディスプレイで確認してください。");
+    if !saved {
+        println!("変わった状態は保存していないので、PCを再起動すれば前の構成に戻ります。");
+    }
+}
+
+fn restore_and_compare(original: &Config, before: &[Active]) -> Outcome<Vec<String>> {
+    apply(
+        "元の構成を当て直す (SetDisplayConfig)",
+        original,
+        Default::default(),
+    )?;
     let (_, after) = current()?;
     print(&after);
-    let others = |screens: &[Active]| {
-        let mut others: Vec<(String, i32, i32, u32, u32)> = screens
-            .iter()
-            .filter(|screen| !screen.ours)
-            .map(|s| (s.name.clone(), s.at.x, s.at.y, s.at.width, s.at.height))
-            .collect();
-        others.sort();
-        others
+    Ok(changes(&named(before, true), &named(&after, true)))
+}
+
+/// What has to hold once the virtual screen was added at `asked`.
+fn check_attached(before: &[Active], asked: Screen) -> Outcome {
+    let (_, after) = current()?;
+    print(&after);
+    others_stayed(before, &after)?;
+    let Some(ours) = after.iter().find(|screen| screen.ours) else {
+        return Err(Failure::refused(
+            "Windowsは成功と返しましたが、仮想モニターがつながっていません。",
+        ));
     };
-    println!(
-        "ほかの画面の位置と大きさ: {}",
-        if others(before) == others(&after) {
-            "変わっていません"
-        } else {
-            "変わりました"
+    if ours.setting.at != asked || ours.setting.rotation != DISPLAYCONFIG_ROTATION_IDENTITY.0 {
+        return Err(Failure::refused(
+            "仮想モニターが、頼んだ場所、大きさ、向きになっていません。",
+        ));
+    }
+    pretend_changed()
+}
+
+/// What has to hold once the virtual screen was taken away. Gives the
+/// configuration that was checked.
+fn check_detached(before: &[Active]) -> Outcome<Config> {
+    let (config, after) = current()?;
+    print(&after);
+    others_stayed(before, &after)?;
+    if after.iter().any(|screen| screen.ours) {
+        return Err(Failure::refused(
+            "Windowsは成功と返しましたが、仮想モニターがつながったままです。",
+        ));
+    }
+    pretend_changed()?;
+    Ok(config)
+}
+
+/// The screens as they are, to compare with after an install.
+pub fn before_install() -> Outcome<Vec<Active>> {
+    let (_, screens) = current()?;
+    print(&screens);
+    Ok(screens)
+}
+
+/// Windows adds a new monitor to the desktop by itself, after a moment.
+pub fn after_install(before: &[Active]) -> Outcome {
+    for _ in 0..20 {
+        // A screen that is just arriving may not be readable yet.
+        if matches!(attached(), Ok(Some(_))) {
+            break;
         }
-    );
-    Ok(after)
+        sleep(Duration::from_millis(500));
+    }
+    let (_, after) = current()?;
+    print(&after);
+    others_stayed(before, &after)
 }
 
 /// Adds the virtual screen on the right. Not saved, so that without this
 /// program Windows goes back to what it was.
 pub fn attach() -> Outcome {
-    let (mut config, screens) = current()?;
+    let (original, screens) = current()?;
     if screens.iter().any(|screen| screen.ours) {
         println!("仮想モニターはすでにつながっています。何も変えていません。");
         print(&screens);
@@ -274,33 +413,40 @@ pub fn attach() -> Outcome {
     }
     let all = query(QDC_ALL_PATHS)?;
     let used = |path: &DISPLAYCONFIG_PATH_INFO| {
-        config.paths.iter().any(|active| {
+        original.paths.iter().any(|active| {
             active.sourceInfo.adapterId == path.sourceInfo.adapterId
                 && active.sourceInfo.id == path.sourceInfo.id
         })
     };
-    let Some(mut path) = all.paths.into_iter().find(|path| {
-        path.targetInfo.targetAvailable.as_bool()
-            && !used(path)
-            && is_ours(path.targetInfo.adapterId)
-    }) else {
+    let mut found = None;
+    for path in all.paths {
+        if !used(&path) && leads_to_ours(&path)? {
+            found = Some(path);
+            break;
+        }
+    }
+    let Some(mut path) = found else {
         return Err(Failure::refused(
             "仮想モニターが見つかりません。先に install してください。",
         ));
     };
-    let places: Vec<Screen> = screens.iter().map(|screen| screen.at).collect();
+    let places: Vec<Screen> = screens.iter().map(|screen| screen.setting.at).collect();
     let (x, y) = right_of(&places);
     println!("加える場所: ({x}, {y}) 大きさ {}x{}", SIZE.0, SIZE.1);
 
+    let mut wanted = Config {
+        paths: original.paths.clone(),
+        modes: original.modes.clone(),
+    };
     path.flags = DISPLAYCONFIG_PATH_ACTIVE;
-    path.sourceInfo.Anonymous.modeInfoIdx = config.modes.len() as u32;
+    path.sourceInfo.Anonymous.modeInfoIdx = wanted.modes.len() as u32;
     // Windows chooses how the monitor shows it.
     path.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
     path.targetInfo.rotation = DISPLAYCONFIG_ROTATION_IDENTITY;
     path.targetInfo.scaling = DISPLAYCONFIG_SCALING_PREFERRED;
     path.targetInfo.refreshRate = Default::default();
     path.targetInfo.scanLineOrdering = Default::default();
-    config.modes.push(DISPLAYCONFIG_MODE_INFO {
+    wanted.modes.push(DISPLAYCONFIG_MODE_INFO {
         infoType: DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE,
         id: path.sourceInfo.id,
         adapterId: path.sourceInfo.adapterId,
@@ -313,23 +459,31 @@ pub fn attach() -> Outcome {
             },
         },
     });
-    config.paths.push(path);
-    apply(
-        "仮想モニターを加える (SetDisplayConfig)",
-        &config,
-        SDC_ALLOW_CHANGES,
-    )?;
-    if !compare(&screens)?.iter().any(|screen| screen.ours) {
-        return Err(Failure::refused(
-            "Windowsは成功と返しましたが、仮想モニターがつながっていません。",
-        ));
+    wanted.paths.push(path);
+    // Exactly as given first: allowed to make changes, Windows may also change
+    // the owner's screens.
+    let what = "仮想モニターを加える (SetDisplayConfig)";
+    if let Err(rejected) = apply(what, &wanted, Default::default()) {
+        println!("{rejected}");
+        println!("そのままでは受け付けられないので、調整を許して (SDC_ALLOW_CHANGES) もう一度試します。ほかの画面が変わった場合は元に戻します。");
+        apply(what, &wanted, SDC_ALLOW_CHANGES)?;
     }
-    Ok(())
+    let asked = Screen {
+        x,
+        y,
+        width: SIZE.0,
+        height: SIZE.1,
+    };
+    check_attached(&screens, asked).inspect_err(|failure| {
+        println!("{failure}");
+        restore(&original, &screens, false);
+    })
 }
 
-/// Takes the virtual screen away, and saves that, so that it stays away.
+/// Takes the virtual screen away, and saves that, so that it stays away. Saved
+/// only once it is seen that nothing else changed.
 pub fn detach() -> Outcome {
-    let (config, screens) = current()?;
+    let (original, screens) = current()?;
     if !screens.iter().any(|screen| screen.ours) {
         println!("仮想モニターはすでに外れています。何も変えていません。");
         print(&screens);
@@ -338,17 +492,18 @@ pub fn detach() -> Outcome {
     let staying: Vec<(i32, i32)> = screens
         .iter()
         .filter(|screen| !screen.ours)
-        .map(|screen| (screen.at.x, screen.at.y))
+        .map(|screen| (screen.setting.at.x, screen.setting.at.y))
         .collect();
     if let Some(why) = detach_refusal(&staying) {
         return Err(Failure::refused(why));
     }
     let mut kept = Kept::new();
     let mut paths = Vec::new();
-    for (mut path, screen) in config.paths.into_iter().zip(&screens) {
+    for (path, screen) in original.paths.iter().zip(&screens) {
         if screen.ours {
             continue;
         }
+        let mut path = *path;
         // SAFETY: without virtual modes both unions hold the number.
         let (source, target) = unsafe {
             (
@@ -356,23 +511,33 @@ pub fn detach() -> Outcome {
                 path.targetInfo.Anonymous.modeInfoIdx,
             )
         };
-        path.sourceInfo.Anonymous.modeInfoIdx = kept.take(&config.modes, source);
-        path.targetInfo.Anonymous.modeInfoIdx = kept.take(&config.modes, target);
+        path.sourceInfo.Anonymous.modeInfoIdx = kept.take(&original.modes, source);
+        path.targetInfo.Anonymous.modeInfoIdx = kept.take(&original.modes, target);
         paths.push(path);
     }
     let without = Config {
         paths,
         modes: kept.modes,
     };
+    let what = "仮想モニターを外す (SetDisplayConfig、まだ保存しない)";
+    apply(what, &without, Default::default()).inspect_err(|_| {
+        println!("Windowsが受け付けませんでした。仮想モニターがほかの画面の間にある場合は、Windowsの設定のディスプレイで一番端に動かしてから、もう一度 detach してください。");
+    })?;
+    let checked = check_detached(&screens).inspect_err(|failure| {
+        println!("{failure}");
+        restore(&original, &screens, false);
+    })?;
     apply(
-        "仮想モニターを外して保存する (SetDisplayConfig)",
-        &without,
+        "外した状態を保存する (SetDisplayConfig)",
+        &checked,
         SDC_SAVE_TO_DATABASE,
-    )?;
-    if compare(&screens)?.iter().any(|screen| screen.ours) {
-        return Err(Failure::refused(
-            "Windowsは成功と返しましたが、仮想モニターがつながったままです。",
-        ));
-    }
-    Ok(())
+    )
+    .inspect_err(|_| {
+        println!("仮想モニターは外れていますが、保存はできていません。");
+    })?;
+    check_detached(&screens).map(drop).inspect_err(|failure| {
+        println!("{failure}");
+        restore(&original, &screens, true);
+        println!("保存した構成が変わっている可能性があります。Windowsの設定のディスプレイで確認してください。");
+    })
 }

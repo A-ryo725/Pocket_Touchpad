@@ -25,7 +25,11 @@ fn main() {
     };
 
     // SAFETY: a plain value. Without it Windows scales the positions it tells.
-    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let aware =
+        unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    if let Err(error) = &aware {
+        println!("画面の拡大率への対応を設定できませんでした: {error}");
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let command: fn() -> report::Outcome =
         match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
@@ -34,7 +38,12 @@ fn main() {
             ["status"] => screens::status,
             ["attach"] => screens::attach,
             ["detach"] => screens::detach,
-            ["touch"] => touch::touch,
+            ["touch"] if aware.is_ok() => touch::touch,
+            ["touch"] => || {
+                Err(report::Failure::refused(
+                    "タッチの位置がずれるおそれがあるので、touch はしません。",
+                ))
+            },
             _ => {
                 println!("使い方: monitor_spike <install|uninstall|status|attach|detach|touch>");
                 println!("  install と uninstall は、管理者のターミナルで実行します。");

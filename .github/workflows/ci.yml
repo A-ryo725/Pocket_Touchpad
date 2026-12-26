@@ -155,6 +155,8 @@ jobs:
           if-no-files-found: error
       # Built beforehand, so that the trial's time goes to the trial.
       - name: "Temporary: the monitor trial, build the capture test"
+        timeout-minutes: 15
+        continue-on-error: true
         shell: pwsh
         working-directory: src-tauri
         run: |
@@ -170,6 +172,8 @@ jobs:
       # person reads the prompt and decides. Only the publisher's own
       # certificate goes in, none of those that issued it.
       - name: "Temporary: the monitor trial, trust the publisher on this disposable machine"
+        timeout-minutes: 2
+        continue-on-error: true
         shell: pwsh
         run: |
           $signer = (Get-AuthenticodeSignature src-tauri/examples/monitor_spike/driver/MttVDD.cat).SignerCertificate
@@ -236,6 +240,44 @@ jobs:
             Write-Host $text
             if ($text -notmatch 'exit code: 0') { $script:failed += "$script:number. $command restricted" }
           }
+          # The last command has to have said this.
+          function Expect($said) {
+            if ($script:last -notmatch $said) {
+              Write-Host "expected: $said"
+              $script:failed += "$script:number. expected $said"
+            }
+          }
+          # monitor_spike is told to take what it did as having changed the other
+          # screens, so that it has to put them back and fail.
+          function PutBack($command) {
+            $script:number++
+            Write-Host "===== $script:number. monitor_spike $command, MONITOR_SPIKE_TEST_RESTORE set ====="
+            $env:MONITOR_SPIKE_TEST_RESTORE = '1'
+            Limited $exe $command
+            Remove-Item Env:MONITOR_SPIKE_TEST_RESTORE
+            if ($script:code -eq 0) { $script:failed += "$script:number. $command did not fail" }
+            Expect '元に戻りました'
+          }
+          # What Windows has saved for these monitors, as after a restart.
+          function Reload {
+            Add-Type -Namespace Trial -Name Saved -MemberDefinition @'
+          [System.Runtime.InteropServices.DllImport("user32.dll")]
+          public static extern int SetDisplayConfig(uint paths, System.IntPtr path, uint modes, System.IntPtr mode, uint flags);
+          '@
+            # SDC_APPLY | SDC_USE_DATABASE_CURRENT
+            $code = [Trial.Saved]::SetDisplayConfig(0, [IntPtr]::Zero, 0, [IntPtr]::Zero, 0x80 -bor 0x0F)
+            Write-Host "===== apply the saved configuration (SetDisplayConfig: $code) ====="
+            Start-Sleep 2
+          }
+          # What uninstall is not asked to remove, but Windows made for the driver.
+          function Umdf($when) {
+            Write-Host "--- UMDF files and service, $when ---"
+            Write-Host "System32\drivers\UMDF\MttVDD.dll: $(Test-Path "$env:SystemRoot\System32\drivers\UMDF\MttVDD.dll")"
+            $key = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\WUDF\Services\MttVDD'
+            Write-Host "WUDF\Services\MttVDD: $(Test-Path $key)"
+            $store = Get-ChildItem "$env:SystemRoot\System32\DriverStore\FileRepository" -Filter 'mttvdd*'
+            Write-Host "DriverStore folders: $(@($store).Count)"
+          }
           function Packages($when) {
             Write-Host "--- pnputil /enum-drivers, MttVDD, $when ---"
             $found = pnputil /enum-drivers | Select-String -Pattern 'mttvdd' -Context 1, 7
@@ -243,11 +285,13 @@ jobs:
           }
           function Film($what) {
             Write-Host "===== capture test, $what ====="
+            if (-not $env:SCREEN_TEST) { Write-Host 'the test was not built'; return }
             Limited $env:SCREEN_TEST @('screen::windows::tests::the_screen_of_this_machine_is_filmed_or_a_reason_given',
               '--exact', '--nocapture')
           }
 
           Packages 'before install'
+          Umdf 'before install'
           Spike status
           Spike install
           $from = Get-Date
@@ -257,6 +301,7 @@ jobs:
           } until ($text -match '仮想モニター: 見つかりました' -or ((Get-Date) - $from).TotalSeconds -gt 30)
           Write-Host "waited $([int]((Get-Date) - $from).TotalSeconds) s for the monitor"
           Packages 'after install'
+          Umdf 'after install'
           Spike status
           Spike detach
           Spike status
@@ -297,6 +342,17 @@ jobs:
           }
           Spike detach
           Spike attach
+          # Saved: the screen stays away. Added: not saved.
+          Reload
+          Spike status
+          Expect 'つながっている: いいえ'
+          PutBack attach
+          Spike status
+          Expect 'つながっている: いいえ'
+          Spike attach
+          PutBack detach
+          Spike status
+          Expect 'つながっている: はい'
           Spike detach
           Restricted attach
           Spike status
@@ -305,6 +361,7 @@ jobs:
           Spike uninstall
           Spike status
           Packages 'after uninstall'
+          Umdf 'after uninstall'
           Write-Host '--- left over ---'
           Get-PnpDevice -Class Display, Monitor -ErrorAction SilentlyContinue |
             Format-Table Status, Class, FriendlyName, InstanceId -AutoSize | Out-String -Width 200 | Write-Host

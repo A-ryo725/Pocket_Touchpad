@@ -55,7 +55,7 @@ pub fn touch() -> Outcome {
             "仮想モニターがつながっていません。先に attach してください。",
         ));
     };
-    let at = screen.at;
+    let at = screen.setting.at;
     // SAFETY: only reads values.
     let origin = unsafe {
         (

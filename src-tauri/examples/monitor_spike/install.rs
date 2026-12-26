@@ -21,6 +21,7 @@ use windows::Win32::UI::Shell::{
 use crate::devices::{self, HARDWARE_ID};
 use crate::logic::Marker;
 use crate::report::{is_admin, step, Failure, Outcome};
+use crate::screens;
 
 const INF: &[u8] = include_bytes!("driver/MttVDD.inf");
 
@@ -79,6 +80,10 @@ pub fn install() -> Outcome {
             )));
         }
     }
+    println!("--- 入れる前の画面 ---");
+    let screens = screens::before_install()
+        .inspect_err(|failure| println!("{failure}"))
+        .ok();
     let marker = Marker {
         device: None,
         before: copies_of_the_inf()?,
@@ -93,7 +98,16 @@ pub fn install() -> Outcome {
             println!("{failure}");
         }
         println!("--- 元に戻す処理はここまで ---");
-    })
+    })?;
+    // The driver is in, whatever the screens say.
+    if let Some(before) = screens {
+        println!("--- 入れたあとの画面 ---");
+        if let Err(failure) = screens::after_install(&before) {
+            println!("{failure}");
+            println!("Windowsの設定のディスプレイで確認してください。");
+        }
+    }
+    Ok(())
 }
 
 fn put_in(folder: &Path, mut marker: Marker) -> Outcome {
@@ -109,6 +123,8 @@ fn put_in(folder: &Path, mut marker: Marker) -> Outcome {
         write_marker(&folder.join(MARKER), &marker)
     })?;
     println!("ドライバを入れます。確認の画面が出たら、内容を読んで選んでください。");
+    println!("「常に信頼する」のチェックは入れないでください（入っていたら外してください）。");
+    println!("終わるまで、このウィンドウは閉じないでください。閉じてしまった場合は、先に確認の画面で「インストールしない」を選んでから、monitor_spike uninstall を実行してください。");
     let inf = HSTRING::from(folder.join("MttVDD.inf").as_os_str());
     let mut reboot = BOOL(0);
     // SAFETY: the strings end in a zero and outlive the call.
@@ -143,7 +159,12 @@ pub fn uninstall() -> Outcome {
         )));
     };
     let marker = Marker::from_text(&text);
-    // Everything is tried, so that one failure does not leave the rest.
+    let mut restart = false;
+    // While the device is there, its settings and files are still in use.
+    remove_device(&marker, &mut restart).inspect_err(|_| {
+        println!("デバイスを削除できなかったので、VDDPATH とファイルは残します。PCを再起動してから、もう一度 uninstall を実行してください。");
+    })?;
+    // Everything else is tried, so that one failure does not leave the rest.
     let mut failed = None;
     let mut keep = |result: Outcome| {
         if let Err(failure) = result {
@@ -151,17 +172,21 @@ pub fn uninstall() -> Outcome {
             failed.get_or_insert(failure);
         }
     };
-    keep(remove_device(&marker));
     keep(remove_packages(&marker));
     keep(remove_registry_path(&folder));
-    match failed {
+    let result = match failed {
         // The marker stays, so that it can be run again.
         Some(failure) => Err(failure),
         None => remove_files(&folder),
-    }
+    };
+    result.inspect_err(|_| {
+        if restart {
+            println!("PCを再起動してから、もう一度 uninstall を実行してください。");
+        }
+    })
 }
 
-fn remove_device(marker: &Marker) -> Outcome {
+fn remove_device(marker: &Marker, restart: &mut bool) -> Outcome {
     let (list, found) = devices::ours()?;
     for (data, id) in &found {
         if !marker
@@ -178,6 +203,7 @@ fn remove_device(marker: &Marker) -> Outcome {
             unsafe { DiUninstallDevice(HWND::default(), list.0, data, 0, Some(&mut reboot)) };
         step(&format!("デバイスを削除する: {id}"), removed)?;
         say_whether_to_restart(reboot);
+        *restart |= reboot.as_bool();
     }
     Ok(())
 }

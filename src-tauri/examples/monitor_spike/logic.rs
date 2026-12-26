@@ -1,5 +1,7 @@
 //! What of the trial needs no Windows, so that it can be tested anywhere.
 
+use std::fmt;
+
 /// Where a screen is on the desktop, in pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Screen {
@@ -47,6 +49,132 @@ pub fn detach_refusal(staying: &[(i32, i32)]) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// A frequency as Windows tells it, equal to any other way of writing it.
+#[derive(Clone, Copy, Debug)]
+pub struct Rate(pub u32, pub u32);
+
+impl PartialEq for Rate {
+    fn eq(&self, other: &Self) -> bool {
+        match (self.1, other.1) {
+            (0, _) | (_, 0) => (self.0, self.1) == (other.0, other.1),
+            _ => u64::from(self.0) * u64::from(other.1) == u64::from(other.0) * u64::from(self.1),
+        }
+    }
+}
+
+impl fmt::Display for Rate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.1 {
+            0 => write!(f, "指定なし"),
+            _ => write!(f, "{:.3}Hz", f64::from(self.0) / f64::from(self.1)),
+        }
+    }
+}
+
+/// The signal that goes to a monitor, from its target mode.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Signal {
+    pub pixel_rate: u64,
+    pub h_sync: Rate,
+    pub v_sync: Rate,
+    pub active: (u32, u32),
+    pub total: (u32, u32),
+    pub scan_line: i32,
+}
+
+/// How a screen is set: what of the owner's screens must not change.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Setting {
+    /// Which monitor it is: the adapter and the target.
+    pub monitor: (u64, u32),
+    pub at: Screen,
+    pub pixel_format: i32,
+    pub rotation: i32,
+    pub scaling: i32,
+    pub refresh: Rate,
+    pub scan_line: i32,
+    pub signal: Option<Signal>,
+}
+
+/// What became different between two lists of screens and their names, one line
+/// for each screen. Nothing if all are set as they were.
+pub fn changes(before: &[(String, Setting)], after: &[(String, Setting)]) -> Vec<String> {
+    let find = |screens: &[(String, Setting)], monitor| {
+        screens
+            .iter()
+            .find(|(_, setting)| setting.monitor == monitor)
+            .map(|&(_, setting)| setting)
+    };
+    let new = after
+        .iter()
+        .filter(|(_, now)| find(before, now.monitor).is_none())
+        .map(|(name, _)| format!("画面 {name}: 増えました"));
+    before
+        .iter()
+        .filter_map(|(name, was)| {
+            let Some(now) = find(after, was.monitor) else {
+                return Some(format!("画面 {name}: なくなりました"));
+            };
+            let what = differences(was, &now);
+            (!what.is_empty()).then(|| format!("画面 {name}: {}", what.join("、")))
+        })
+        .chain(new)
+        .collect()
+}
+
+fn differences(was: &Setting, now: &Setting) -> Vec<String> {
+    let place = |s: Screen| format!("({}, {}) {}x{}", s.x, s.y, s.width, s.height);
+    let mut what = Vec::new();
+    let mut note = |changed: bool, name: &str, was: String, now: String| {
+        if changed {
+            what.push(format!("{name} {was} → {now}"));
+        }
+    };
+    note(
+        was.at != now.at,
+        "位置と大きさ",
+        place(was.at),
+        place(now.at),
+    );
+    note(
+        was.refresh != now.refresh,
+        "リフレッシュレート",
+        was.refresh.to_string(),
+        now.refresh.to_string(),
+    );
+    note(
+        was.rotation != now.rotation,
+        "向き",
+        was.rotation.to_string(),
+        now.rotation.to_string(),
+    );
+    note(
+        was.scaling != now.scaling,
+        "拡大縮小",
+        was.scaling.to_string(),
+        now.scaling.to_string(),
+    );
+    note(
+        was.pixel_format != now.pixel_format,
+        "色の形式",
+        was.pixel_format.to_string(),
+        now.pixel_format.to_string(),
+    );
+    note(
+        was.scan_line != now.scan_line,
+        "走査方式",
+        was.scan_line.to_string(),
+        now.scan_line.to_string(),
+    );
+    note(
+        was.signal != now.signal,
+        "画面への信号",
+        format!("{:?}", was.signal),
+        format!("{:?}", now.signal),
+    );
+    what
 }
 
 /// The modes that are still referred to, renumbered.
@@ -158,6 +286,70 @@ mod tests {
         assert!(detach_refusal(&[]).is_some());
         assert!(detach_refusal(&[(-1920, 0)]).is_some());
         assert_eq!(detach_refusal(&[(-1920, 0), (0, 0)]), None);
+    }
+
+    fn main_screen() -> (String, Setting) {
+        let signal = Signal {
+            pixel_rate: 325_080_000,
+            h_sync: Rate(157_500, 1),
+            v_sync: Rate(144, 1),
+            active: (1920, 1080),
+            total: (2000, 1125),
+            scan_line: 1,
+        };
+        let setting = Setting {
+            monitor: (7, 0),
+            at: screen(0, 0, 1920, 1080),
+            pixel_format: 4,
+            rotation: 1,
+            scaling: 1,
+            refresh: Rate(144, 1),
+            scan_line: 1,
+            signal: Some(signal),
+        };
+        ("A".into(), setting)
+    }
+
+    fn after_changing(change: impl FnOnce(&mut Setting)) -> Vec<String> {
+        let mut now = main_screen();
+        change(&mut now.1);
+        changes(&[main_screen()], &[now])
+    }
+
+    fn assert_one_change(change: impl FnOnce(&mut Setting), of: &str) {
+        let found = after_changing(change);
+        assert!(found.len() == 1 && found[0].contains(of), "{of}: {found:?}");
+    }
+
+    #[test]
+    fn a_screen_set_as_before_is_no_change() {
+        assert_eq!(after_changing(|_| {}), [""; 0]);
+        assert_eq!(after_changing(|s| s.refresh = Rate(144_000, 1000)), [""; 0]);
+    }
+
+    #[test]
+    fn another_refresh_rate_rotation_or_position_is_each_a_change() {
+        assert_one_change(|s| s.refresh = Rate(60, 1), "リフレッシュレート");
+        assert_one_change(|s| s.rotation = 2, "向き");
+        assert_one_change(|s| s.at.x = -1920, "位置と大きさ");
+        assert_one_change(|s| s.at.height = 1200, "位置と大きさ");
+        assert_one_change(|s| s.scaling = 3, "拡大縮小");
+        assert_one_change(|s| s.pixel_format = 3, "色の形式");
+        assert_one_change(|s| s.scan_line = 2, "走査方式");
+        assert_one_change(|s| s.signal = None, "画面への信号");
+        assert_one_change(
+            |s| s.signal.as_mut().unwrap().v_sync = Rate(60_000, 1001),
+            "画面への信号",
+        );
+    }
+
+    #[test]
+    fn a_screen_that_came_or_went_is_a_change() {
+        let mut other = main_screen();
+        (other.0, other.1.monitor) = ("B".into(), (7, 1));
+        let both = [main_screen(), other];
+        assert_eq!(changes(&both, &both[..1]), ["画面 B: なくなりました"]);
+        assert_eq!(changes(&both[..1], &both), ["画面 B: 増えました"]);
     }
 
     #[test]
