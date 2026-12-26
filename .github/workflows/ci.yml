@@ -70,6 +70,12 @@ jobs:
         working-directory: src-tauri
       - run: cargo clippy --locked --all-targets -- -D warnings
         working-directory: src-tauri
+      # Temporary: the screen trial, which `cargo test` has built.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mirror_spike
+          path: src-tauri/target/debug/examples/mirror_spike.exe
+          if-no-files-found: error
 
   app:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository

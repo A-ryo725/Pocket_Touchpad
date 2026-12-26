@@ -1,0 +1,71 @@
+<!doctype html><html lang="ja"><meta charset="utf-8"><title>画面表示の試作（PC側）</title>
+<style>
+body{margin:0;padding:24px;font:16px/1.7 system-ui;background:#f4f4f4;color:#222}
+button,select{font:inherit;padding:6px 14px}
+#patch{width:60vw;height:40vh;margin-top:16px;background:#222}
+</style>
+<h1>画面表示の試作</h1>
+<p>1. タブレットで、黒いウィンドウのQRコードを読み取る。<br>
+2. 「画面を映す」を押し、<b>画面全体</b>のメインの画面を選ぶ。<br>
+3. タブレットで「遅れを測る」を押す。測る間は、下の四角を隠さない。</p>
+<p>優先: <select id="hint"><option value="motion">なめらかさ</option><option value="detail">文字のきれいさ</option></select>
+大きさ: <select id="width"><option value="0">そのまま</option><option value="1920">横1920まで</option><option value="1280">横1280まで</option></select>
+<button id="start">画面を映す</button></p>
+<p id="info">接続中…</p>
+<div id="patch"></div>
+<script>
+const $ = id => document.getElementById(id);
+const ws = new WebSocket(`ws://${location.host}/ws/pc${location.search}`);
+const send = message => ws.readyState === 1 && ws.send(JSON.stringify(message));
+let ips = null, stream = null, pc = null, bright = false;
+const say = text => { $('info').textContent = text; };
+// Browsers hide addresses behind names that the other side may not resolve.
+const withIp = (sdp, ip) => sdp.replace(/[0-9a-f-]{36}\.local/g, ip);
+
+ws.onclose = () => say('試作ソフトとの接続が切れました');
+ws.onopen = () => say('タブレットを待っています');
+ws.onmessage = async ({ data }) => {
+  const m = JSON.parse(data);
+  if (m.ips) { ips = m.ips; say('タブレットが接続しました'); if (stream) await connect(); }
+  if (m.gone) { ips = null; pc?.close(); pc = null; say('タブレットを待っています'); }
+  if (m.answer && pc) await pc.setRemoteDescription({ type: 'answer', sdp: withIp(m.answer, ips.tablet) });
+  if (m.flip) { bright = !bright; $('patch').style.background = bright ? '#ddd' : '#222'; }
+};
+
+async function connect() {
+  pc?.close();
+  const mine = pc = new RTCPeerConnection();
+  mine.onconnectionstatechange = () => say(`映像の接続: ${mine.connectionState}`);
+  const [track] = stream.getVideoTracks();
+  track.contentHint = $('hint').value;
+  const { width } = track.getSettings(), limit = Number($('width').value);
+  const transceiver = mine.addTransceiver(track, {
+    direction: 'sendonly', streams: [stream],
+    sendEncodings: [{ maxBitrate: 20e6, maxFramerate: 60, scaleResolutionDownBy: limit ? Math.max(1, width / limit) : 1 }],
+  });
+  // Encoded by the graphics chip on most PCs, and decoded by it on tablets.
+  const codecs = RTCRtpSender.getCapabilities('video').codecs;
+  const h264 = c => c.mimeType === 'video/H264';
+  transceiver.setCodecPreferences([...codecs.filter(h264), ...codecs.filter(c => !h264(c))]);
+  await mine.setLocalDescription();
+  if (mine.iceGatheringState !== 'complete') await new Promise(done => {
+    mine.addEventListener('icegatheringstatechange', () => mine.iceGatheringState === 'complete' && done());
+    setTimeout(done, 1500);
+  });
+  if (mine === pc && ips) send({ offer: withIp(mine.localDescription.sdp, ips.pc) });
+}
+
+$('start').onclick = async () => {
+  try {
+    stream?.getTracks().forEach(t => t.stop());
+    stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 60, cursor: 'always' }, audio: false });
+    if (ips) await connect(); else say('映す準備ができました。タブレットを待っています');
+  } catch (error) { say(`映せませんでした: ${error}`); }
+};
+// The tablet shows how the pictures were made as well.
+setInterval(async () => {
+  if (!pc) return;
+  for (const s of (await pc.getStats()).values())
+    if (s.type === 'outbound-rtp') send({ encoder: `${s.encoderImplementation ?? '?'} ${s.framesEncoded ? (s.totalEncodeTime / s.framesEncoded * 1000).toFixed(1) : '?'}ms/枚` });
+}, 1000);
+</script></html>
