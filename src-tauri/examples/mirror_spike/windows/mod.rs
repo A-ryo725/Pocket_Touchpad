@@ -87,7 +87,7 @@ fn mirror(
             continue;
         }
         let from = Instant::now();
-        let texture = screen.convert()?;
+        let texture = screen.convert();
         // Of a picture shown before, the time is now: it is a new one to the tablet.
         let at = if dirty { changed } else { from };
         if key {
@@ -123,13 +123,14 @@ pub fn self_test() -> Result<()> {
     let size = (1920, 1080);
     let mut encoder = Encoder::new(&gpu, size)?;
     println!("{}", encoder.name);
+    let mut pattern = capture::Pattern::new(&gpu, size)?;
     let mut file = Vec::new();
     let mut empty = 0;
-    for i in 0..120 {
-        let texture = capture::pattern(&gpu, size, i)?;
+    for i in 0..60 {
+        let texture = pattern.draw(i);
         let from = Instant::now();
-        let units = encoder.encode(&texture, i % 60 == 0)?;
-        if i % 20 == 0 {
+        let units = encoder.encode(&texture, i % 30 == 0)?;
+        if i % 10 == 0 {
             println!(
                 "{i}: {:?} {:?}",
                 from.elapsed(),
@@ -149,7 +150,7 @@ pub fn self_test() -> Result<()> {
         for _ in 0..30 {
             screen.next(Duration::from_millis(16))?;
             if screen.ready {
-                let texture = screen.convert()?;
+                let texture = screen.convert();
                 encoder
                     .encode(&texture, false)?
                     .iter()

@@ -1,12 +1,13 @@
 //! The main screen, from the GPU it hangs on, as NV12 textures.
 
-use std::mem::ManuallyDrop;
 use std::time::Duration;
 
-use windows::core::{Interface, Result};
-use windows::Win32::Foundation::{E_FAIL, HMODULE, RECT};
+use windows::core::{s, Interface, Result, PCSTR};
+use windows::Win32::Foundation::{E_FAIL, HMODULE};
+use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::{
-    D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP,
+    D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN,
+    D3D_DRIVER_TYPE_WARP,
 };
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
@@ -131,113 +132,165 @@ impl Gpu {
     }
 }
 
-/// Turns BGRA of one size into NV12 of another.
+const SHADERS: &str = r"
+Texture2D<float4> image : register(t0);
+SamplerState smooth : register(s0);
+struct Point { float4 at : SV_Position; float2 uv : TEXCOORD; };
+Point whole(uint id : SV_VertexID) {
+    Point p;
+    p.uv = float2((id << 1) & 2, id & 2);
+    p.at = float4(p.uv * float2(2, -2) + float2(-1, 1), 0, 1);
+    return p;
+}
+// BT.709, 16 to 235.
+float luma(Point p) : SV_Target {
+    float3 c = image.Sample(smooth, p.uv).rgb;
+    return (16 + 219 * dot(c, float3(0.2126, 0.7152, 0.0722))) / 255;
+}
+float2 chroma(Point p) : SV_Target {
+    float3 c = image.Sample(smooth, p.uv).rgb;
+    float y = dot(c, float3(0.2126, 0.7152, 0.0722));
+    return (128 + 224 * float2((c.b - y) / 1.8556, (c.r - y) / 1.5748)) / 255;
+}";
+
+struct Output {
+    texture: ID3D11Texture2D,
+    luma: ID3D11RenderTargetView,
+    chroma: ID3D11RenderTargetView,
+}
+
+/// Turns BGRA of one size into NV12 of another, by shaders: unlike the video
+/// processor these need no video hardware, so they can be tested anywhere.
 struct Converter {
-    context: ID3D11VideoContext,
-    processor: ID3D11VideoProcessor,
-    input: ID3D11VideoProcessorInputView,
+    context: ID3D11DeviceContext,
+    input: ID3D11ShaderResourceView,
+    vertex: ID3D11VertexShader,
+    luma: ID3D11PixelShader,
+    chroma: ID3D11PixelShader,
+    sampler: ID3D11SamplerState,
     /// Several, as an encoder may hold on to the last.
-    outputs: Vec<(ID3D11Texture2D, ID3D11VideoProcessorOutputView)>,
+    outputs: Vec<Output>,
     next: usize,
+    size: (u32, u32),
+}
+
+fn compile(entry: PCSTR, target: PCSTR) -> Result<Vec<u8>> {
+    let mut code = None;
+    // SAFETY: the text outlives the call, and the blob is read while alive.
+    unsafe {
+        D3DCompile(
+            SHADERS.as_ptr().cast(),
+            SHADERS.len(),
+            None,
+            None,
+            None,
+            entry,
+            target,
+            0,
+            0,
+            &mut code,
+            None,
+        )?;
+        let code = code.unwrap();
+        let bytes =
+            std::slice::from_raw_parts(code.GetBufferPointer().cast::<u8>(), code.GetBufferSize());
+        Ok(bytes.to_vec())
+    }
 }
 
 impl Converter {
-    fn new(gpu: &Gpu, source: &ID3D11Texture2D, from: (u32, u32), to: (u32, u32)) -> Result<Self> {
-        let device: ID3D11VideoDevice = gpu.device.cast()?;
-        let context: ID3D11VideoContext = gpu.context.cast()?;
-        let rate = DXGI_RATIONAL {
-            Numerator: 60,
-            Denominator: 1,
-        };
-        let content = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
-            InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
-            InputFrameRate: rate,
-            InputWidth: from.0,
-            InputHeight: from.1,
-            OutputFrameRate: rate,
-            OutputWidth: to.0,
-            OutputHeight: to.1,
-            Usage: D3D11_VIDEO_USAGE_OPTIMAL_SPEED,
-        };
-        // SAFETY: the descriptions outlive the calls, and the views match their textures.
+    fn new(gpu: &Gpu, source: &ID3D11Texture2D, size: (u32, u32)) -> Result<Self> {
+        let device = &gpu.device;
+        let (mut input, mut vertex, mut luma, mut chroma, mut sampler) =
+            (None, None, None, None, None);
+        // SAFETY: the pointers outlive the calls, and the views match their textures.
         unsafe {
-            let kinds = device.CreateVideoProcessorEnumerator(&content)?;
-            let processor = device.CreateVideoProcessor(&kinds, 0)?;
-            let mut input = None;
-            device.CreateVideoProcessorInputView(
-                source,
-                &kinds,
-                &D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
-                    FourCC: 0,
-                    ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
-                    ..Default::default()
-                },
-                Some(&mut input),
-            )?;
+            device.CreateShaderResourceView(source, None, Some(&mut input))?;
+            let code = compile(s!("whole"), s!("vs_4_0"))?;
+            device.CreateVertexShader(&code, None, Some(&mut vertex))?;
+            let code = compile(s!("luma"), s!("ps_4_0"))?;
+            device.CreatePixelShader(&code, None, Some(&mut luma))?;
+            let code = compile(s!("chroma"), s!("ps_4_0"))?;
+            device.CreatePixelShader(&code, None, Some(&mut chroma))?;
+            let desc = D3D11_SAMPLER_DESC {
+                Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+                AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
+                AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
+                AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+                MaxLOD: f32::MAX,
+                ..Default::default()
+            };
+            device.CreateSamplerState(&desc, Some(&mut sampler))?;
             let mut outputs = Vec::new();
             for _ in 0..4 {
                 let texture = gpu.texture(
-                    to,
+                    size,
                     DXGI_FORMAT_NV12,
                     D3D11_USAGE_DEFAULT,
                     D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
                     false,
                 )?;
-                let mut view = None;
-                device.CreateVideoProcessorOutputView(
-                    &texture,
-                    &kinds,
-                    &D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
-                        ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
+                // The format picks the plane.
+                let plane = |format| -> Result<ID3D11RenderTargetView> {
+                    let desc = D3D11_RENDER_TARGET_VIEW_DESC {
+                        Format: format,
+                        ViewDimension: D3D11_RTV_DIMENSION_TEXTURE2D,
                         ..Default::default()
-                    },
-                    Some(&mut view),
-                )?;
-                outputs.push((texture, view.unwrap()));
+                    };
+                    let mut view = None;
+                    device.CreateRenderTargetView(&texture, Some(&desc), Some(&mut view))?;
+                    Ok(view.unwrap())
+                };
+                outputs.push(Output {
+                    luma: plane(DXGI_FORMAT_R8_UNORM)?,
+                    chroma: plane(DXGI_FORMAT_R8G8_UNORM)?,
+                    texture,
+                });
             }
-            let whole = |(w, h): (u32, u32)| RECT {
-                left: 0,
-                top: 0,
-                right: w as i32,
-                bottom: h as i32,
-            };
-            context.VideoProcessorSetStreamSourceRect(&processor, 0, true, Some(&whole(from)));
-            context.VideoProcessorSetStreamDestRect(&processor, 0, true, Some(&whole(to)));
-            context.VideoProcessorSetStreamAutoProcessingMode(&processor, 0, false);
-            // Bits: 1 RGB range (0 full), 2 matrix (1 is BT.709), 4 nominal range (1 is 16-235).
-            let space = |bits| D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: bits };
-            context.VideoProcessorSetStreamColorSpace(&processor, 0, &space(0));
-            context.VideoProcessorSetOutputColorSpace(&processor, &space(1 << 2 | 1 << 4));
             Ok(Self {
-                context,
-                processor,
+                context: gpu.context.clone(),
                 input: input.unwrap(),
+                vertex: vertex.unwrap(),
+                luma: luma.unwrap(),
+                chroma: chroma.unwrap(),
+                sampler: sampler.unwrap(),
                 outputs,
                 next: 0,
+                size,
             })
         }
     }
 
-    fn convert(&mut self) -> Result<ID3D11Texture2D> {
+    fn convert(&mut self) -> ID3D11Texture2D {
         self.next = (self.next + 1) % self.outputs.len();
-        let (texture, view) = &self.outputs[self.next];
-        let mut stream = D3D11_VIDEO_PROCESSOR_STREAM {
-            Enable: true.into(),
-            pInputSurface: ManuallyDrop::new(Some(self.input.clone())),
-            ..Default::default()
-        };
-        // SAFETY: the views are alive; the clone is released after the call.
+        let output = &self.outputs[self.next];
+        let context = &self.context;
+        // SAFETY: everything set is alive, and taken off again.
         unsafe {
-            let done = self.context.VideoProcessorBlt(
-                &self.processor,
-                view,
-                0,
-                std::slice::from_ref(&stream),
-            );
-            ManuallyDrop::drop(&mut stream.pInputSurface);
-            done?;
+            context.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            context.VSSetShader(&self.vertex, None);
+            context.PSSetShaderResources(0, Some(&[Some(self.input.clone())]));
+            context.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
+            for (shader, view, part) in [
+                (&self.luma, &output.luma, 1),
+                (&self.chroma, &output.chroma, 2),
+            ] {
+                let area = D3D11_VIEWPORT {
+                    Width: (self.size.0 / part) as f32,
+                    Height: (self.size.1 / part) as f32,
+                    MaxDepth: 1.0,
+                    ..Default::default()
+                };
+                context.RSSetViewports(Some(&[area]));
+                context.OMSetRenderTargets(Some(&[Some(view.clone())]), None);
+                context.PSSetShader(shader, None);
+                context.Draw(3, 0);
+            }
+            context.OMSetRenderTargets(Some(&[None]), None);
+            context.PSSetShaderResources(0, Some(&[None]));
+            context.Flush();
         }
-        Ok(texture.clone())
+        output.texture.clone()
     }
 }
 
@@ -282,7 +335,7 @@ impl Screen {
         Ok(Self {
             context: gpu.context.clone(),
             copy,
-            converter: Converter::new(gpu, &latest, source, size)?,
+            converter: Converter::new(gpu, &latest, size)?,
             latest,
             source,
             size,
@@ -315,37 +368,61 @@ impl Screen {
         }
     }
 
-    pub fn convert(&mut self) -> Result<ID3D11Texture2D> {
+    pub fn convert(&mut self) -> ID3D11Texture2D {
         self.converter.convert()
     }
 }
 
-/// Stands in for a converted screen in the self test, whose machine may have no
-/// GPU to convert one: white, with a red box that moves right.
-pub fn pattern(gpu: &Gpu, (width, height): (u32, u32), step: u32) -> Result<ID3D11Texture2D> {
-    let (w, h) = (width as usize, height as usize);
-    let left = ((step as usize * 10) % (w - 200)) & !1;
-    let mut pixels = vec![235; w * h];
-    pixels.resize(w * h * 3 / 2, 128);
-    for y in 300..500 {
-        pixels[y * w + left..][..200].fill(63);
-    }
-    for y in 150..250 {
-        for pair in pixels[(h + y) * w + left..][..200].as_chunks_mut::<2>().0 {
-            *pair = [102, 240];
+/// Stands in for a screen in the self test: larger than what is sent, white,
+/// with a red box that moves right.
+pub struct Pattern {
+    context: ID3D11DeviceContext,
+    target: ID3D11RenderTargetView,
+    latest: ID3D11Texture2D,
+    converter: Converter,
+}
+
+impl Pattern {
+    pub fn new(gpu: &Gpu, size: (u32, u32)) -> Result<Self> {
+        let latest = gpu.texture(
+            (2560, 1440),
+            DXGI_FORMAT_B8G8R8A8_UNORM,
+            D3D11_USAGE_DEFAULT,
+            D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
+            false,
+        )?;
+        let mut target = None;
+        // SAFETY: the pointers outlive the call.
+        unsafe {
+            gpu.device
+                .CreateRenderTargetView(&latest, None, Some(&mut target))?;
         }
+        Ok(Self {
+            context: gpu.context.clone(),
+            target: target.unwrap(),
+            converter: Converter::new(gpu, &latest, size)?,
+            latest,
+        })
     }
-    let texture = gpu.texture(
-        (width, height),
-        DXGI_FORMAT_NV12,
-        D3D11_USAGE_DEFAULT,
-        D3D11_BIND_SHADER_RESOURCE,
-        false,
-    )?;
-    // SAFETY: the pixels fill the texture.
-    unsafe {
-        gpu.context
-            .UpdateSubresource(&texture, 0, None, pixels.as_ptr().cast(), width, 0);
+
+    pub fn draw(&mut self, step: u32) -> ID3D11Texture2D {
+        let red: Vec<u8> = [0, 0, 255, 255].repeat(200 * 200);
+        let left = (step * 10) % 2360;
+        let place = D3D11_BOX {
+            left,
+            top: 300,
+            front: 0,
+            right: left + 200,
+            bottom: 500,
+            back: 1,
+        };
+        // SAFETY: the box lies in the texture and the pixels fill it.
+        unsafe {
+            self.context.ClearRenderTargetView(&self.target, &[1.0; 4]);
+            let pixels = red.as_ptr().cast();
+            self.context
+                .UpdateSubresource(&self.latest, 0, Some(&place), pixels, 800, 0);
+        }
+        self.converter.convert()
     }
-    Ok(texture)
 }

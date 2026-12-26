@@ -1,6 +1,7 @@
 //! H.264 by whichever encoder Windows has: the GPU's first, else Microsoft's.
 
 use std::mem::ManuallyDrop;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::core::{Interface, Result, GUID};
@@ -18,6 +19,9 @@ const BITS_PER_SECOND: u32 = 10_000_000;
 const PATIENCE: Duration = Duration::from_millis(60);
 /// In units of 100ns.
 const FRAME: i64 = 166_667;
+
+/// The GPU's encoder has failed at work, so Windows' own is next.
+static NO_HARDWARE: AtomicBool = AtomicBool::new(false);
 
 pub struct Encoder {
     pub name: String,
@@ -39,6 +43,9 @@ impl Encoder {
             (MFT_ENUM_FLAG_HARDWARE, true),
             (MFT_ENUM_FLAG_SYNCMFT, false),
         ] {
+            if hardware && NO_HARDWARE.load(Ordering::Relaxed) {
+                continue;
+            }
             for candidate in list(flags | MFT_ENUM_FLAG_SORTANDFILTER)? {
                 let name = name(&candidate);
                 match Self::with(gpu, size, &candidate, name.clone(), hardware) {
@@ -81,10 +88,20 @@ impl Encoder {
                 let set = |id: &GUID, value: VARIANT| {
                     let _ = settings.SetValue(id, &value);
                 };
-                set(
-                    &CODECAPI_AVEncCommonRateControlMode,
-                    (eAVEncCommonRateControlMode_CBR.0 as u32).into(),
-                );
+                // Not a constant rate: that pads a still screen with nothing.
+                for mode in [
+                    eAVEncCommonRateControlMode_LowDelayVBR,
+                    eAVEncCommonRateControlMode_PeakConstrainedVBR,
+                ] {
+                    let value = VARIANT::from(mode.0 as u32);
+                    if settings
+                        .SetValue(&CODECAPI_AVEncCommonRateControlMode, &value)
+                        .is_ok()
+                    {
+                        break;
+                    }
+                }
+                set(&CODECAPI_AVEncCommonMaxBitRate, BITS_PER_SECOND.into());
                 set(&CODECAPI_AVEncCommonMeanBitRate, BITS_PER_SECOND.into());
                 set(&CODECAPI_AVEncMPVDefaultBPictureCount, 0u32.into());
                 set(&CODECAPI_AVLowLatencyMode, true.into());
@@ -130,6 +147,14 @@ impl Encoder {
 
     /// Hands in a picture and returns what is ready, which is normally that one.
     pub fn encode(&mut self, texture: &ID3D11Texture2D, key: bool) -> Result<Vec<Vec<u8>>> {
+        let done = self.take(texture, key);
+        if done.is_err() && self.events.is_some() {
+            NO_HARDWARE.store(true, Ordering::Relaxed);
+        }
+        done
+    }
+
+    fn take(&mut self, texture: &ID3D11Texture2D, key: bool) -> Result<Vec<Vec<u8>>> {
         let mut ready = Vec::new();
         let begin = Instant::now();
         // SAFETY: plain COM calls on live objects.
@@ -230,6 +255,7 @@ impl Encoder {
         buffer.Lock(&mut data, None, Some(&mut length))?;
         let mut bytes = std::slice::from_raw_parts(data, length as usize).to_vec();
         buffer.Unlock()?;
+        bytes = without_filler(&bytes);
         // Some give the parameter sets apart, once. The tablet needs them with each key picture.
         if has(&bytes, 5) && !has(&bytes, 7) {
             let kind = self.transform.GetOutputCurrentType(0)?;
@@ -268,6 +294,25 @@ impl Encoder {
         buffer.SetCurrentLength(length as u32)?;
         Ok(buffer)
     }
+}
+
+/// Padding says nothing and would only take up the air.
+fn without_filler(bytes: &[u8]) -> Vec<u8> {
+    let mut starts: Vec<_> = (0..bytes.len().saturating_sub(3))
+        .filter(|&i| bytes[i..i + 3] == [0, 0, 1])
+        .collect();
+    starts.push(bytes.len());
+    let mut kept = Vec::with_capacity(bytes.len());
+    for unit in starts.windows(2) {
+        if bytes[unit[0] + 3] & 31 != 12 {
+            kept.push(0);
+            // A zero at the end belongs to the next start code.
+            let body = &bytes[unit[0]..unit[1]];
+            let end = body.iter().rposition(|&b| b != 0).unwrap_or(0);
+            kept.extend_from_slice(&body[..=end]);
+        }
+    }
+    kept
 }
 
 /// Whether there is a unit of this type in an Annex B stream.
