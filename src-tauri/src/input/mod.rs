@@ -63,7 +63,7 @@ pub fn screen_aspect() -> f64 {
 /// The real input backend of this OS.
 pub fn platform_backend() -> Box<dyn InputBackend> {
     #[cfg(target_os = "windows")]
-    return Box::new(windows::WindowsBackend);
+    return Box::<windows::WindowsBackend>::default();
     #[cfg(not(target_os = "windows"))]
     return Box::new(unsupported::Unsupported);
 }

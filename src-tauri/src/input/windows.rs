@@ -1,3 +1,5 @@
+mod pen;
+
 use std::mem::size_of;
 
 use ::windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -5,10 +7,14 @@ use ::windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN, XBUTTON1, XBUTTON2,
 };
 
-use super::{InputBackend, InputError, Key, MouseButton};
+use super::{InputBackend, InputError, Key, MouseButton, PenSample};
 
-/// Input through `SendInput`, one event per call but for a zoom.
-pub struct WindowsBackend;
+/// Input through `SendInput`, one event per call but for a zoom, and a pen of
+/// its own.
+#[derive(Default)]
+pub struct WindowsBackend {
+    pen: pen::Pen,
+}
 
 impl InputBackend for WindowsBackend {
     fn move_rel(&mut self, dx: i32, dy: i32) -> Result<(), InputError> {
@@ -34,11 +40,13 @@ impl InputBackend for WindowsBackend {
         send_all(&zoom_inputs(delta))
     }
 
-    fn pen(&mut self, _sample: super::PenSample) -> Result<(), InputError> {
-        Err(InputError::Unsupported)
+    fn pen(&mut self, sample: PenSample) -> Result<(), InputError> {
+        self.pen.send(sample)
     }
 
-    fn pen_leave(&mut self) {}
+    fn pen_leave(&mut self) {
+        self.pen.leave();
+    }
 }
 
 /// Of the primary screen, in pixels.

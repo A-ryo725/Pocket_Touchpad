@@ -4,7 +4,9 @@ use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use pocketpad_lib::config::Settings;
-use pocketpad_lib::input::{InputBackend, InputEngine, InputError, Key, MouseButton, PenSample};
+use pocketpad_lib::input::{
+    InputBackend, InputEngine, InputError, Key, MouseButton, PenPhase, PenSample,
+};
 use pocketpad_lib::server::{self, Hub, Status, Timing};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
@@ -914,4 +916,101 @@ async fn a_phone_that_connected_is_remembered() {
     drop(socket);
     let status = server.status_when(|s| !s.connected).await;
     assert!(status.phone_seen);
+}
+
+/// In contact at (258, 515) with a pressure of 512.
+const PEN_DOWN: [u8; 8] = [8, 2, 2, 1, 3, 2, 0, 2];
+const PEN: Call = Call::Pen(PenSample {
+    phase: PenPhase::Contact,
+    x: 258,
+    y: 515,
+    pressure: 512,
+});
+
+/// A server in pen mode, told to repeat a resting pen every `refresh`.
+async fn start_pen(refresh: Duration) -> Server {
+    let server = start_with(Timing {
+        pen_refresh: refresh,
+        ..patient()
+    })
+    .await;
+    server.hub.update_settings(Settings {
+        pen_mode: true,
+        ..server.hub.settings()
+    });
+    server
+}
+
+/// Longer than any test.
+const NEVER: Duration = Duration::from_secs(600);
+
+#[tokio::test]
+async fn a_resting_pen_is_repeated_until_it_leaves() {
+    let mut server = start_pen(Duration::from_millis(10)).await;
+    let mut socket = server.connect("a").await;
+    send(&mut socket, &PEN_DOWN).await;
+    for _ in 0..4 {
+        assert_eq!(server.call().await, PEN);
+    }
+    send(&mut socket, &[8, 0, 0, 0, 0, 0, 0, 0]).await;
+    while server.call().await != Call::PenLeave {}
+    server.no_call().await;
+}
+
+#[tokio::test]
+async fn a_lost_connection_lifts_the_pen() {
+    let mut server = start_pen(NEVER).await;
+    let mut socket = server.connect("a").await;
+    send(&mut socket, &PEN_DOWN).await;
+    assert_eq!(server.call().await, PEN);
+    drop(socket);
+    assert_eq!(server.call().await, Call::PenLeave);
+}
+
+#[tokio::test]
+async fn repeating_a_pen_does_not_keep_a_silent_tablet_connected() {
+    let mut server = start_with(Timing {
+        pen_refresh: Duration::from_millis(10),
+        idle_timeout: Duration::from_millis(300),
+        ..Timing::default()
+    })
+    .await;
+    server.hub.update_settings(Settings {
+        pen_mode: true,
+        ..server.hub.settings()
+    });
+    let mut socket = server.connect("a").await;
+    send(&mut socket, &PEN_DOWN).await;
+    // Not read from, so the pings are not answered either.
+    while server.call().await != Call::PenLeave {}
+    server.status_when(|s| !s.connected).await;
+}
+
+#[tokio::test]
+async fn pausing_lifts_the_pen_and_stops_repeating_it() {
+    let mut server = start_pen(Duration::from_millis(10)).await;
+    let mut socket = server.connect("a").await;
+    send(&mut socket, &PEN_DOWN).await;
+    assert_eq!(server.call().await, PEN);
+    server.hub.set_paused(true);
+    while server.call().await != Call::PenLeave {}
+    send(&mut socket, &PEN_DOWN).await;
+    server.no_call().await;
+}
+
+#[tokio::test]
+async fn turning_pen_mode_off_lifts_the_pen_and_tells_the_tablet() {
+    let mut server = start_pen(NEVER).await;
+    let mut socket = server.connect("a").await;
+    let config = next_config(&mut socket).await;
+    assert_eq!(config["penMode"], true);
+    assert!(config["screenAspect"].as_f64().unwrap() > 0.0);
+    send(&mut socket, &PEN_DOWN).await;
+    assert_eq!(server.call().await, PEN);
+    server.hub.update_settings(Settings {
+        pen_mode: false,
+        ..server.hub.settings()
+    });
+    assert_eq!(server.call().await, Call::PenLeave);
+    assert_eq!(next_config(&mut socket).await["penMode"], false);
 }

@@ -24,6 +24,9 @@ pub struct Timing {
     pub idle_timeout: Duration,
     /// Pause between attempts to release what the OS would not let go of.
     pub release_retry: Duration,
+    /// How often a pen that is there is said again: Windows takes one it has
+    /// not heard of for a while to be gone.
+    pub pen_refresh: Duration,
 }
 
 impl Default for Timing {
@@ -32,6 +35,7 @@ impl Default for Timing {
             ping_interval: Duration::from_millis(500),
             idle_timeout: Duration::from_secs(2),
             release_retry: Duration::from_millis(200),
+            pen_refresh: Duration::from_millis(40),
         }
     }
 }
@@ -384,6 +388,16 @@ impl Hub {
         }
     }
 
+    /// Whether `session` has a pen there that `refresh_pen` should keep there.
+    pub(super) fn pen_active(&self, session: u64) -> bool {
+        let state = self.lock();
+        state.phone.as_ref().is_some_and(|p| p.session == session) && state.engine.pen_active()
+    }
+
+    pub(super) fn refresh_pen(&self, session: u64) {
+        self.lock().engine.refresh_pen(session);
+    }
+
     /// The next ping for `session`, which is also when its input is counted.
     pub(super) fn ping_frame(&self, session: u64) -> Vec<u8> {
         {
@@ -564,6 +578,7 @@ mod tests {
         assert_eq!(timing.ping_interval, Duration::from_millis(500));
         assert_eq!(timing.idle_timeout, Duration::from_secs(2));
         assert_eq!(timing.release_retry, Duration::from_millis(200));
+        assert_eq!(timing.pen_refresh, Duration::from_millis(40));
     }
 
     #[test]
