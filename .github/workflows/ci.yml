@@ -105,6 +105,13 @@ jobs:
             echo "::error::PocketPad.exe references VCRUNTIME140.dll"
             exit 1
           fi
+      - name: TEMPORARY repro
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          npm i --silent --prefix "$RUNNER_TEMP/pw" playwright
+          cp e2e/repro.cjs "$RUNNER_TEMP/pw/"
+          node "$RUNNER_TEMP/pw/repro.cjs" "$PWD/src-tauri/target/release/PocketPad.exe"
       # Windows N has no Media Foundation, and has to start the app all the same.
       - name: Check that the libraries for video are loaded late
         shell: pwsh
