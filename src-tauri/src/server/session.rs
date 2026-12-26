@@ -9,17 +9,9 @@ use super::hub::Claim;
 use super::mirror::Show;
 use crate::protocol::{self, ClientEvent};
 
-pub(super) static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
-pub(super) fn last(text: String) {
-    if let Ok(mut last) = LAST.lock() {
-        *last = text;
-    }
-}
-
 /// Ends when the phone goes quiet or away, or loses its claim; dropping the
 /// claim then releases all input.
 pub(super) async fn run(mut socket: WebSocket, mut claim: Claim, phone: IpAddr) {
-    last("running".into());
     let hub = claim.hub.clone();
     let timing = hub.timing;
     let mut ping = interval(timing.ping_interval);
@@ -39,10 +31,7 @@ pub(super) async fn run(mut socket: WebSocket, mut claim: Claim, phone: IpAddr) 
     loop {
         let outgoing = tokio::select! {
             received = socket.recv() => match received {
-                end @ (Some(Ok(Message::Close(_)) | Err(_)) | None) => {
-                    last(format!("recv {end:?}"));
-                    break;
-                }
+                Some(Ok(Message::Close(_)) | Err(_)) | None => break,
                 Some(Ok(message)) => {
                     heard = Instant::now();
                     match message {
@@ -63,7 +52,6 @@ pub(super) async fn run(mut socket: WebSocket, mut claim: Claim, phone: IpAddr) 
             changed = claim.config.changed() => {
                 // Taken over, token regenerated or shutting down.
                 if changed.is_err() {
-                    last("claim lost".into());
                     break;
                 }
                 let config = claim.config.borrow_and_update().clone();
@@ -88,7 +76,6 @@ pub(super) async fn run(mut socket: WebSocket, mut claim: Claim, phone: IpAddr) 
                 // Frames only move `heard`, so the timer is reset just here.
                 let deadline = heard + timing.idle_timeout;
                 if Instant::now() >= deadline {
-                    last("idle".into());
                     break;
                 }
                 idle.as_mut().reset(deadline);
@@ -99,7 +86,6 @@ pub(super) async fn run(mut socket: WebSocket, mut claim: Claim, phone: IpAddr) 
         // is due at the same moment whether or not a send is under way.
         let sent = timeout_at(heard + timing.idle_timeout, socket.send(outgoing)).await;
         if !matches!(sent, Ok(Ok(()))) {
-            last(format!("send {sent:?}"));
             break;
         }
     }

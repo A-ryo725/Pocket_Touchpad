@@ -1,5 +1,5 @@
 import { ButtonArbiter } from './buttons';
-import { Connection, Sender, checkAuth, clientId, diag } from './connection';
+import { Connection, Sender, checkAuth, clientId } from './connection';
 import { lostLiftCheck } from './lifts';
 import { createPalmFilter } from './palm';
 import { createPen } from './pen';
@@ -217,14 +217,5 @@ document.addEventListener('visibilitychange', () => {
 addEventListener('pagehide', () => link.suspend());
 addEventListener('online', () => link.wake());
 addEventListener('pageshow', () => link.wake());
-
-setInterval(() => {
-  if (link.socket || !diag.length) return;
-  const status = document.getElementById('status')!;
-  status.style.whiteSpace = 'pre-wrap';
-  status.style.textAlign = 'left';
-  status.style.fontSize = '16px';
-  status.textContent = `接続中… 診断版\n${diag.join('\n')}\n${navigator.userAgent}`;
-}, 500);
 
 link.start();
