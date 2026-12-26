@@ -51,6 +51,12 @@ pub fn install() -> Outcome {
             println!("{HARDWARE_ID} のデバイスはすでにあります: {id}");
         }
         println!("何も変えていません。");
+        // An install that was cut short, at the prompt for example.
+        if folder()?.join(MARKER).exists() {
+            println!(
+                "このプログラムで入れたものです。やり直すには monitor_spike uninstall のあとで install してください。"
+            );
+        }
         return Ok(());
     }
     let folder = folder()?;
