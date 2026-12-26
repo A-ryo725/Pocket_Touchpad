@@ -3,6 +3,8 @@ import {
   Button,
   ButtonState,
   Gesture,
+  RETRY,
+  encodeAnswer,
   encodeButton,
   encodeGesture,
   encodePen,
@@ -13,6 +15,7 @@ import {
   isPing,
   PenPhase,
   parseConfig,
+  parseOffer,
 } from './protocol';
 
 const bytes = (b: ArrayBuffer) => [...new Uint8Array(b)];
@@ -96,6 +99,7 @@ describe('parseConfig', () => {
     shortcuts: [{ id: 3, label: 'コピー' }],
     paused: false,
     penMode: false,
+    screen: false,
     screenAspect: 1.6,
   };
   const frame = (patch: object = {}) => JSON.stringify({ type: 'config', ...config, ...patch });
@@ -122,6 +126,7 @@ describe('parseConfig', () => {
     expect(parseConfig(frame({ palmRejection: undefined }))).toBeNull();
     expect(parseConfig(frame({ palmRejection: true }))).toBeNull();
     expect(parseConfig(frame({ penMode: undefined }))).toBeNull();
+    expect(parseConfig(frame({ screen: undefined }))).toBeNull();
     for (const screenAspect of [undefined, 0, -1, '1.6']) {
       expect(parseConfig(frame({ screenAspect }))).toBeNull();
     }
@@ -129,5 +134,23 @@ describe('parseConfig', () => {
     expect(parseConfig(frame({ gestures: ['1'] }))).toBeNull();
     expect(parseConfig(frame({ orientation: 'sideways' }))).toBeNull();
     expect(parseConfig(frame({ shortcutBarPosition: 'left' }))).toBeNull();
+  });
+});
+
+describe('setting up the video', () => {
+  it('reads an offer', () => {
+    expect(parseOffer('{"type":"offer","id":3,"sdp":"v=0"}')).toEqual({ id: 3, sdp: 'v=0' });
+  });
+
+  it('takes nothing else for one', () => {
+    for (const text of ['', '{', 'null', '{"type":"config","id":3,"sdp":"v=0"}',
+      '{"type":"offer","id":3}', '{"type":"offer","id":"3","sdp":"v=0"}']) {
+      expect(parseOffer(text), text).toBeNull();
+    }
+  });
+
+  it('writes an answer and a request to start over', () => {
+    expect(JSON.parse(encodeAnswer(3, 'v=0\r\n'))).toEqual({ type: 'answer', id: 3, sdp: 'v=0\r\n' });
+    expect(JSON.parse(RETRY)).toEqual({ type: 'retry' });
   });
 });

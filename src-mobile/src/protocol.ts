@@ -122,6 +122,8 @@ export interface ClientConfig {
   paused: boolean;
   /** Only a pen works, and it works like one: fingers are ignored. */
   penMode: boolean;
+  /** Video of the PC's screen may be shown in the frame. */
+  screen: boolean;
   /** Width / height of the screen the pen draws on. */
   screenAspect: number;
 }
@@ -145,6 +147,7 @@ export function parseConfig(text: string): ClientConfig | null {
     'pinchZoom',
     'paused',
     'penMode',
+    'screen',
   ];
   const valid =
     flags.every((key) => typeof config[key] === 'boolean') &&
@@ -161,3 +164,28 @@ export function parseConfig(text: string): ClientConfig | null {
     );
   return valid ? config : null;
 }
+
+/** `0x09`: the PC's side of a video connection; the answer carries the same id. */
+export interface Offer {
+  id: number;
+  sdp: string;
+}
+
+export function parseOffer(text: string): Offer | null {
+  let raw: any;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const valid =
+    raw?.type === 'offer' && typeof raw.id === 'number' && typeof raw.sdp === 'string';
+  return valid ? { id: raw.id, sdp: raw.sdp } : null;
+}
+
+export function encodeAnswer(id: number, sdp: string): string {
+  return JSON.stringify({ type: 'answer', id, sdp });
+}
+
+/** The video has broken off: asks for another offer. */
+export const RETRY = '{"type":"retry"}';

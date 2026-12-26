@@ -354,6 +354,7 @@ describe('Connection', () => {
         shortcuts: [],
         paused: false,
         penMode: false,
+        screen: false,
         screenAspect: 1.6,
       }),
     );

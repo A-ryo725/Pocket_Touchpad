@@ -57,6 +57,7 @@ export interface Settings {
   pinchZoom: boolean;
   palmRejection: 'auto' | 'on' | 'off';
   penMode: boolean;
+  mirrorScreen: boolean;
   gestures: Gestures;
   shortcuts: Shortcut[];
   preferredIp: string | null;
