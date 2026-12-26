@@ -8,7 +8,7 @@ use tokio::sync::{watch, Notify};
 use tokio::time::sleep;
 
 use crate::config::Settings;
-use crate::input::{InputEngine, Navigation};
+use crate::input::{screen_aspect, InputEngine, Navigation};
 use crate::network::{generate_token, token_matches};
 use crate::protocol::{self, ClientEvent};
 
@@ -249,7 +249,8 @@ impl Hub {
     pub fn update_settings(&self, settings: Settings) {
         let settings = settings.sanitized();
         // Built before locking, as input waits for the lock.
-        let mut json = [false, true].map(|paused| settings.client_config_json(paused));
+        let aspect = screen_aspect();
+        let mut json = [false, true].map(|paused| settings.client_config_json(paused, aspect));
         self.update(|state| {
             state.engine.apply_settings(&settings);
             if let Some(phone) = &state.phone {
@@ -283,7 +284,7 @@ impl Hub {
             state.engine.release_all();
         }
         if let Some(phone) = &state.phone {
-            phone.send(state.settings.client_config_json(paused));
+            phone.send(state.settings.client_config_json(paused, screen_aspect()));
         }
         self.publish(state);
     }
@@ -340,7 +341,9 @@ impl Hub {
         self.update(|state| {
             state.check(token, client)?;
             let session = state.engine.begin_session();
-            let json = state.settings.client_config_json(state.paused);
+            let json = state
+                .settings
+                .client_config_json(state.paused, screen_aspect());
             let (config, receiver) = watch::channel(json);
             state.phone = Some(Phone {
                 client: client.to_string(),
@@ -482,7 +485,7 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     use super::*;
-    use crate::input::{InputBackend, InputError, Key, MouseButton, Navigation};
+    use crate::input::{InputBackend, InputError, Key, MouseButton, Navigation, PenSample};
     use crate::protocol::ButtonState;
 
     struct Recorder {
@@ -518,6 +521,10 @@ mod tests {
         fn zoom(&mut self, _: i32) -> Result<(), InputError> {
             Ok(())
         }
+        fn pen(&mut self, _: PenSample) -> Result<(), InputError> {
+            Ok(())
+        }
+        fn pen_leave(&mut self) {}
     }
 
     const DOWN: ClientEvent = ClientEvent::Button {

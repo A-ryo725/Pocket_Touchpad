@@ -10,7 +10,7 @@ use std::fmt;
 pub use engine::{InputEngine, Navigation, Tuning};
 pub use keys::{Key, Modifier, TargetOs};
 
-pub use crate::protocol::MouseButton;
+pub use crate::protocol::{MouseButton, PenPhase, PenSample};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputError {
@@ -43,6 +43,21 @@ pub trait InputBackend: Send {
     /// modifier is pressed and released within the call, with nothing able to
     /// come between; after `Partial` it may still be down.
     fn zoom(&mut self, delta: i32) -> Result<(), InputError>;
+    /// A pen over or on the primary screen, never `PenPhase::Leave`. After an
+    /// error it has left.
+    fn pen(&mut self, sample: PenSample) -> Result<(), InputError>;
+    /// Lifts the pen and takes it away, whatever it takes; nothing if it is not
+    /// there.
+    fn pen_leave(&mut self);
+}
+
+/// Width / height of the primary screen.
+pub fn screen_aspect() -> f64 {
+    #[cfg(target_os = "windows")]
+    if let (width @ 1.., height @ 1..) = windows::screen_size() {
+        return f64::from(width) / f64::from(height);
+    }
+    16.0 / 9.0
 }
 
 /// The real input backend of this OS.

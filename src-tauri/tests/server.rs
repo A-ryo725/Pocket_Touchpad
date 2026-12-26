@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use pocketpad_lib::config::Settings;
-use pocketpad_lib::input::{InputBackend, InputEngine, InputError, Key, MouseButton};
+use pocketpad_lib::input::{InputBackend, InputEngine, InputError, Key, MouseButton, PenSample};
 use pocketpad_lib::server::{self, Hub, Status, Timing};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
@@ -25,6 +25,8 @@ enum Call {
     Scroll(i32, i32),
     Key(Key, bool),
     Zoom(i32),
+    Pen(PenSample),
+    PenLeave,
 }
 
 const LEFT_DOWN: Call = Call::Button(MouseButton::Left, true);
@@ -75,6 +77,12 @@ impl InputBackend for Recorder {
     }
     fn zoom(&mut self, delta: i32) -> Result<(), InputError> {
         self.record(Call::Zoom(delta))
+    }
+    fn pen(&mut self, sample: PenSample) -> Result<(), InputError> {
+        self.record(Call::Pen(sample))
+    }
+    fn pen_leave(&mut self) {
+        let _ = self.record(Call::PenLeave);
     }
 }
 

@@ -1,7 +1,9 @@
 use std::mem::size_of;
 
 use ::windows::Win32::UI::Input::KeyboardAndMouse::*;
-use ::windows::Win32::UI::WindowsAndMessaging::{XBUTTON1, XBUTTON2};
+use ::windows::Win32::UI::WindowsAndMessaging::{
+    GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN, XBUTTON1, XBUTTON2,
+};
 
 use super::{InputBackend, InputError, Key, MouseButton};
 
@@ -31,6 +33,18 @@ impl InputBackend for WindowsBackend {
     fn zoom(&mut self, delta: i32) -> Result<(), InputError> {
         send_all(&zoom_inputs(delta))
     }
+
+    fn pen(&mut self, _sample: super::PenSample) -> Result<(), InputError> {
+        Err(InputError::Unsupported)
+    }
+
+    fn pen_leave(&mut self) {}
+}
+
+/// Of the primary screen, in pixels.
+pub fn screen_size() -> (i32, i32) {
+    // SAFETY: only reads a value.
+    unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
 }
 
 fn send(input: INPUT) -> Result<(), InputError> {

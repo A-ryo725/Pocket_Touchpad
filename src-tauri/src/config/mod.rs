@@ -62,6 +62,8 @@ pub struct Settings {
     pub swipe_navigation: bool,
     pub pinch_zoom: bool,
     pub palm_rejection: PalmRejection,
+    /// The phone or tablet answers to a pen only, which draws on the screen.
+    pub pen_mode: bool,
     /// What three fingers do.
     pub gestures: Gestures,
     pub shortcuts: Vec<Shortcut>,
@@ -93,6 +95,7 @@ impl Default for Settings {
             swipe_navigation: true,
             pinch_zoom: true,
             palm_rejection: PalmRejection::Off,
+            pen_mode: false,
             gestures: Gestures::default(),
             shortcuts: default_shortcuts(TargetOs::current()),
             preferred_ip: None,
@@ -149,8 +152,8 @@ impl Settings {
     }
 
     /// The config text frame sent to the phone, which is also told whether the
-    /// PC is taking its input.
-    pub fn client_config_json(&self, paused: bool) -> String {
+    /// PC is taking its input and of the shape of the screen a pen draws on.
+    pub fn client_config_json(&self, paused: bool, screen_aspect: f64) -> String {
         let config = ClientConfig {
             kind: "config",
             show_buttons: self.show_buttons,
@@ -177,6 +180,8 @@ impl Settings {
                 })
                 .collect(),
             paused,
+            pen_mode: self.pen_mode,
+            screen_aspect,
         };
         serde_json::to_string(&config).expect("plain data serializes")
     }
@@ -210,6 +215,9 @@ struct ClientConfig<'a> {
     gestures: Vec<u8>,
     shortcuts: Vec<ClientShortcut<'a>>,
     paused: bool,
+    pen_mode: bool,
+    /// Width / height.
+    screen_aspect: f64,
 }
 
 #[derive(Serialize)]
@@ -344,6 +352,7 @@ mod tests {
             swipe_navigation: false,
             pinch_zoom: false,
             palm_rejection: PalmRejection::Auto,
+            pen_mode: true,
             gestures: Gestures {
                 swipe_up: Action::Nothing,
                 swipe_down: Action::MiddleClick,
@@ -490,10 +499,27 @@ mod tests {
                 palm_rejection: value,
                 ..Settings::default()
             };
-            let text = settings.client_config_json(false);
+            let text = settings.client_config_json(false, 1.6);
             let sent: Value = serde_json::from_str(&text).unwrap();
             assert_eq!(sent["palmRejection"], json!(name));
         }
+    }
+
+    #[test]
+    fn pen_mode_is_off_by_default_and_in_older_files() {
+        assert!(!Settings::default().pen_mode);
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        let mut older = serde_json::to_value(changed()).unwrap();
+        assert_eq!(older["penMode"], json!(true));
+        older.as_object_mut().unwrap().remove("penMode");
+        fs::write(&path, older.to_string()).unwrap();
+        let expected = Settings {
+            pen_mode: false,
+            ..changed()
+        };
+        assert_eq!(SettingsStore::load(&path).1, expected);
+        assert_eq!(dir.files(), ["settings.json"]);
     }
 
     /// Loads `changed()` with its gestures replaced.
@@ -742,7 +768,7 @@ mod tests {
 
     #[test]
     fn client_config_has_only_what_the_phone_needs() {
-        let text = changed().client_config_json(false);
+        let text = changed().client_config_json(false, 1.6);
         let value: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(
             value,
@@ -761,13 +787,15 @@ mod tests {
                 "gestures": [2, 3],
                 "shortcuts": [{"id": 3, "label": "閉じる"}],
                 "paused": false,
+                "penMode": true,
+                "screenAspect": 1.6,
             })
         );
     }
 
     #[test]
     fn client_config_says_when_input_is_paused() {
-        let value: Value = serde_json::from_str(&changed().client_config_json(true)).unwrap();
+        let value: Value = serde_json::from_str(&changed().client_config_json(true, 1.6)).unwrap();
         assert_eq!(value["paused"], json!(true));
     }
 
