@@ -1,19 +1,26 @@
 //! Runs the server with a backend that prints instead of injecting input.
 //!
-//! cargo run --example dev_server -- [--show-buttons] [--show-bar] [--bar-top] [--ignore-palms] [--pen] [--port N] [--host IP]
+//! cargo run --example dev_server -- [--show-buttons] [--show-bar] [--bar-top] [--ignore-palms] [--pen] [--screen FILE] [--port N] [--host IP]
 //!
 //! The first line of output is `URL http://...`, then one line per injected call.
-//! Typing `pause` or `resume` does what the hotkey of the app does.
+//! Typing `pause` or `resume` does what the hotkey of the app does, and
+//! `screen on` or `screen off` what the switch for showing the screen does.
+//!
+//! FILE holds H.264 to be shown in place of a screen, each picture after an
+//! access unit delimiter. With it the screen is shown from the start.
 
 use std::io::{self, BufRead, Write};
 use std::net::{IpAddr, Ipv4Addr};
+use std::sync::Arc;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use pocketpad_lib::config::{BarPosition, PalmRejection, Settings};
 use pocketpad_lib::input::{
     InputBackend, InputEngine, InputError, Key, MouseButton, PenPhase, PenSample,
 };
 use pocketpad_lib::network::candidates;
+use pocketpad_lib::screen::{Picture, Source};
 use pocketpad_lib::server::{self, Hub};
 use tokio::net::TcpListener;
 
@@ -29,6 +36,29 @@ fn direction(down: bool) -> &'static str {
     } else {
         "up"
     }
+}
+
+/// Plays H.264 over and over at 60 pictures a second.
+fn film(bytes: &[u8]) -> Source {
+    let starts: Vec<_> = (0..bytes.len().saturating_sub(5))
+        .filter(|&i| bytes[i..i + 5] == [0, 0, 0, 1, 9])
+        .collect();
+    let ends = starts.iter().skip(1).copied().chain([bytes.len()]);
+    let pictures: Vec<_> = starts
+        .iter()
+        .zip(ends)
+        .map(|(&start, end)| bytes[start..end].to_vec())
+        .collect();
+    Arc::new(move |wanted, out| {
+        for data in pictures.iter().cycle() {
+            let (data, at) = (data.clone(), Instant::now());
+            if wanted.stopped() || !out.send(Picture { data, at }) {
+                return Ok(());
+            }
+            thread::sleep(Duration::from_secs(1) / 60);
+        }
+        Err("映像がありません".into())
+    })
 }
 
 struct Printer;
@@ -84,6 +114,7 @@ impl InputBackend for Printer {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut settings = Settings::default();
     let mut port: Option<u16> = None;
+    let mut screen = None;
     let mut host: Option<IpAddr> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -93,6 +124,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--bar-top" => settings.shortcut_bar_position = BarPosition::Top,
             "--ignore-palms" => settings.palm_rejection = PalmRejection::Auto,
             "--pen" => settings.pen_mode = true,
+            "--screen" => {
+                let file = args.next().ok_or("--screen needs a file")?;
+                screen = Some(film(&std::fs::read(file)?));
+                settings.mirror_screen = true;
+            }
             "--port" => port = Some(args.next().ok_or("--port needs a number")?.parse()?),
             "--host" => host = Some(args.next().ok_or("--host needs an IP address")?.parse()?),
             _ => return Err(format!("unknown argument: {arg}").into()),
@@ -111,6 +147,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     let engine = InputEngine::new(Box::new(Printer), &settings);
     let hub = Hub::new(engine, settings);
+    if let Some(screen) = screen {
+        hub.set_screen_source(screen);
+    }
     let address = std::net::SocketAddr::new(host, listener.local_addr()?.port());
     line(format_args!("URL http://{address}/?t={}", hub.token()));
     // A thread of its own, as reading a line blocks.
@@ -120,6 +159,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             match command.as_str() {
                 "pause" => control.set_paused(true),
                 "resume" => control.set_paused(false),
+                "screen on" | "screen off" => {
+                    let mut settings = control.settings();
+                    settings.mirror_screen = command.ends_with("on");
+                    control.update_settings(settings);
+                }
                 _ => eprintln!("unknown command: {command}"),
             }
         }

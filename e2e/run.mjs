@@ -988,6 +988,93 @@ async function main(browser, binary, host) {
     desk,
   );
 
+  const film = fileURLToPath(new URL('./screen.h264', import.meta.url));
+  const cinema = await startServer(binary, host, ['--pen', '--screen', film]);
+  await step(
+    'the screen is shown in the frame, and a pen draws whether or not it is',
+    async () => {
+      const context = await newContext(browser, { width: 1180, height: 820 });
+      // Lets the test break the video off.
+      await context.addInitScript(() => {
+        const Peer = window.RTCPeerConnection;
+        window.peers = [];
+        window.RTCPeerConnection = function (...args) {
+          const peer = new Peer(...args);
+          window.peers.push(peer);
+          return peer;
+        };
+      });
+      const slate = await openPhone(context, cinema.url);
+      const { page } = slate;
+      const video = page.locator('#sheet video');
+      const shown = () => video.waitFor({ state: 'visible', timeout: WAIT_MS });
+      const gone = () => video.waitFor({ state: 'hidden', timeout: 1000 });
+      const cdp = await page.context().newCDPSession(page);
+      const box = await page.locator('#sheet').boundingBox();
+      const [x, y] = [box.x + box.width / 4, box.y + box.height / 2];
+      const drawn = async () => {
+        const from = cinema.mark();
+        for (const [type, force] of [['mousePressed', 0.5], ['mouseReleased', 0]]) {
+          await cdp.send('Input.dispatchMouseEvent', {
+            type,
+            x,
+            y,
+            force,
+            pointerType: 'pen',
+            button: 'left',
+            buttons: force ? 1 : 0,
+            clickCount: 1,
+          });
+        }
+        const at = await cinema.wait(from, (text) => text.startsWith('pen contact '));
+        const [across, down] = cinema.lines[at].text.split(' ').slice(2).map(Number);
+        assert.ok(Math.abs(across - 16384) <= 100 && Math.abs(down - 32768) <= 100, `${across} ${down}`);
+      };
+
+      await shown();
+      const frame = await video.boundingBox();
+      for (const side of ['x', 'y', 'width', 'height']) {
+        assert.ok(Math.abs(frame[side] - box[side]) < 1, `${side}: ${frame[side]} ${box[side]}`);
+      }
+      const colours = await video.evaluate((element) => {
+        const canvas = document.createElement('canvas');
+        [canvas.width, canvas.height] = [100, 100];
+        const ink = canvas.getContext('2d');
+        ink.drawImage(element, 0, 0, 100, 100);
+        return [25, 75].map((left) => [...ink.getImageData(left, 50, 1, 1).data]);
+      });
+      const [left, right] = colours;
+      assert.ok(left[0] > 200 && left[2] < 50, `left: ${left}`);
+      assert.ok(right[2] > 200 && right[0] < 50, `right: ${right}`);
+      await drawn();
+
+      cinema.tell('pause');
+      await gone();
+      cinema.tell('resume');
+      await shown();
+      cinema.tell('screen off');
+      await gone();
+      await drawn();
+      cinema.tell('screen on');
+      await shown();
+
+      // Lost behind the back of the page, as when the network drops packets.
+      const lost = await page.evaluate(() => {
+        const peer = window.peers.at(-1);
+        Object.defineProperty(peer, 'connectionState', { value: 'failed' });
+        peer.dispatchEvent(new Event('connectionstatechange'));
+        return window.peers.length;
+      });
+      await gone();
+      await drawn();
+      await shown();
+      assert.equal(await page.evaluate(() => window.peers.length), lost + 1);
+      assert.deepEqual(slate.errors, []);
+      await slate.context.close();
+    },
+    cinema,
+  );
+
   const plain = await startServer(binary, host, []);
   await step(
     'by default the phone shows no control at all',
