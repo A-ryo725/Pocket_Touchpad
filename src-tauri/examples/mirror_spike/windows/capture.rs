@@ -324,15 +324,15 @@ impl Screen {
 /// GPU to convert one: white, with a red box that moves right.
 pub fn pattern(gpu: &Gpu, (width, height): (u32, u32), step: u32) -> Result<ID3D11Texture2D> {
     let (w, h) = (width as usize, height as usize);
-    let left = (step as usize * 10) % (w - 200) & !1;
+    let left = ((step as usize * 10) % (w - 200)) & !1;
     let mut pixels = vec![235; w * h];
     pixels.resize(w * h * 3 / 2, 128);
     for y in 300..500 {
         pixels[y * w + left..][..200].fill(63);
     }
     for y in 150..250 {
-        for pair in pixels[(h + y) * w + left..][..200].chunks_exact_mut(2) {
-            pair.copy_from_slice(&[102, 240]);
+        for pair in pixels[(h + y) * w + left..][..200].as_chunks_mut::<2>().0 {
+            *pair = [102, 240];
         }
     }
     let texture = gpu.texture(
