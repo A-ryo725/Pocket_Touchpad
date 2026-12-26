@@ -123,3 +123,88 @@ jobs:
           name: PocketPad
           path: src-tauri/target/release/PocketPad.exe
           if-no-files-found: error
+
+  # Temporary: the monitor trial. This branch only; main never gets it.
+  monitor-trial:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          shared-key: release
+          save-if: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:web
+      - run: cargo build --release --locked --example monitor_spike
+        working-directory: src-tauri
+      - uses: actions/upload-artifact@v7
+        with:
+          name: monitor_spike
+          path: src-tauri/target/release/examples/monitor_spike.exe
+          if-no-files-found: error
+      # Windows may ask whether to trust the driver's publisher, and nobody is
+      # there to answer. That is something to learn, not to get around.
+      - name: "Temporary: the monitor trial"
+        timeout-minutes: 5
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $exe = 'src-tauri/target/release/examples/monitor_spike.exe'
+          Write-Host "session $((Get-Process -Id $PID).SessionId), interactive $([Environment]::UserInteractive)"
+          $commands = 'status', 'install', 'status', 'attach', 'status', 'detach', 'status',
+                      'attach', 'status', 'touch', 'detach', 'status', 'uninstall', 'status'
+          $failed = @()
+          $number = 0
+          foreach ($command in $commands) {
+            $number++
+            Write-Host "===== $number. monitor_spike $command ====="
+            $out = "$env:RUNNER_TEMP\spike-$number.txt"
+            $process = Start-Process $exe $command -NoNewWindow -PassThru -RedirectStandardOutput $out
+            # Without the handle there is no exit code to read later.
+            $null = $process.Handle
+            if (-not $process.WaitForExit(60000)) {
+              Write-Host 'Still running after 60 s. Windows with a title now:'
+              Get-Process | Where-Object MainWindowTitle |
+                ForEach-Object { Write-Host "  $($_.ProcessName): $($_.MainWindowTitle)" }
+              Get-Process drvinst, rundll32 -ErrorAction SilentlyContinue |
+                ForEach-Object { Write-Host "  running: $($_.ProcessName) in session $($_.SessionId)" }
+              $process.Kill()
+              $process.WaitForExit()
+            }
+            Get-Content -Encoding utf8 $out | Write-Host
+            Write-Host "exit code: $($process.ExitCode)"
+            if ($process.ExitCode -ne 0) { $failed += "$number. $command" }
+          }
+          if ($failed) {
+            Write-Host "failed: $($failed -join ', ')"
+            exit 1
+          }
+      - name: "Temporary: the monitor trial, what Windows noted"
+        if: always()
+        timeout-minutes: 2
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          Write-Host '--- the files as checked out ---'
+          Get-ChildItem src-tauri/examples/monitor_spike/driver -File |
+            ForEach-Object { Write-Host "$((Get-FileHash $_.FullName).Hash)  $($_.Name)" }
+          Write-Host '--- the signature of the catalog ---'
+          Get-AuthenticodeSignature src-tauri/examples/monitor_spike/driver/MttVDD.cat |
+            Format-List Status, StatusMessage, @{ n = 'Signer'; e = { $_.SignerCertificate.Subject } } |
+            Out-String | Write-Host
+          Write-Host '--- trusted publishers of this machine (read only) ---'
+          Get-ChildItem Cert:\LocalMachine\TrustedPublisher | ForEach-Object { Write-Host $_.Subject }
+          Write-Host '--- setupapi.dev.log, the end ---'
+          Get-Content C:\Windows\INF\setupapi.dev.log -Tail 300 | Write-Host

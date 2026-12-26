@@ -16,6 +16,9 @@ pub struct Gpu {
 impl Gpu {
     /// The one the main screen hangs on: no other can capture it.
     pub fn of_main_screen() -> Result<(Self, IDXGIOutput1)> {
+        // Temporary: the monitor trial films the screen named here instead,
+        // such as `\\.\DISPLAY3`.
+        let named = std::env::var("POCKETPAD_SPIKE_DISPLAY").ok();
         // SAFETY: plain COM calls.
         unsafe {
             let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
@@ -27,8 +30,16 @@ impl Gpu {
                     let Ok(output) = adapter.EnumOutputs(j) else {
                         break;
                     };
-                    let at = output.GetDesc()?.DesktopCoordinates;
-                    if (at.left, at.top) == (0, 0) {
+                    let desc = output.GetDesc()?;
+                    let at = desc.DesktopCoordinates;
+                    let wanted = match &named {
+                        Some(named) => {
+                            String::from_utf16_lossy(&desc.DeviceName).trim_end_matches('\0')
+                                == named
+                        }
+                        None => (at.left, at.top) == (0, 0),
+                    };
+                    if wanted {
                         let adapter: IDXGIAdapter = adapter.cast()?;
                         let gpu = Self::on(Some(&adapter), D3D_DRIVER_TYPE_UNKNOWN)?;
                         return Ok((gpu, output.cast()?));
