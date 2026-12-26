@@ -274,6 +274,24 @@ jobs:
           } else {
             Write-Host 'no virtual screen to film'
           }
+          # Left of the main screen the desktop starts at a negative position,
+          # which is what tells whether touch counts from the right corner.
+          if ($name) {
+            Add-Type -Namespace Trial -Name Screens -MemberDefinition @'
+          [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+          public static extern int ChangeDisplaySettingsExW(string name, byte[] mode, System.IntPtr window, int flags, System.IntPtr param);
+          '@
+            # A DEVMODEW that gives only a position: dmSize, dmFields, dmPosition.
+            $mode = [byte[]]::new(220)
+            [BitConverter]::GetBytes([uint16]220).CopyTo($mode, 68)
+            [BitConverter]::GetBytes([int]0x20).CopyTo($mode, 72)
+            [BitConverter]::GetBytes([int]-1440).CopyTo($mode, 76)
+            $moved = [Trial.Screens]::ChangeDisplaySettingsExW($name, $mode, [IntPtr]::Zero, 1, [IntPtr]::Zero)
+            Write-Host "===== moved $name left of the main screen (ChangeDisplaySettingsExW: $moved) ====="
+            Start-Sleep 2
+            Spike status
+            Spike touch
+          }
           Spike detach
           Spike attach
           Spike detach
