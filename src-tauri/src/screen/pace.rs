@@ -79,6 +79,30 @@ impl Pace {
     }
 }
 
+/// When to tell the user that the screen cannot be shown. The lock screen and
+/// the like end a capture for a moment only.
+#[derive(Default)]
+pub struct Trouble {
+    shown: bool,
+    since: Option<Instant>,
+}
+
+impl Trouble {
+    /// How long failures go on before the user is told.
+    const GIVE_UP: Duration = Duration::from_secs(3);
+
+    pub fn picture(&mut self) {
+        self.shown = true;
+        self.since = None;
+    }
+
+    /// After a failure: whether to give up.
+    pub fn failed(&mut self, now: Instant) -> bool {
+        // Without a single picture there is little hope, and the user waits.
+        !self.shown || now - *self.since.get_or_insert(now) >= Self::GIVE_UP
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,6 +129,23 @@ mod tests {
         let wait = pace.wait(now + 5 * MS, false);
         assert!(wait > 11 * MS && wait < 12 * MS, "{wait:?}");
         assert!(pace.due(now + 17 * MS, false, true));
+    }
+
+    #[test]
+    fn trouble_is_told_once_it_lasts() {
+        let now = Instant::now();
+        let second = Duration::from_secs(1);
+        let mut trouble = Trouble::default();
+        assert!(trouble.failed(now), "nothing was ever shown");
+
+        // However long nothing has moved before it.
+        let mut trouble = Trouble::default();
+        trouble.picture();
+        assert!(!trouble.failed(now + 60 * second));
+        assert!(!trouble.failed(now + 62 * second));
+        trouble.picture();
+        assert!(!trouble.failed(now + 64 * second));
+        assert!(trouble.failed(now + 67 * second));
     }
 
     #[test]

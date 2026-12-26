@@ -15,7 +15,7 @@ use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::System::LibraryLoader::{LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
 
-use super::pace::{Pace, Tuning};
+use super::pace::{Pace, Trouble, Tuning};
 use super::{Picture, Pictures, Source, Wanted};
 use capture::Capture;
 use convert::Converter;
@@ -28,8 +28,6 @@ static TURN: Mutex<()> = Mutex::new(());
 
 /// Pause before trying again after a failure.
 const RETRY: Duration = Duration::from_millis(500);
-/// How long failures go on before the user is told.
-const GIVE_UP: Duration = Duration::from_secs(3);
 
 pub fn source() -> Source {
     Arc::new(|wanted, pictures| {
@@ -72,9 +70,9 @@ enum Failure {
 
 fn keep_going(wanted: &Wanted, pictures: &Pictures) -> Result<(), String> {
     let mut software = false;
-    let mut last_sent = None;
+    let mut trouble = Trouble::default();
     loop {
-        let failure = match film(wanted, pictures, software, &mut last_sent) {
+        let failure = match film(wanted, pictures, software, &mut trouble) {
             Ok(()) => return Ok(()),
             Err(failure) => failure,
         };
@@ -82,8 +80,7 @@ fn keep_going(wanted: &Wanted, pictures: &Pictures) -> Result<(), String> {
             software = true;
             continue;
         }
-        // Without a single picture there is little hope, and the user waits.
-        if last_sent.is_none_or(|at: Instant| at.elapsed() >= GIVE_UP) {
+        if trouble.failed(Instant::now()) {
             let (what, error) = match failure {
                 Failure::Capture(error) => ("画面を取り込めませんでした", error),
                 Failure::Encode(error) => ("映像を圧縮できませんでした", error),
@@ -102,7 +99,7 @@ fn film(
     wanted: &Wanted,
     pictures: &Pictures,
     software: bool,
-    last_sent: &mut Option<Instant>,
+    trouble: &mut Trouble,
 ) -> Result<(), Failure> {
     let (gpu, screen) = Gpu::of_main_screen().map_err(Failure::Capture)?;
     let mut capture = Capture::new(&gpu, &screen).map_err(Failure::Capture)?;
@@ -144,7 +141,7 @@ fn film(
             if !pictures.send(Picture { data, at }) {
                 return Ok(());
             }
-            *last_sent = Some(Instant::now());
+            trouble.picture();
         }
     }
     Ok(())
