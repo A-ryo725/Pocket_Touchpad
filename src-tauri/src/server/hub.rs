@@ -11,6 +11,7 @@ use crate::config::Settings;
 use crate::input::{screen_aspect, InputEngine, Navigation};
 use crate::network::{generate_token, token_matches};
 use crate::protocol::{self, ClientEvent};
+use crate::screen::{platform_source, Source};
 
 /// Round trips the statistics are taken over.
 const RTT_SAMPLES: usize = 60;
@@ -27,6 +28,8 @@ pub struct Timing {
     /// How often a pen that is there is said again: Windows takes one it has
     /// not heard of for a while to be gone.
     pub pen_refresh: Duration,
+    /// The least between two attempts to show the screen.
+    pub screen_restart: Duration,
 }
 
 impl Default for Timing {
@@ -36,6 +39,7 @@ impl Default for Timing {
             idle_timeout: Duration::from_secs(2),
             release_retry: Duration::from_millis(200),
             pen_refresh: Duration::from_millis(40),
+            screen_restart: Duration::from_secs(1),
         }
     }
 }
@@ -54,6 +58,8 @@ pub struct Status {
     pub page_reached: bool,
     /// A phone has connected in this run.
     pub phone_seen: bool,
+    /// Why the tablet cannot be shown the screen, if it is to be.
+    pub screen_problem: Option<String>,
 }
 
 /// Why a phone is turned away.
@@ -127,6 +133,8 @@ struct Phone {
     session: u64,
     /// Carries the config frame. Dropping it closes the connection.
     config: watch::Sender<String>,
+    /// See `Claim::screen`.
+    screen: watch::Sender<bool>,
 }
 
 struct State {
@@ -142,6 +150,7 @@ struct State {
     paused: bool,
     page_reached: bool,
     phone_seen: bool,
+    screen_problem: Option<String>,
     shut_down: bool,
 }
 
@@ -165,12 +174,21 @@ pub struct Hub {
     status: watch::Sender<Status>,
     release_failed: Notify,
     navigated: OnceLock<Box<dyn Fn(Navigation) + Send + Sync>>,
+    screen_source: OnceLock<Source>,
     pub(super) timing: Timing,
     /// Origin of the ping timestamps.
     epoch: Instant,
 }
 
 impl Phone {
+    fn show_screen(&self, shown: bool) {
+        self.screen.send_if_modified(|current| {
+            let changed = *current != shown;
+            *current = shown;
+            changed
+        });
+    }
+
     /// Pushes a config frame, unless it is the one the phone has.
     fn send(&self, json: String) {
         self.config.send_if_modified(|current| {
@@ -186,6 +204,9 @@ pub(super) struct Claim {
     pub(super) hub: Arc<Hub>,
     pub(super) session: u64,
     pub(super) config: watch::Receiver<String>,
+    /// Whether to show the screen. Off and on again at once counts as changed,
+    /// although the value is the same.
+    pub(super) screen: watch::Receiver<bool>,
 }
 
 impl Drop for Claim {
@@ -214,11 +235,13 @@ impl Hub {
                 paused: false,
                 page_reached: false,
                 phone_seen: false,
+                screen_problem: None,
                 shut_down: false,
             }),
             status: watch::Sender::default(),
             release_failed: Notify::new(),
             navigated: OnceLock::new(),
+            screen_source: OnceLock::new(),
             timing,
             epoch: Instant::now(),
         })
@@ -229,6 +252,26 @@ impl Hub {
     /// is called.
     pub(crate) fn on_navigation(&self, tell: impl Fn(Navigation) + Send + Sync + 'static) {
         let _ = self.navigated.set(Box::new(tell));
+    }
+
+    /// What to show instead of this PC's screen. Only the first one set is used.
+    pub fn set_screen_source(&self, source: Source) {
+        let _ = self.screen_source.set(source);
+    }
+
+    pub(super) fn screen_source(&self) -> Source {
+        self.screen_source.get_or_init(platform_source).clone()
+    }
+
+    /// Why the screen cannot be shown to `session`, or that it is.
+    pub(super) fn screen_problem(&self, session: u64, problem: Option<String>) {
+        let mut state = self.lock();
+        // It may have been turned off meanwhile, and then has no problem.
+        let shown = state.settings.shows_screen(state.paused);
+        if shown && state.phone.as_ref().is_some_and(|p| p.session == session) {
+            state.screen_problem = problem;
+            self.publish(&state);
+        }
     }
 
     pub fn token(&self) -> String {
@@ -261,6 +304,7 @@ impl Hub {
                 phone.send(std::mem::take(&mut json[usize::from(state.paused)]));
             }
             state.settings = settings;
+            self.show_screen(state);
         });
     }
 
@@ -290,7 +334,19 @@ impl Hub {
         if let Some(phone) = &state.phone {
             phone.send(state.settings.client_config_json(paused, screen_aspect()));
         }
+        self.show_screen(state);
         self.publish(state);
+    }
+
+    /// Has the session start or stop the screen, if that has changed.
+    fn show_screen(&self, state: &mut State) {
+        let shown = state.settings.shows_screen(state.paused);
+        if let Some(phone) = &state.phone {
+            phone.show_screen(shown);
+        }
+        if !shown && state.screen_problem.take().is_some() {
+            self.publish(state);
+        }
     }
 
     /// The phone page has been asked for.
@@ -349,11 +405,15 @@ impl Hub {
                 .settings
                 .client_config_json(state.paused, screen_aspect());
             let (config, receiver) = watch::channel(json);
+            let (screen, shown) = watch::channel(false);
             state.phone = Some(Phone {
                 client: client.to_string(),
                 session,
                 config,
+                screen,
             });
+            state.screen_problem = None;
+            self.show_screen(state);
             state.rtt = Rtt::default();
             state.rate = Rate::new(Instant::now());
             state.phone_seen = true;
@@ -362,6 +422,7 @@ impl Hub {
                 hub: self.clone(),
                 session,
                 config: receiver,
+                screen: shown,
             })
         })
     }
@@ -455,6 +516,7 @@ impl Hub {
         if let Some(phone) = state.phone.take() {
             state.engine.end_session(phone.session);
         }
+        state.screen_problem = None;
         state.rtt = Rtt::default();
         state.rate = Rate::new(Instant::now());
         self.publish(state);
@@ -470,6 +532,7 @@ impl Hub {
             receive_rate: state.rate.per_second,
             page_reached: state.page_reached,
             phone_seen: state.phone_seen,
+            screen_problem: state.screen_problem.clone(),
         };
         self.status.send_if_modified(|current| {
             let changed = *current != status;

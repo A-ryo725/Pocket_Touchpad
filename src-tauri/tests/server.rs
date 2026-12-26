@@ -544,7 +544,7 @@ async fn oversized_message_ends_session() {
     let mut socket = server.connect("a").await;
     send(&mut socket, &DOWN).await;
     assert_eq!(server.call().await, LEFT_DOWN);
-    let _ = socket.send(Message::binary(vec![0; 2000])).await;
+    let _ = socket.send(Message::binary(vec![0; 64 * 1024 + 1])).await;
     assert_eq!(server.call().await, LEFT_UP);
 }
 
