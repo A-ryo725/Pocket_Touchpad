@@ -147,6 +147,16 @@ export function showSettings(form: HTMLFormElement, settings: Settings): void {
     } else {
       control.value = String(value);
     }
+    // The screen goes into the frame of pen tablet mode.
+    if (control.dataset.setting === 'mirrorScreen') control.disabled = !settings.penMode;
     showAmount(control);
   }
+}
+
+export function showScreenProblem(problem: string | null): void {
+  const note = document.getElementById('screen-problem')!;
+  const text = problem ? `画面を映せません。${problem}` : '';
+  // It is read out when it changes, and a state comes twice a second.
+  if (note.textContent !== text) note.textContent = text;
+  note.hidden = !problem;
 }

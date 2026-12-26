@@ -6,7 +6,7 @@ import { createShortcutEditor } from './editor';
 import { createGestureSettings } from './gestures';
 import { createHotkeySettings, hotkeyWarning } from './hotkey';
 import { icon } from './icon';
-import { bindControls, createStore, showSettings } from './settings';
+import { bindControls, createStore, showScreenProblem, showSettings } from './settings';
 import { createStartup } from './startup';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -135,6 +135,7 @@ function render(state: AppState) {
   showNetworks(state);
   diagnosis.show(state);
   showSettings(form, state.settings);
+  showScreenProblem(state.status.screenProblem);
   hotkey.show(state);
   startup.show(state);
   shortcuts.show(state.settings.shortcuts, state.os);

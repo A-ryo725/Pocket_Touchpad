@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
-import { beforeEach, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import type { Settings } from './api';
 import { loadPage } from './dom';
-import { bindControls, showSettings } from './settings';
+import { bindControls, showScreenProblem, showSettings } from './settings';
 
 beforeEach(loadPage);
 
@@ -77,4 +77,43 @@ it('switches pen tablet mode', () => {
   pen.click();
   pen.dispatchEvent(new Event('input'));
   expect(changes.at(-1)).toEqual({ penMode: true });
+});
+
+describe('showing the screen', () => {
+  const parts = () => {
+    const form = document.getElementById('settings') as HTMLFormElement;
+    const mirror = form.querySelector<HTMLInputElement>('[data-setting="mirrorScreen"]')!;
+    return { form, mirror };
+  };
+
+  it('comes right after pen tablet mode, and says what it does', () => {
+    const { form, mirror } = parts();
+    const pen = form.querySelector('[data-setting="penMode"]')!.closest('label')!;
+    const label = mirror.closest('label')!;
+    expect(pen.nextElementSibling).toBe(label);
+    expect(label.textContent).toContain('PCの画面を映す');
+    expect(label.textContent).toContain('タブレットの枠の中に、メインの画面を表示します');
+  });
+
+  it('can be switched only in pen tablet mode, which leaves it as it is', () => {
+    const { form, mirror } = parts();
+    const changes: Partial<Settings>[] = [];
+    bindControls(form, (patch) => changes.push(patch));
+    showSettings(form, { penMode: false, mirrorScreen: true } as Settings);
+    expect([mirror.disabled, mirror.checked]).toEqual([true, true]);
+    showSettings(form, { penMode: true, mirrorScreen: false } as Settings);
+    expect([mirror.disabled, mirror.checked]).toEqual([false, false]);
+    mirror.click();
+    mirror.dispatchEvent(new Event('input'));
+    expect(changes.at(-1)).toEqual({ mirrorScreen: true });
+  });
+
+  it('gives the reason while it cannot', () => {
+    const note = document.getElementById('screen-problem')!;
+    expect(note.hidden).toBe(true);
+    showScreenProblem('理由');
+    expect([note.hidden, note.textContent]).toEqual([false, '画面を映せません。理由']);
+    showScreenProblem(null);
+    expect([note.hidden, note.textContent]).toEqual([true, '']);
+  });
 });
