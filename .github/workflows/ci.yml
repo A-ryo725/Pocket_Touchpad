@@ -279,15 +279,18 @@ jobs:
           if ($name) {
             Add-Type -Namespace Trial -Name Screens -MemberDefinition @'
           [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+          public static extern bool EnumDisplaySettingsW(string name, int number, byte[] mode);
+          [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
           public static extern int ChangeDisplaySettingsExW(string name, byte[] mode, System.IntPtr window, int flags, System.IntPtr param);
           '@
-            # A DEVMODEW that gives only a position: dmSize, dmFields, dmPosition.
+            # The current DEVMODEW (220 bytes, dmSize at 68) with another dmPosition.
             $mode = [byte[]]::new(220)
             [BitConverter]::GetBytes([uint16]220).CopyTo($mode, 68)
-            [BitConverter]::GetBytes([int]0x20).CopyTo($mode, 72)
+            $read = [Trial.Screens]::EnumDisplaySettingsW($name, -1, $mode)
             [BitConverter]::GetBytes([int]-1440).CopyTo($mode, 76)
-            $moved = [Trial.Screens]::ChangeDisplaySettingsExW($name, $mode, [IntPtr]::Zero, 1, [IntPtr]::Zero)
-            Write-Host "===== moved $name left of the main screen (ChangeDisplaySettingsExW: $moved) ====="
+            [BitConverter]::GetBytes([int]0).CopyTo($mode, 80)
+            $moved = [Trial.Screens]::ChangeDisplaySettingsExW($name, $mode, [IntPtr]::Zero, 0, [IntPtr]::Zero)
+            Write-Host "===== moving $name left of the main screen: read $read, changed $moved (0 is success) ====="
             Start-Sleep 2
             Spike status
             Spike touch
