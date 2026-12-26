@@ -2,7 +2,10 @@
 <style>
 body{margin:0;padding:24px;font:16px/1.7 system-ui;background:#f4f4f4;color:#222}
 button,select{font:inherit;padding:6px 14px}
-#patch{width:60vw;height:40vh;margin-top:16px;background:#222}
+#patch{width:60vw;height:36vh;margin-top:8px;background:#222}
+#mover{width:40px;height:40px;background:#c33;margin-top:8px;visibility:hidden}
+#mover.on{visibility:visible;animation:go 1s linear infinite alternate}
+@keyframes go{to{transform:translateX(50vw)}}
 </style>
 <h1>画面表示の試作</h1>
 <p>1. タブレットで、黒いウィンドウのQRコードを読み取る。<br>
@@ -12,6 +15,7 @@ button,select{font:inherit;padding:6px 14px}
 大きさ: <select id="width"><option value="0">そのまま</option><option value="1920">横1920まで</option><option value="1280">横1280まで</option></select>
 <button id="start">画面を映す</button></p>
 <p id="info">接続中…</p>
+<div id="mover"></div>
 <div id="patch"></div>
 <script>
 const $ = id => document.getElementById(id);
@@ -42,15 +46,54 @@ ws.onmessage = async ({ data }) => {
   if (m.gone) { ips = null; pc?.close(); pc = null; say('タブレットを待っています'); }
   if (m.answer) log(`返事を受信。候補 ${paths(withIp(m.answer, ips.tablet))}`);
   if (m.answer && pc) await pc.setRemoteDescription({ type: 'answer', sdp: withIp(m.answer, ips.tablet) });
+  if (m.mode) { mode = m.mode; await sender?.replaceTrack(mode === 'video' ? track : null); drawn = null; picture(); }
+  if ('moving' in m) $('mover').classList.toggle('on', m.moving);
   if (m.flip) { bright = !bright; $('patch').style.background = bright ? '#ddd' : '#222'; }
 };
+
+// The other way: a JPEG of each new picture, over the encrypted data channel.
+let mode = 'video', sender = null, track = null, channel = null, newest = null, busy = false;
+const canvas = new OffscreenCanvas(1, 1), paint = canvas.getContext('2d', { alpha: false });
+const CHUNK = 60000;
+async function capture(source) {
+  const reader = new MediaStreamTrackProcessor({ track: source, maxBufferSize: 1 }).readable.getReader();
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return;
+    newest?.close(); newest = value;
+    if (mode === 'image') picture();
+  }
+}
+let drawn = null;
+async function picture() {
+  if (busy) return;
+  busy = true;
+  try {
+    // Only the newest, and none while the last is on its way.
+    while (mode === 'image' && newest && newest !== drawn && channel?.readyState === 'open' && channel.bufferedAmount < CHUNK) {
+      const frame = drawn = newest, from = performance.now(), limit = Number($('width').value);
+      const scale = limit ? Math.min(1, limit / frame.displayWidth) : 1;
+      const w = Math.round(frame.displayWidth * scale), h = Math.round(frame.displayHeight * scale);
+      if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+      paint.drawImage(frame, 0, 0, w, h);
+      const bytes = await (await canvas.convertToBlob({ type: 'image/jpeg', quality: .75 })).arrayBuffer();
+      if (channel?.readyState !== 'open') break;
+      channel.send(JSON.stringify({ size: bytes.byteLength, made: performance.now() - from }));
+      for (let at = 0; at < bytes.byteLength; at += CHUNK) channel.send(bytes.slice(at, at + CHUNK));
+    }
+  } catch (error) { log(`画像のエラー ${error}`); } finally { busy = false; }
+}
 
 async function connect() {
   pc?.close();
   const mine = pc = new RTCPeerConnection();
   watch(mine);
   mine.onconnectionstatechange = () => say(`映像の接続: ${mine.connectionState}`);
-  const [track] = stream.getVideoTracks();
+  track = stream.getVideoTracks()[0];
+  mode = 'video';
+  channel = mine.createDataChannel('pictures');
+  channel.bufferedAmountLowThreshold = CHUNK - 1;
+  channel.onbufferedamountlow = () => picture();
   track.contentHint = $('hint').value;
   const { width, height, displaySurface } = track.getSettings();
   log(`映す画面 ${displaySurface} ${width}×${height}`);
@@ -59,6 +102,7 @@ async function connect() {
     direction: 'sendonly', streams: [stream],
     sendEncodings: [{ maxBitrate: 20e6, maxFramerate: 60, scaleResolutionDownBy: limit ? Math.max(1, width / limit) : 1 }],
   });
+  sender = transceiver.sender;
   // Encoded by the graphics chip on most PCs, and decoded by it on tablets.
   const codecs = RTCRtpSender.getCapabilities('video').codecs;
   const h264 = c => c.mimeType === 'video/H264';
@@ -76,6 +120,7 @@ $('start').onclick = async () => {
   try {
     stream?.getTracks().forEach(t => t.stop());
     stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 60, cursor: 'always' }, audio: false });
+    capture(stream.getVideoTracks()[0].clone()).catch(e => log(`取り込みのエラー ${e}`));
     if (ips) await connect(); else say('映す準備ができました。タブレットを待っています');
   } catch (error) { log(`映せない ${error}`); say(`映せませんでした: ${error}`); }
 };

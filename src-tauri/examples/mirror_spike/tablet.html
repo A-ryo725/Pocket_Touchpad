@@ -4,16 +4,18 @@
 *{margin:0;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 html,body{height:100%;overflow:hidden;background:#000;color:#bbb;font:13px/1.5 system-ui}
 #sheet{position:fixed;left:50%;top:0;transform:translateX(-50%);outline:1px solid #444}
+canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+canvas[hidden]{display:none}
 video{width:100%;height:100%;object-fit:fill;pointer-events:none;display:block}
 #panel{position:fixed;left:12px;right:12px;bottom:12px;display:flex;gap:12px;align-items:end}
 #info{white-space:pre-wrap;flex:1}
 button{font:inherit;padding:10px 16px;background:#222;color:#fff;border:1px solid #555;border-radius:8px}
 </style>
-<div id="sheet"><video id="video" autoplay playsinline muted></video></div>
-<div id="panel"><div id="info">接続中…</div><button id="measure">遅れを測る</button></div>
+<div id="sheet"><video id="video" autoplay playsinline muted></video><canvas id="image" hidden></canvas></div>
+<div id="panel"><div id="info">接続中…</div><button id="switch">画像方式にする</button><button id="measure">遅れを測る</button></div>
 <script>
 const $ = id => document.getElementById(id), video = $('video'), sheet = $('sheet');
-const aspect = ASPECT, ROUNDS = 20;
+const aspect = ASPECT, ROUNDS = 12;
 const sleep = ms => new Promise(done => setTimeout(done, ms));
 const pick = (list, share) => [...list].sort((a, b) => a - b)[Math.min(list.length - 1, Math.floor(list.length * share))];
 const both = list => list.length ? `中央値 ${pick(list, .5).toFixed(0)}ms・p95 ${pick(list, .95).toFixed(0)}ms` : '—';
@@ -22,12 +24,12 @@ const pings = { without: [], with: [] };
 let measuring = false, ticks = 0;
 
 function fit() {
-  const w = innerWidth, h = innerHeight - 130, width = Math.min(w, h * aspect);
+  const w = innerWidth, h = innerHeight - 190, width = Math.min(w, h * aspect);
   sheet.style.width = width + 'px'; sheet.style.height = width / aspect + 'px';
 }
 fit(); addEventListener('resize', fit);
 for (const t of ['touchstart', 'touchmove', 'gesturestart', 'contextmenu'])
-  document.addEventListener(t, e => e.target.id !== 'measure' && e.cancelable && e.preventDefault(), { passive: false });
+  document.addEventListener(t, e => e.target.tagName !== 'BUTTON' && e.cancelable && e.preventDefault(), { passive: false });
 
 const ws = new WebSocket(`ws://${location.host}/ws/tablet${location.search}`);
 ws.binaryType = 'arraybuffer';
@@ -63,6 +65,16 @@ async function answer(sdp) {
   const mine = pc = new RTCPeerConnection();
   watch(mine);
   mine.onconnectionstatechange = () => { state = `映像の接続: ${mine.connectionState}`; show(); };
+  setMode('video', false);
+  mine.ondatachannel = ({ channel }) => {
+    channel.binaryType = 'arraybuffer';
+    let parts = [], left = 0;
+    channel.onmessage = ({ data }) => {
+      if (typeof data === 'string') { const m = JSON.parse(data); left = m.size; parts = []; made = m.made; return; }
+      parts.push(data); left -= data.byteLength;
+      if (left <= 0) showImage(new Blob(parts, { type: 'image/jpeg' }));
+    };
+  };
   mine.ontrack = ({ track, receiver }) => {
     log('映像を受け取る準備ができた');
     // As little waiting as the browser allows.
@@ -81,10 +93,34 @@ async function answer(sdp) {
   if (mine === pc && open()) ws.send(JSON.stringify({ answer: mine.localDescription.sdp }));
 }
 video.addEventListener('resize', () => log(`映像の大きさ ${video.videoWidth}×${video.videoHeight}`));
+const image = $('image'), imageInk = image.getContext('2d', { alpha: false });
+let mode = 'video', made = 0, shown = 0, bytes = 0, waiting = null, decoding = false;
+async function showImage(blob) {
+  waiting = blob;
+  if (decoding) return;
+  decoding = true;
+  try {
+    while (waiting) {
+      const next = waiting; waiting = null;
+      const picture = await createImageBitmap(next);
+      if (image.width !== picture.width || image.height !== picture.height) { image.width = picture.width; image.height = picture.height; }
+      imageInk.drawImage(picture, 0, 0); picture.close();
+      shown++; bytes += next.size; hasImage = true;
+      if (mode === 'image') image.hidden = false;
+    }
+  } catch (error) { log(`画像を表示できない ${error}`); } finally { decoding = false; }
+}
+let hasImage = false;
+function setMode(next, tell = true) {
+  mode = next; hasImage = false; image.hidden = true;
+  $('switch').textContent = mode === 'video' ? '画像方式にする' : '動画方式にする';
+  if (tell && open()) ws.send(JSON.stringify({ mode }));
+}
+$('switch').onclick = () => { if (!measuring && video.videoWidth) setMode(mode === 'video' ? 'image' : 'video'); };
 addEventListener('pointerup', () => video.srcObject && video.paused && video.play().catch(() => {}));
 
 function show() {
-  $('info').textContent = `${state}\n${stats}  ${encoder}\n画面の遅れ: ${result}\n` +
+  $('info').textContent = `${state}\n${mode === 'video' ? '動画' : '画像'}  ${stats}  ${mode === 'video' ? encoder : ''}\n画面の遅れ: ${result}\n` +
     `入力の往復: 映像なし ${both(pings.without)} / 映像あり ${both(pings.with)}`;
 }
 setInterval(() => {
@@ -102,6 +138,10 @@ setInterval(async () => {
     }
     if (!video.videoWidth || !ticks++) log(`受信 ${s.bytesReceived}バイト 復号 ${s.framesDecoded}枚 再生 ${!video.paused}`);
     before = s;
+    if (mode === 'image') {
+      stats = `画像 ${image.width}×${image.height}  ${shown}枚/秒  ${(bytes * 8 / 1e6).toFixed(1)}Mbps  1枚の作成 ${made.toFixed(0)}ms`;
+      shown = bytes = 0;
+    }
   }
   show();
 }, 1000);
@@ -109,12 +149,10 @@ setInterval(async () => {
 // From here to the PC, its screen, and back in the video.
 const small = document.createElement('canvas'); small.width = 64; small.height = 36;
 const ink = small.getContext('2d', { willReadFrequently: true });
-function look() { ink.drawImage(video, 0, 0, 64, 36); return ink.getImageData(0, 0, 64, 36).data; }
-const nextFrame = () => new Promise(done => {
-  const timer = setTimeout(done, 100);
-  const got = () => { clearTimeout(timer); done(); };
-  video.requestVideoFrameCallback ? video.requestVideoFrameCallback(got) : requestAnimationFrame(got);
-});
+function look() { ink.drawImage(mode === 'image' ? image : video, 0, 0, 64, 36); return ink.getImageData(0, 0, 64, 36).data; }
+// Looks at every refresh, not only when a new picture is announced: on a still
+// screen there may be no second one.
+const nextFrame = () => new Promise(requestAnimationFrame);
 function changed(a, b) {
   let count = 0;
   for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i + 1] - b[i + 1]) > 60) count++;
@@ -124,18 +162,30 @@ $('measure').onclick = async () => {
   if (measuring) return;
   if (!video.videoWidth) { result = '映像がまだ届いていません'; show(); return; }
   measuring = true;
-  const times = []; let lost = 0;
-  for (let i = 0; i < ROUNDS; i++) {
-    // Uneven, so as not to fall in step with the frames.
-    await sleep(500 + Math.random() * 200);
-    const old = look(), from = performance.now();
-    ws.send('{"flip":1}');
-    let seen = false;
-    while (!seen && performance.now() - from < 1500) { await nextFrame(); seen = changed(old, look()); }
-    if (seen) times.push(performance.now() - from); else lost++;
-    result = `測定中 ${i + 1}/${ROUNDS}`; show();
+  const wasMode = mode, lines = [];
+  for (const [way, name] of [['video', '動画'], ['image', '画像']]) {
+    setMode(way);
+    for (const moving of [false, true]) {
+      ws.send(JSON.stringify({ moving }));
+      await sleep(1500);
+      const label = `${name}・${moving ? '動きあり' : '静止'}`, times = []; let lost = 0;
+      for (let i = 0; i < ROUNDS; i++) {
+        // Uneven, so as not to fall in step with the frames.
+        await sleep(500 + Math.random() * 200);
+        const old = look(), from = performance.now();
+        ws.send('{"flip":1}');
+        let seen = false;
+        while (!seen && performance.now() - from < 1500) { await nextFrame(); seen = changed(old, look()); }
+        if (seen) times.push(performance.now() - from); else lost++;
+        result = [...lines, `${label} 測定中 ${i + 1}/${ROUNDS}`].join('\n　'); show();
+      }
+      lines.push(`${label}: ${both(times)}（${times.length}回${lost ? `、見えず ${lost}回` : ''}） ${stats}`);
+      log(lines.at(-1));
+    }
   }
-  result = `${both(times)}（${times.length}回${lost ? `、見えなかった ${lost}回。PCの四角が隠れていないか確認` : ''}）`;
+  ws.send('{"moving":false}');
+  setMode(wasMode);
+  result = ['', ...lines, '測定終了'].join('\n　');
   measuring = false; show();
 };
 
