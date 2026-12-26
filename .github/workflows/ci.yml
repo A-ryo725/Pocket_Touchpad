@@ -66,6 +66,16 @@ jobs:
       - run: pnpm install --frozen-lockfile
       # The crate embeds both pages, so they are built before any cargo command.
       - run: pnpm build:web
+      - name: TEMPORARY repro
+        shell: bash
+        timeout-minutes: 14
+        working-directory: src-tauri
+        run: |
+          cargo build --locked --example dev_server
+          npm i --silent --prefix "$RUNNER_TEMP/pw" playwright
+          (cd "$RUNNER_TEMP/pw" && npx playwright install webkit)
+          cp ../e2e/repro.cjs "$RUNNER_TEMP/pw/"
+          node "$RUNNER_TEMP/pw/repro.cjs" "$PWD/target/debug/examples/dev_server.exe"
       - run: cargo test --locked
         working-directory: src-tauri
       - run: cargo clippy --locked --all-targets -- -D warnings
@@ -105,13 +115,6 @@ jobs:
             echo "::error::PocketPad.exe references VCRUNTIME140.dll"
             exit 1
           fi
-      - name: TEMPORARY repro
-        shell: bash
-        timeout-minutes: 3
-        run: |
-          npm i --silent --prefix "$RUNNER_TEMP/pw" playwright
-          cp e2e/repro.cjs "$RUNNER_TEMP/pw/"
-          node "$RUNNER_TEMP/pw/repro.cjs" "$PWD/src-tauri/target/release/PocketPad.exe"
       # Windows N has no Media Foundation, and has to start the app all the same.
       - name: Check that the libraries for video are loaded late
         shell: pwsh
