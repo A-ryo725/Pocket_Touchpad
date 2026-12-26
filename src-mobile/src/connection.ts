@@ -11,8 +11,10 @@ import {
   isPing,
   PenPhase,
   parseConfig,
+  parseOffer,
   type ClientConfig,
   type Gesture,
+  type Offer,
 } from './protocol';
 import type { Output } from './touchpad';
 
@@ -38,7 +40,7 @@ export interface SocketLike {
   onopen: ((...args: any[]) => void) | null;
   onclose: ((...args: any[]) => void) | null;
   onmessage: ((event: any) => void) | null;
-  send(data: ArrayBuffer): void;
+  send(data: ArrayBuffer | string): void;
   close(): void;
 }
 
@@ -199,6 +201,8 @@ export interface LinkEvents {
   /** Text to show the user; empty while connected. */
   status(text: string): void;
   config(config: ClientConfig): void;
+  /** The PC wants to send video. */
+  offer(offer: Offer): void;
   closed(): void;
 }
 
@@ -230,6 +234,11 @@ export class Connection {
   /** The socket, only while it can carry frames. */
   get socket(): SocketLike | null {
     return this.current?.readyState === OPEN ? this.current : null;
+  }
+
+  /** For what is rare, unlike the frames of `Sender`. */
+  sendText(text: string): void {
+    this.socket?.send(text);
   }
 
   start(): void {
@@ -283,7 +292,9 @@ export class Connection {
   private receive(socket: SocketLike, data: unknown): void {
     if (typeof data === 'string') {
       const config = parseConfig(data);
-      if (config) this.events.config(config);
+      if (config) return this.events.config(config);
+      const offer = parseOffer(data);
+      if (offer) this.events.offer(offer);
     } else if (data instanceof ArrayBuffer && isPing(data)) {
       socket.send(data);
       this.lastHeard = Date.now();

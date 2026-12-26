@@ -4,6 +4,7 @@ import { lostLiftCheck } from './lifts';
 import { createPalmFilter } from './palm';
 import { createPen } from './pen';
 import { ButtonState, type ClientConfig } from './protocol';
+import { createScreen } from './screen';
 import { TouchpadMachine, defaultTuning } from './touchpad';
 import { createUi } from './ui';
 
@@ -34,9 +35,12 @@ const link = new Connection(
       machine.setOptions(next);
       palms.setMode(next.palmRejection);
       ui.apply(next);
+      if (!next.screen) screenView.stop();
       lockOrientation();
     },
+    offer: (offer) => void screenView.offer(offer),
     closed() {
+      screenView.stop();
       lostLifts.clear();
       machine.reset();
       pen.reset();
@@ -47,6 +51,8 @@ const link = new Connection(
   },
   () => document.visibilityState === 'hidden',
 );
+
+const screenView = createScreen(document.querySelector('video')!, (text) => link.sendText(text));
 
 const sender = new Sender(
   () => link.socket,
@@ -186,6 +192,7 @@ function lockOrientation() {
 
 // Capturing, as a finger in pen mode gets no further but may do this.
 addEventListener('pointerup', async () => {
+  screenView.touched();
   // Element fullscreen on WebKit has an exit gesture and overlay that fight a touchpad.
   if ('ongesturestart' in window) return;
   if (!document.fullscreenEnabled || document.fullscreenElement) return;
