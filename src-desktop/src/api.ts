@@ -57,6 +57,7 @@ export interface Settings {
   pinchZoom: boolean;
   palmRejection: 'auto' | 'on' | 'off';
   penMode: boolean;
+  mirrorScreen: boolean;
   gestures: Gestures;
   shortcuts: Shortcut[];
   preferredIp: string | null;
@@ -99,6 +100,8 @@ export interface AppState {
     receiveRate: number;
     pageReached: boolean;
     phoneSeen: boolean;
+    /** Why the tablet cannot be shown the screen, if it is to be. */
+    screenProblem: string | null;
   };
   os: Os;
   notices: string[];

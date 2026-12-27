@@ -1,6 +1,8 @@
 //! Binary frames between the phone and the PC. All integers are Little Endian.
 //! Must match `src-mobile/src/protocol.ts`.
 
+pub mod screen;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MouseButton {
     Left,

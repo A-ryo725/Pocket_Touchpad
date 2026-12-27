@@ -7,12 +7,14 @@ class FakeSocket implements SocketLike {
   bufferedAmount = 0;
   binaryType = 'blob';
   sent: number[][] = [];
+  texts: string[] = [];
   closed = false;
   onopen: (() => void) | null = null;
   onclose: (() => void) | null = null;
   onmessage: ((e: { data: unknown }) => void) | null = null;
 
-  send(data: ArrayBuffer) {
+  send(data: ArrayBuffer | string) {
+    if (typeof data === 'string') return void this.texts.push(data);
     this.sent.push([...new Uint8Array(data)]);
   }
   close() {
@@ -272,6 +274,7 @@ describe('Connection', () => {
   let authStatus: number | Error | Promise<number>;
   let statuses: string[];
   let configs: unknown[];
+  let offers: unknown[];
   let closes: number;
   let hidden: boolean;
   let link: Connection;
@@ -287,6 +290,7 @@ describe('Connection', () => {
     authStatus = 204;
     statuses = [];
     configs = [];
+    offers = [];
     closes = 0;
     hidden = false;
     link = make();
@@ -312,6 +316,7 @@ describe('Connection', () => {
       {
         status: (s) => statuses.push(s),
         config: (c) => configs.push(c),
+        offer: (o) => offers.push(o),
         closed: () => closes++,
       },
       () => hidden,
@@ -354,10 +359,21 @@ describe('Connection', () => {
         shortcuts: [],
         paused: false,
         penMode: false,
+        screen: false,
         screenAspect: 1.6,
       }),
     );
     expect(configs).toHaveLength(1);
+  });
+
+  it('passes on offers of video, and sends text only while open', () => {
+    link.sendText('early');
+    last().open();
+    last().receive('{"type":"offer","id":3,"sdp":"v=0"}');
+    expect(offers).toEqual([{ id: 3, sdp: 'v=0' }]);
+    expect(configs).toEqual([]);
+    link.sendText('late');
+    expect(last().texts).toEqual(['late']);
   });
 
   it('reconnects when pings stop for 3s', async () => {

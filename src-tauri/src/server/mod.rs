@@ -2,6 +2,7 @@
 
 mod assets;
 mod hub;
+mod mirror;
 mod session;
 
 use std::io;
@@ -19,11 +20,13 @@ use serde::Deserialize;
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::network::{is_local_peer, local_nets};
+use crate::protocol::screen;
 use hub::Refusal;
 pub use hub::{Hub, Status, Timing};
 
 const PORT: u16 = 47800;
-const MAX_MESSAGE_BYTES: usize = 1024;
+/// The longest is the tablet's side of the video. Input is a few bytes.
+const MAX_MESSAGE_BYTES: usize = screen::MAX_BYTES;
 /// tungstenite zero-fills this before every read, so its 128 KiB default would
 /// cost more than handling a frame.
 const READ_BUFFER_BYTES: usize = 4096;
@@ -122,6 +125,7 @@ async fn auth(State(hub): State<Arc<Hub>>, Query(who): Query<Credentials>) -> St
 async fn ws(
     upgrade: WebSocketUpgrade,
     State(hub): State<Arc<Hub>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Query(who): Query<Credentials>,
 ) -> Response {
     if who.c.is_empty() {
@@ -133,7 +137,7 @@ async fn ws(
             .read_buffer_size(READ_BUFFER_BYTES)
             .max_message_size(MAX_MESSAGE_BYTES)
             .max_frame_size(MAX_MESSAGE_BYTES)
-            .on_upgrade(|socket| session::run(socket, claim)),
+            .on_upgrade(move |socket| session::run(socket, claim, peer.ip().to_canonical())),
         Err(refusal) => refusal.status().into_response(),
     }
 }
