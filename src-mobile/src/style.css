@@ -74,6 +74,25 @@ video {
   object-fit: fill;
 }
 
+/*
+ * As a second monitor the screen reaches as far as the device lets it: no dead
+ * zone and no frame round it.
+ */
+#app[data-mode='monitor'] {
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
+}
+
+#app[data-mode='monitor'] #sheet {
+  border: 0;
+}
+
+#app[data-mode='monitor'] video {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
 #bar {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(80px, 1fr));

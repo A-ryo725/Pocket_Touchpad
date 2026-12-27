@@ -8,10 +8,12 @@ import {
   encodePinch,
   encodeScroll,
   encodeShortcut,
+  encodeTouch,
   isPing,
   PenPhase,
   parseConfig,
   parseOffer,
+  TouchPhase,
   type ClientConfig,
   type Gesture,
   type Offer,
@@ -55,6 +57,8 @@ export class Sender implements Output {
   /** The pen's newest unsent motion, and the phase last sent. */
   private penMotion: [x: number, y: number, pressure: number] | null = null;
   private penPhase = PenPhase.Leave;
+  /** The newest unsent position of each finger that has moved, by its id. */
+  private fingerMotion = new Map<number, [x: number, y: number]>();
   private lastSend = -Infinity;
   private framePending = false;
 
@@ -118,7 +122,21 @@ export class Sender implements Output {
     this.lastSend = this.now();
   }
 
-  /** The PC has let go of everything, the pen included. */
+  /** As with the pen; a finger lands, lifts or is taken back without waiting. */
+  touch(id: number, phase: TouchPhase, x: number, y: number): void {
+    const socket = this.openSocket();
+    if (!socket) return;
+    if (phase === TouchPhase.Move) {
+      this.fingerMotion.set(id, [x, y]);
+      this.schedule();
+      return;
+    }
+    this.flush();
+    socket.send(encodeTouch(id, phase, x, y));
+    this.lastSend = this.now();
+  }
+
+  /** The PC has let go of everything, the pen and fingers included. */
   clear(): void {
     this.dropMotion();
     this.penPhase = PenPhase.Leave;
@@ -127,6 +145,7 @@ export class Sender implements Output {
   private dropMotion(): void {
     this.moveX = this.moveY = this.scrollX = this.scrollY = this.zoom = 0;
     this.penMotion = null;
+    this.fingerMotion.clear();
   }
 
   private openSocket(): SocketLike | null {
@@ -161,6 +180,11 @@ export class Sender implements Output {
       this.penMotion = null;
       this.lastSend = this.now();
     }
+    for (const [id, [x, y]] of this.fingerMotion) {
+      socket.send(encodeTouch(id, TouchPhase.Move, x, y));
+      this.lastSend = this.now();
+    }
+    this.fingerMotion.clear();
   }
 
   /** As `sendMotion`, for the single value of a pinch. */

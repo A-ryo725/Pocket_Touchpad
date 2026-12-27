@@ -1,6 +1,6 @@
 //! Runs the server with a backend that prints instead of injecting input.
 //!
-//! cargo run --example dev_server -- [--show-buttons] [--show-bar] [--bar-top] [--ignore-palms] [--pen] [--screen FILE] [--port N] [--host IP]
+//! cargo run --example dev_server -- [--show-buttons] [--show-bar] [--bar-top] [--ignore-palms] [--pen] [--monitor] [--screen FILE] [--port N] [--host IP]
 //!
 //! The first line of output is `URL http://...`, then one line per injected call.
 //! Typing `pause` or `resume` does what the hotkey of the app does, and
@@ -152,6 +152,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--bar-top" => settings.shortcut_bar_position = BarPosition::Top,
             "--ignore-palms" => settings.palm_rejection = PalmRejection::Auto,
             "--pen" => settings.mode = Mode::Pen,
+            "--monitor" => settings.mode = Mode::Monitor,
             "--screen" => {
                 let file = args.next().ok_or("--screen needs a file")?;
                 screen = Some(film(&std::fs::read(file)?));

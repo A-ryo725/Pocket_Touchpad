@@ -1075,6 +1075,45 @@ async function main(browser, binary, host) {
     cinema,
   );
 
+  const second = await startServer(binary, host, ['--monitor', '--show-bar']);
+  await step(
+    'as a second monitor a finger touches the picture, and one from the margin does not',
+    async (from) => {
+      const size = { width: 1180, height: 820 };
+      const slate = await openPhone(await newContext(browser, size), second.url);
+      await slate.status('');
+      await slate.page.locator('#bar button').first().waitFor();
+      const box = await slate.page.locator('#sheet').boundingBox();
+      const [x, y] = await slate.center('#sheet');
+      assert.ok(box.y >= 20, `no margin above the picture: ${box.y}`);
+
+      await slate.start([x, box.y / 2, 2]);
+      await slate.move([x, y, 2]);
+      await slate.end();
+      await slate.start([x, y, 1]);
+      await slate.move([x + box.width / 4, y, 1]);
+      await slate.end();
+      await slate.tap(await slate.center('#bar button >> nth=0'));
+      await second.wait(from, COPY[3], 'the copy shortcut');
+
+      const printed = second.since(from);
+      const touches = printed.slice(0, -COPY.length).map((line) => line.split(' '));
+      assert.deepEqual(printed.slice(-COPY.length), COPY);
+      assert.deepEqual(
+        touches.map(([, id, phase]) => `${id} ${phase}`),
+        ['0 down', '0 move', '0 up'],
+      );
+      const near = (got, wanted) => assert.ok(Math.abs(got - wanted) <= 200, `${got} ${wanted}`);
+      for (const [i, across] of [32768, 49151, 49151].entries()) {
+        near(Number(touches[i][3]), across);
+        near(Number(touches[i][4]), 32768);
+      }
+      assert.deepEqual(slate.errors, []);
+      await slate.context.close();
+    },
+    second,
+  );
+
   const plain = await startServer(binary, host, []);
   await step(
     'by default the phone shows no control at all',

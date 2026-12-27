@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Connection, Sender, checkAuth, clientId, type SocketLike } from './connection';
-import { Button, ButtonState, Gesture, PenPhase } from './protocol';
+import { Button, ButtonState, Gesture, PenPhase, TouchPhase } from './protocol';
 
 class FakeSocket implements SocketLike {
   readyState = 0;
@@ -264,6 +264,110 @@ describe('Sender', () => {
     current = socket;
     sender.pen(PenPhase.Contact, 2, 0, 10);
     expect(penFrames()).toEqual([[PenPhase.Contact, 2, 10]]);
+  });
+
+  const Up = TouchPhase.Up;
+  const Down = TouchPhase.Down;
+  const Move = TouchPhase.Move;
+  const Cancel = TouchPhase.Cancel;
+
+  /** Id, phase and x of every touch frame. */
+  const touchFrames = () =>
+    socket.sent.map((f) => {
+      expect(f).toHaveLength(7);
+      expect(f[0]).toBe(0x0a);
+      return [f[1], f[2], new DataView(new Uint8Array(f).buffer).getUint16(3, true)];
+    });
+
+  it('sends a finger landing at once, however soon after what went before', () => {
+    sender.touch(0, Down, 1, 0);
+    sender.touch(1, Down, 2, 0);
+    expect(touchFrames()).toEqual([
+      [0, Down, 1],
+      [1, Down, 2],
+    ]);
+    expect(frames).toEqual([]);
+  });
+
+  it('sends the newest motion of each finger between two frames', () => {
+    sender.touch(0, Down, 1, 0);
+    sender.touch(1, Down, 2, 0);
+    for (const x of [3, 4, 5]) {
+      sender.touch(0, Move, x, 0);
+      sender.touch(1, Move, 10 * x, 0);
+    }
+    expect(touchFrames()).toHaveLength(2);
+    time += 8;
+    nextFrame();
+    nextFrame();
+    expect(touchFrames().slice(2)).toEqual([
+      [0, Move, 5],
+      [1, Move, 50],
+    ]);
+  });
+
+  it('sends a move at once when 8ms have passed', () => {
+    sender.touch(0, Down, 1, 0);
+    time += 8;
+    sender.touch(0, Move, 2, 0);
+    expect(touchFrames().at(-1)).toEqual([0, Move, 2]);
+  });
+
+  it('sends the motion waiting, then a lift, a cancel or a landing at once', () => {
+    for (const phase of [Up, Cancel, Down]) {
+      socket.sent = [];
+      sender.clear();
+      sender.touch(0, Down, 1, 0);
+      sender.touch(0, Move, 2, 0);
+      sender.touch(1, phase, 3, 0);
+      expect(touchFrames()).toEqual([
+        [0, Down, 1],
+        [0, Move, 2],
+        [1, phase, 3],
+      ]);
+      nextFrame();
+      expect(touchFrames()).toHaveLength(3);
+    }
+  });
+
+  it('drops finger motion but never a lift while the socket is backed up', () => {
+    sender.touch(0, Down, 1, 0);
+    socket.bufferedAmount = 1000;
+    time += 100;
+    sender.touch(0, Move, 2, 0);
+    sender.touch(0, Up, 3, 0);
+    sender.touch(1, Cancel, 4, 0);
+    socket.bufferedAmount = 0;
+    nextFrame();
+    expect(touchFrames()).toEqual([
+      [0, Down, 1],
+      [0, Up, 3],
+      [1, Cancel, 4],
+    ]);
+  });
+
+  it('forgets the motion of fingers when cleared', () => {
+    sender.touch(0, Down, 1, 0);
+    sender.touch(0, Move, 2, 0);
+    sender.clear();
+    time += 8;
+    nextFrame();
+    expect(touchFrames()).toHaveLength(1);
+  });
+
+  it('keeps no finger for a connection to come', () => {
+    sender.touch(0, Move, 1, 0);
+    sender.touch(0, Move, 2, 0);
+    current = null;
+    sender.touch(0, Move, 3, 0);
+    nextFrame();
+    current = socket;
+    time += 100;
+    sender.touch(1, Down, 4, 0);
+    expect(touchFrames()).toEqual([
+      [0, Move, 1],
+      [1, Down, 4],
+    ]);
   });
 });
 
