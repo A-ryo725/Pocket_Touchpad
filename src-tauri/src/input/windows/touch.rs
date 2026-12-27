@@ -81,6 +81,8 @@ fn flags(phase: TouchPhase) -> POINTER_FLAGS {
         TouchPhase::Down => there | POINTER_FLAG_DOWN,
         TouchPhase::Move => there | POINTER_FLAG_UPDATE,
         TouchPhase::Up => POINTER_FLAG_UP,
+        // Only given beside fingers that stay (see `input::fingers`), where
+        // the window sees it as an ordinary lift.
         TouchPhase::Cancel => POINTER_FLAG_UP | POINTER_FLAG_CANCELED,
     }
 }
