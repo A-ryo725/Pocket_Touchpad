@@ -18,28 +18,49 @@ function Finish {
 }
 
 # Stands in for a person who says no when Windows asks about the publisher, on
-# this disposable machine. It only ever refuses: nothing here, and nothing in
-# PocketPad, can accept that prompt.
+# this disposable machine. It only ever refuses, by the button or by closing the
+# prompt: nothing here, and nothing in PocketPad, can accept it.
 function Press-Refusal {
   Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+  Add-Type -Namespace Trial -Name Prompt -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern bool PostMessageW(System.IntPtr window, uint message, System.IntPtr w, System.IntPtr l);
+'@
   $element = [System.Windows.Automation.AutomationElement]
   $scope = [System.Windows.Automation.TreeScope]
   $title = [System.Windows.Automation.PropertyCondition]::new($element::NameProperty, 'Windows Security')
-  $inside = @()
   $until = (Get-Date).AddSeconds(90)
-  while ((Get-Date) -lt $until) {
+  $window = $null
+  while (-not $window) {
+    if ((Get-Date) -gt $until) { return $false }
     Start-Sleep -Seconds 1
     $window = $element::RootElement.FindFirst($scope::Children, $title)
-    if (-not $window) { continue }
-    $inside = @($window.FindAll($scope::Descendants, [System.Windows.Automation.Condition]::TrueCondition))
-    $button = $inside | Where-Object { $_.Current.Name -match '^Don.t Install$' } | Select-Object -First 1
-    if (-not $button) { continue }
-    $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-    Write-Host "pressed '$($button.Current.Name)' on the Windows Security prompt"
-    return $true
   }
-  $inside | ForEach-Object { Write-Host "  in the prompt: $($_.Current.ControlType.ProgrammaticName) $($_.Current.Name)" }
-  $false
+  # What the prompt draws may come a moment after the window does.
+  Start-Sleep -Seconds 3
+  $inside = @($window.FindAll($scope::Descendants, [System.Windows.Automation.Condition]::TrueCondition))
+  $inside | ForEach-Object {
+    $now = $_.Current
+    Write-Host "  in the prompt: $($now.ControlType.ProgrammaticName) '$($now.Name)' $($now.ClassName) $($now.NativeWindowHandle)"
+  }
+  foreach ($no in $inside | Where-Object { $_.Current.Name -match '^\W*Don.t\W+Install$' }) {
+    $pattern = $null
+    if ($no.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref] $pattern)) {
+      $pattern.Invoke()
+      Write-Host "pressed '$($no.Current.Name)'"
+      return $true
+    }
+    if ($no.Current.NativeWindowHandle) {
+      # BM_CLICK
+      $null = [Trial.Prompt]::PostMessageW([IntPtr] $no.Current.NativeWindowHandle, 0xF5, [IntPtr]::Zero, [IntPtr]::Zero)
+      Write-Host "clicked '$($no.Current.Name)'"
+      return $true
+    }
+  }
+  # WM_CLOSE, which the prompt takes as no.
+  $null = [Trial.Prompt]::PostMessageW([IntPtr] $window.Current.NativeWindowHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
+  Write-Host 'closed the prompt'
+  $true
 }
 
 # The exe has no console, so it is waited for and its errors go to a file.

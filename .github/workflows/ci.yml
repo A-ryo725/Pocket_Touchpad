@@ -212,6 +212,19 @@ jobs:
           $before = Screens 'before'
           Expect-Nothing 'before the install'
 
+          # As administrator the helper must not follow a link to another place,
+          # nor touch a folder that holds something of someone else.
+          $elsewhere = New-Item -ItemType Directory "$env:RUNNER_TEMP\elsewhere"
+          $link = New-Item -ItemType Junction -Path "$env:ProgramFiles\PocketPad" -Target $elsewhere
+          Helper '--install-display' 12
+          Check 'nothing was written where the link leads' (-not (Get-ChildItem $elsewhere -Recurse -Force))
+          $link.Delete()
+          $null = New-Item -ItemType File "$folder\someone-elses.txt" -Force
+          Helper '--install-display' 12
+          Check 'the other file is all that is there' ((Get-ChildItem $folder -Force).Name -eq 'someone-elses.txt')
+          Remove-Item -Recurse "$env:ProgramFiles\PocketPad"
+          Expect-Nothing 'after being refused the folder'
+
           Helper '--install-display' 0
           $installed = State
           Write-Host $installed
