@@ -360,17 +360,17 @@ async fn texts_that_make_no_sense_change_nothing() {
 #[tokio::test]
 async fn asking_again_and_again_starts_it_no_more_often_than_allowed() {
     let server = start().await;
+    // From before the first start, so that an offer that is slow to get here
+    // cannot make the time to the next look too short.
+    let begin = Instant::now();
     let mut socket = server.connect().await;
     next(&mut socket, "offer").await;
-    let mut last = Instant::now();
-    for _ in 0..3 {
+    for again in 1..=3 {
         for _ in 0..3 {
             say(&mut socket, json!({"type": "retry"})).await;
         }
         next(&mut socket, "offer").await;
-        // Less the time the first offer took to get here.
-        assert!(last.elapsed() > RESTART * 3 / 4, "{:?}", last.elapsed());
-        last = Instant::now();
+        assert!(begin.elapsed() >= RESTART * again, "{:?}", begin.elapsed());
     }
 }
 
