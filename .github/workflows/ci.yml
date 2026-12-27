@@ -425,6 +425,9 @@ jobs:
         run: |
           [Console]::OutputEncoding = [Text.Encoding]::UTF8
           $exe = (Resolve-Path 'target/debug/examples/monitor_spike.exe').Path
-          Write-Host '===== real ====='
-          & $exe real
+          Write-Host '===== drag ====='
+          & $exe drag
+          Write-Host "exit code: $LASTEXITCODE"
+          Write-Host '===== latency ====='
+          & $exe latency
           Write-Host "exit code: $LASTEXITCODE"

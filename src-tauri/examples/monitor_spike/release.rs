@@ -439,7 +439,7 @@ pub fn release() -> Outcome {
     together()
 }
 
-fn contact(id: u8, x: i32, phase: TouchPhase) -> Contact {
+pub(crate) fn contact(id: u8, x: i32, phase: TouchPhase) -> Contact {
     let (width, height) = main_size();
     Contact {
         id,
