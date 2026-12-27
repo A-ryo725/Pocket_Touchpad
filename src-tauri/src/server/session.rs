@@ -1,14 +1,17 @@
 //! One WebSocket connection, from upgrade to release.
 
+use std::net::IpAddr;
+
 use axum::extract::ws::{Message, WebSocket};
 use tokio::time::{interval, sleep, timeout_at, Instant, MissedTickBehavior};
 
 use super::hub::Claim;
+use super::mirror::Show;
 use crate::protocol::{self, ClientEvent};
 
 /// Ends when the phone goes quiet or away, or loses its claim; dropping the
 /// claim then releases all input.
-pub(super) async fn run(mut socket: WebSocket, mut claim: Claim) {
+pub(super) async fn run(mut socket: WebSocket, mut claim: Claim, phone: IpAddr) {
     let hub = claim.hub.clone();
     let timing = hub.timing;
     let mut ping = interval(timing.ping_interval);
@@ -21,6 +24,9 @@ pub(super) async fn run(mut socket: WebSocket, mut claim: Claim) {
     tokio::pin!(rest);
     // Send the config that is already there.
     claim.config.mark_changed();
+    // Ends with this function, and the video with it.
+    let mut show = Show::new(hub.clone(), claim.session, phone);
+    show.set(*claim.screen.borrow_and_update());
 
     loop {
         let outgoing = tokio::select! {
@@ -28,13 +34,17 @@ pub(super) async fn run(mut socket: WebSocket, mut claim: Claim) {
                 Some(Ok(Message::Close(_)) | Err(_)) | None => break,
                 Some(Ok(message)) => {
                     heard = Instant::now();
-                    if let Message::Binary(frame) = message {
-                        if let Ok(event) = protocol::decode(&frame) {
-                            if matches!(event, ClientEvent::Pen(_)) {
-                                pen_said = heard;
+                    match message {
+                        Message::Binary(frame) => {
+                            if let Ok(event) = protocol::decode(&frame) {
+                                if matches!(event, ClientEvent::Pen(_)) {
+                                    pen_said = heard;
+                                }
+                                hub.handle(claim.session, event);
                             }
-                            hub.handle(claim.session, event);
                         }
+                        Message::Text(text) => show.hear(&text),
+                        _ => {}
                     }
                     continue;
                 }
@@ -47,6 +57,11 @@ pub(super) async fn run(mut socket: WebSocket, mut claim: Claim) {
                 let config = claim.config.borrow_and_update().clone();
                 Message::text(config)
             }
+            Ok(()) = claim.screen.changed() => {
+                show.set(*claim.screen.borrow_and_update());
+                continue;
+            }
+            offer = show.next() => Message::text(offer),
             _ = ping.tick() => Message::binary(hub.ping_frame(claim.session)),
             () = &mut rest, if hub.pen_active(claim.session) => {
                 // As with `idle`: a pen that moves does not touch the timer.

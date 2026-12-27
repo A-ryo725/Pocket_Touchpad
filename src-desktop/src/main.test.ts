@@ -33,6 +33,7 @@ const state = {
     receiveRate: 0,
     pageReached: false,
     phoneSeen: false,
+    screenProblem: null,
   },
   os: 'windows',
   notices: [],

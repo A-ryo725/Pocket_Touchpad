@@ -64,6 +64,8 @@ pub struct Settings {
     pub palm_rejection: PalmRejection,
     /// The phone or tablet answers to a pen only, which draws on the screen.
     pub pen_mode: bool,
+    /// In pen mode, the tablet shows the main screen in its frame.
+    pub mirror_screen: bool,
     /// What three fingers do.
     pub gestures: Gestures,
     pub shortcuts: Vec<Shortcut>,
@@ -96,6 +98,7 @@ impl Default for Settings {
             pinch_zoom: true,
             palm_rejection: PalmRejection::Off,
             pen_mode: false,
+            mirror_screen: false,
             gestures: Gestures::default(),
             shortcuts: default_shortcuts(TargetOs::current()),
             preferred_ip: None,
@@ -151,6 +154,11 @@ impl Settings {
         self
     }
 
+    /// Whether the tablet is to show the screen while it is connected.
+    pub fn shows_screen(&self, paused: bool) -> bool {
+        self.pen_mode && self.mirror_screen && !paused
+    }
+
     /// The config text frame sent to the phone, which is also told whether the
     /// PC is taking its input and of the shape of the screen a pen draws on.
     pub fn client_config_json(&self, paused: bool, screen_aspect: f64) -> String {
@@ -181,6 +189,7 @@ impl Settings {
                 .collect(),
             paused,
             pen_mode: self.pen_mode,
+            screen: self.shows_screen(paused),
             screen_aspect,
         };
         serde_json::to_string(&config).expect("plain data serializes")
@@ -216,6 +225,8 @@ struct ClientConfig<'a> {
     shortcuts: Vec<ClientShortcut<'a>>,
     paused: bool,
     pen_mode: bool,
+    /// Video of the screen may be shown.
+    screen: bool,
     /// Width / height.
     screen_aspect: f64,
 }
@@ -353,6 +364,7 @@ mod tests {
             pinch_zoom: false,
             palm_rejection: PalmRejection::Auto,
             pen_mode: true,
+            mirror_screen: true,
             gestures: Gestures {
                 swipe_up: Action::Nothing,
                 swipe_down: Action::MiddleClick,
@@ -485,6 +497,40 @@ mod tests {
         };
         assert_eq!(SettingsStore::load(&path).1, expected);
         assert_eq!(dir.files(), ["settings.json"]);
+    }
+
+    #[test]
+    fn the_screen_is_not_shown_by_default_nor_in_older_files() {
+        assert!(!Settings::default().mirror_screen);
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        let mut older = serde_json::to_value(changed()).unwrap();
+        assert_eq!(older["mirrorScreen"], json!(true));
+        older.as_object_mut().unwrap().remove("mirrorScreen");
+        fs::write(&path, older.to_string()).unwrap();
+        let expected = Settings {
+            mirror_screen: false,
+            ..changed()
+        };
+        assert_eq!(SettingsStore::load(&path).1, expected);
+        assert_eq!(dir.files(), ["settings.json"]);
+    }
+
+    #[test]
+    fn the_screen_is_shown_only_in_pen_mode_and_while_not_paused() {
+        for bits in 0..8 {
+            let [pen_mode, mirror_screen, paused] = [1, 2, 4].map(|bit| bits & bit != 0);
+            let settings = Settings {
+                pen_mode,
+                mirror_screen,
+                ..Settings::default()
+            };
+            let expected = pen_mode && mirror_screen && !paused;
+            assert_eq!(settings.shows_screen(paused), expected, "{bits:03b}");
+            let text = settings.client_config_json(paused, 1.6);
+            let sent: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(sent["screen"], json!(expected), "{bits:03b}");
+        }
     }
 
     #[test]
@@ -788,6 +834,7 @@ mod tests {
                 "shortcuts": [{"id": 3, "label": "閉じる"}],
                 "paused": false,
                 "penMode": true,
+                "screen": true,
                 "screenAspect": 1.6,
             })
         );

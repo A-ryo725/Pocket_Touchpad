@@ -29,10 +29,11 @@
 - **PC側コア（Rust）**:
   - `tokio` + `axum`（または `tokio-tungstenite`）：内蔵HTTP / WebSocketサーバー
   - `rust-embed`：スマホ側Webアセットのバイナリ内包
+  - `str0m`：PC画面の映像の送信（WebRTC）。取り込みと圧縮はWindowsの標準機能（DXGI、Media Foundation）
   - OS低レベル入力API：Windowsは `windows` (`SendInput`)、macOSは `core-graphics` (`CGEventPost`)
   - `if-addrs`（LAN IP自動判別）、`qrcode`、`serde` / `serde_json`、`rand`
 - **スマホ側クライアント**: **Vanilla TypeScript + Vite**（React/Vue等のフレームワーク禁止）
-- **通信**: 同一LAN内ローカルHTTP + ローカルWebSocket（Binary Frame、`TCP_NODELAY` 有効）
+- **通信**: 同一LAN内ローカルHTTP + ローカルWebSocket（Binary Frame、`TCP_NODELAY` 有効）。PC画面の映像だけは、同一LAN内のWebRTC（UDP）で送る
 - **外部サーバー・クラウド・DB**: 一切使用しない（完全ローカル完結）
 
 ---
@@ -50,6 +51,7 @@
 │   │   ├── main.ts          # 初期化・フルスクリーン・接続管理
 │   │   ├── touchpad.ts      # Pointer Events / ジェスチャー状態機械
 │   │   ├── protocol.ts      # バイナリエンコード/デコード（Rust側と完全一致）
+│   │   ├── screen.ts        # PC画面の映像の受信と表示
 │   │   └── ui.ts            # 操作専用ミニマルUI（ショートカットバー等）
 │   └── dist/                # ビルド成果物（PC側バイナリへ rust-embed で内包）
 ├── src-desktop/             # PC側設定UI（Tauri WebView用：QR・感度・ショートカット・表示設定）
@@ -62,6 +64,10 @@
         │   ├── mod.rs       # InputBackend トレイト、加速度・サブピクセル・フェイルセーフ
         │   ├── windows.rs   # Windows SendInput 実装 (#[cfg(target_os = "windows")])
         │   └── macos.rs     # macOS CGEventPost 実装 (#[cfg(target_os = "macos")])
+        ├── screen/          # PC画面の映像
+        │   ├── mod.rs       # 映像の取得元の型、OSごとの選択
+        │   ├── stream.rs    # WebRTCでの送信（OS非依存）
+        │   └── windows/     # 取り込み・変換・圧縮 (#[cfg(windows)])
         ├── config/          # 設定永続化・OS別デフォルトショートカット管理
         └── network/         # LAN IP自動判別・ワンタイムトークン・QR生成
 ```
@@ -89,6 +95,7 @@
 
 ### 4.3 クロスプラットフォーム・OS抽象化ルール
 - Phase 1 は Windows 10/11 を先行実装するが、OS固有コード（`windows-rs` の `SendInput` 等）をサーバー層やジェスチャー処理に直接書いてはならない。
+- 画面の取り込みと圧縮のOS固有コードは `src-tauri/src/screen/` の中だけに置き、外からは `Source` として使う。入力は次のとおり。
 - 必ず `src-tauri/src/input/mod.rs` の `InputBackend` トレイト経由で呼び出し、OS固有実装は `#[cfg(target_os = "windows")]` / `#[cfg(target_os = "macos")]` で分離する。
 - ショートカット定義はOS非依存の論理キー表現を用い、Windows（`Ctrl`/`Alt`/`Win`）と macOS（`Cmd`/`Option`）の変換およびデフォルトプリセット自動切替を綺麗に行える構造にする。
 
@@ -134,7 +141,7 @@ cargo clippy --all-targets -- -D warnings
 - [ ] ホットパスにJSONパースや不要な待ち時間が混入していないか
 - [ ] スマホ画面に設定ボタンなど誤操作を招く要素が増えていないか
 - [ ] `src-mobile/dist` の合計サイズが 100KB 以下か
-- [ ] OS固有APIが `input/` 抽象化層の外に漏れていないか
+- [ ] OS固有APIが `input/`・`screen/` 抽象化層の外に漏れていないか
 - [ ] 異常切断時のマウスボタン・修飾キー自動解放が壊れていないか
 - [ ] Phase 1（MVP）のスコープを逸脱した過剰実装になっていないか
 

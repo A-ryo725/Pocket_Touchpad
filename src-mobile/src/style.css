@@ -54,6 +54,7 @@ body {
 
 /* Stands for the PC's screen: as large as fits, in its shape. */
 #sheet {
+  position: relative;
   width: min(100cqw, 100cqh * var(--aspect));
   aspect-ratio: var(--aspect);
   padding: 12px;
@@ -62,6 +63,15 @@ body {
   color: #666;
   text-align: center;
   pointer-events: none;
+}
+
+/* Over the border too, as the PC's screen is the whole frame to the pen. */
+video {
+  position: absolute;
+  inset: -1px;
+  width: calc(100% + 2px);
+  height: calc(100% + 2px);
+  object-fit: fill;
 }
 
 #bar {
