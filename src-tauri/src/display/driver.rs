@@ -306,6 +306,13 @@ pub fn told_apart(
     }
 }
 
+/// Whether every device of the driver is one PocketPad made and it works, so
+/// that any virtual screen on the desktop is ours to take off.
+pub fn every_one_ours(marker: Option<&Marker>, devices: &[Seen]) -> bool {
+    let owned = |device: &Seen| marker.is_some_and(|marker| marker.owns(device));
+    devices.iter().all(owned) && devices.iter().any(|device| device.bound)
+}
+
 /// Whether a device keeps an install from going ahead.
 pub fn stands_in_the_way(marker: Option<&Marker>, devices: &[Seen]) -> bool {
     devices.iter().any(|device| {
@@ -443,6 +450,33 @@ mod tests {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect()
+    }
+
+    #[test]
+    fn virtual_screens_are_ours_only_while_no_other_device_is_there() {
+        let marker = Marker {
+            device: Some("A".into()),
+            before: None,
+            umdf_was_there: false,
+        };
+        let seen = |id: &str, marked, bound| Seen {
+            id: id.into(),
+            marked,
+            bound,
+        };
+        let ours = seen("A", true, true);
+        let theirs = seen("B", false, true);
+        for (marker, devices, all) in [
+            (Some(&marker), vec![ours.clone()], true),
+            (Some(&marker), vec![ours.clone(), theirs.clone()], false),
+            (Some(&marker), vec![theirs], false),
+            // Without a driver it has no screen.
+            (Some(&marker), vec![seen("A", true, false)], false),
+            (Some(&marker), vec![], false),
+            (None, vec![ours], false),
+        ] {
+            assert_eq!(every_one_ours(marker, &devices), all, "{devices:?}");
+        }
     }
 
     #[test]

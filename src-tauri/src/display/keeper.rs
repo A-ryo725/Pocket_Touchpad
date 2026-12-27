@@ -6,6 +6,10 @@ use std::time::{Duration, Instant};
 use super::{nearest, Size, SIZES};
 
 /// What happened.
+///
+/// Whoever feeds these keeps to the following, as the keeper cannot look at the
+/// screens itself. A monitor that Windows brings back while none is there has no
+/// input: whoever feeds these takes it off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Input {
     /// A tablet with a screen of this size is to have a monitor.
@@ -14,13 +18,18 @@ pub enum Input {
     Lost,
     /// No monitor is to be there, from now.
     Stop,
-    /// The order to attach was carried out.
+    /// The order to attach was carried out: the monitor is on the desktop.
     Attached,
-    /// The order could not be carried out.
+    /// The order could not be carried out. After an order to attach, this says
+    /// that no monitor is on the desktop. If one was left there all the same,
+    /// answer `Attached` and follow it with `Stop`, so that it is taken away and
+    /// never believed gone. After an order to detach it may still be there.
     Failed,
-    /// The order to detach was carried out.
+    /// The order to detach was carried out, or there was nothing to take away.
     Detached,
-    /// Someone else took the monitor away.
+    /// Someone else took the monitor away. Said only once the outstanding order
+    /// has its answer, and only from a fresh look at the screens, never from a
+    /// notification that may be old: our own orders change them too.
     Removed,
 }
 
@@ -75,20 +84,26 @@ impl Keeper {
                 }
                 None
             }
+            // An answer that does not fit the order that is out changes nothing,
+            // so that it cannot clear that one.
             Input::Attached => {
-                let Some(Order::Attach(view)) = self.out.take() else {
+                let Some(Order::Attach(view)) = self.out else {
                     return None;
                 };
+                self.out = None;
                 self.monitor = Monitor::Present(view);
                 self.order()
             }
             Input::Detached => {
+                if self.out != Some(Order::Detach) {
+                    return None;
+                }
                 self.out = None;
                 self.monitor = Monitor::Absent;
                 self.order()
             }
             Input::Failed => {
-                if self.out.take() == Some(Order::Detach) {
+                if self.out.take()? == Order::Detach {
                     self.monitor = Monitor::Unsure;
                 }
                 // Tried again by itself, it would most likely fail for ever.
@@ -144,6 +159,12 @@ impl Keeper {
 }
 
 /// Whether both get the same monitor, so that it can stay.
+///
+/// Goes by our own six sizes, also where the driver was installed some other way
+/// and has a list of its own. Ours are close together, so two views that share
+/// one of them differ little, and the worst a kept monitor does is black edges a
+/// little wider than need be. The other way round, a change of ours that means
+/// the same size there only takes the monitor off and on again.
 fn same_shape(a: Size, b: Size) -> bool {
     nearest(a, &SIZES) == nearest(b, &SIZES)
 }
@@ -332,6 +353,18 @@ mod tests {
         let (mut keeper, now) = showing();
         keeper.take(Input::Wanted(B), now);
         assert_eq!(keeper.take(Input::Removed, now), None);
+        assert_eq!(keeper.take(Input::Detached, now), Some(Order::Attach(B)));
+    }
+
+    #[test]
+    fn a_wrong_answer_does_not_clear_another_order() {
+        let (mut keeper, now) = keeper();
+        keeper.take(Input::Wanted(A), now);
+        assert_eq!(keeper.take(Input::Detached, now), None);
+        // The order to attach is still out, so nothing else is ordered.
+        assert_eq!(keeper.take(Input::Wanted(B), now), None);
+        assert_eq!(keeper.take(Input::Attached, now), Some(Order::Detach));
+        assert_eq!(keeper.take(Input::Attached, now), None);
         assert_eq!(keeper.take(Input::Detached, now), Some(Order::Attach(B)));
     }
 

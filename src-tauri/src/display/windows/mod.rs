@@ -5,6 +5,8 @@
 mod config;
 mod devices;
 mod install;
+mod monitors;
+mod watch;
 
 use std::fmt::Display;
 use std::io::Write;
@@ -24,24 +26,41 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-use super::driver::{self, Driver, Installed, Problem, Task};
+use super::driver::{self, Driver, Installed, Marker, Problem, Seen, Task};
 
 pub use install::helper;
+pub use monitors::platform_monitors;
 
-/// What there is of the driver. Needs no administrator.
-pub fn driver() -> Driver {
+/// The record of what PocketPad installed, and the devices with the driver's
+/// id. Either may fail to be read.
+fn found() -> (Result<Option<Marker>, ()>, Result<Vec<Seen>, ()>) {
     let marker = install::folder()
         .map_err(drop)
         .and_then(|folder| driver::read_record(&folder).map_err(drop));
-    let devices = devices::ours().map(|(_, found)| {
+    let devices = devices::ours().map_err(drop).map(|(_, found)| {
         let seen = found.into_iter().map(|device| device.seen);
-        seen.collect::<Vec<_>>()
+        seen.collect()
     });
+    (marker, devices)
+}
+
+/// What there is of the driver. Needs no administrator.
+pub fn driver() -> Driver {
+    let (marker, devices) = found();
     driver::told_apart(
         x64(),
         marker.as_ref().map(Option::as_ref).map_err(|_| ()),
         devices.as_deref().map_err(|_| ()),
     )
+}
+
+/// Whether every virtual screen there can be is of PocketPad's own device, and
+/// so its own to take off. Needs no administrator.
+fn every_one_ours() -> bool {
+    let (Ok(marker), Ok(devices)) = found() else {
+        return false;
+    };
+    driver::every_one_ours(marker.as_ref(), &devices)
 }
 
 /// Installs the driver. Waits for the user and for Windows, so call it from a

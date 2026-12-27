@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use super::{Area, Size};
+use super::{Area, Layout, Shown, Size};
 
 /// What the extra monitor can be, all at 60Hz. None is larger than what is
 /// sent, so that nothing is scaled down.
@@ -28,6 +28,72 @@ pub fn nearest(view: Size, sizes: &[Size]) -> Option<Size> {
         .iter()
         .copied()
         .min_by(|a, b| off(a).total_cmp(&off(b)))
+}
+
+/// The largest the video that is sent can be.
+const SENT: Size = size(1920, 1080);
+
+/// The one of a driver's own `sizes` for `view`: the closest shape, and of those
+/// the largest that is not scaled down on the way, or if all are, the smallest.
+/// Only ones that are wide, if there are any, as ours are.
+pub fn fitting(view: Size, sizes: &[Size]) -> Option<Size> {
+    let area = |s: &Size| u64::from(s.width) * u64::from(s.height);
+    let sent = |s: &Size| s.width <= SENT.width && s.height <= SENT.height;
+    let wide: Vec<Size> = sizes
+        .iter()
+        .copied()
+        .filter(|s| s.width >= s.height)
+        .collect();
+    let mut choice = if wide.is_empty() {
+        sizes.to_vec()
+    } else {
+        wide
+    };
+    // `nearest` keeps the first of those that are as close.
+    if choice.iter().any(sent) {
+        choice.retain(sent);
+        choice.sort_by_key(|s| std::cmp::Reverse(area(s)));
+    } else {
+        choice.sort_by_key(area);
+    }
+    nearest(view, &choice)
+}
+
+/// A screen of the desktop, as far as `laid_out` needs to know it.
+pub struct Listed<'a> {
+    pub at: Area,
+    pub name: &'a str,
+    /// The monitor's device path, which stays with it.
+    pub monitor: &'a str,
+    pub is_virtual: bool,
+}
+
+/// What the desktop of `screens` looks like. The extra monitor is the virtual
+/// one with the device path `showing`, or else the first there is.
+pub fn laid_out(screens: &[Listed], showing: Option<&str>) -> Layout {
+    // Should Windows list no screen at all, this keeps a shape to work with.
+    let none = Area {
+        x: 0,
+        y: 0,
+        width: SENT.width,
+        height: SENT.height,
+    };
+    let main = screens.iter().find(|s| (s.at.x, s.at.y) == (0, 0));
+    let main = main.or(screens.first()).map_or(none, |s| s.at);
+    let left = screens.iter().map(|s| s.at.x).min();
+    let top = screens.iter().map(|s| s.at.y).min();
+    let virtual_ones = || screens.iter().filter(|s| s.is_virtual);
+    let extra = virtual_ones()
+        .find(|s| Some(s.monitor) == showing)
+        .or_else(|| virtual_ones().next());
+    Layout {
+        main,
+        origin: (left.unwrap_or(0), top.unwrap_or(0)),
+        extra: extra.map(|s| Shown {
+            name: Some(s.name.into()),
+            area: s.at,
+        }),
+    }
 }
 
 /// Where a new screen of this size goes: where it was last, if it still fits
@@ -376,6 +442,75 @@ mod tests {
         assert_eq!(of(412, 915), size(1920, 888));
         assert_eq!(of(1, 16384), size(1920, 888));
         assert_eq!(nearest(size(4, 3), &[]), None);
+    }
+
+    #[test]
+    fn of_a_drivers_own_list_the_largest_unscaled_one_of_the_shape_is_taken() {
+        // Smallest first, as Windows lists them.
+        let list = [
+            size(800, 600),
+            size(1024, 768),
+            size(1280, 720),
+            size(1440, 1080),
+            size(1920, 1080),
+            size(2560, 1440),
+            size(1080, 1920),
+        ];
+        assert_eq!(fitting(size(1024, 768), &list), Some(size(1440, 1080)));
+        assert_eq!(fitting(size(360, 640), &list), Some(size(1920, 1080)));
+        assert_eq!(fitting(size(1, 16384), &list), Some(size(1920, 1080)));
+        // Only larger ones than what is sent: one of them all the same.
+        let large = [size(2560, 1440), size(3840, 2160)];
+        assert_eq!(fitting(size(16, 9), &large), Some(size(2560, 1440)));
+        // Only upright ones.
+        let upright = [size(600, 800), size(1080, 1920)];
+        assert_eq!(fitting(size(4, 3), &upright), Some(size(600, 800)));
+        assert_eq!(fitting(size(4, 3), &[]), None);
+    }
+
+    #[test]
+    fn the_desktop_is_read_from_the_screen_at_the_origin() {
+        fn listed(at: Area, name: &'static str, is_virtual: bool) -> Listed<'static> {
+            Listed {
+                at,
+                name,
+                monitor: name,
+                is_virtual,
+            }
+        }
+        let left = listed(area(-1440, 100, 1440, 1080), "v", true);
+        let main = listed(area(0, 0, 1920, 1080), "a", false);
+        let above = listed(area(0, -900, 1600, 900), "b", false);
+        let found = laid_out(&[left, main, above], None);
+        assert_eq!(found.main, area(0, 0, 1920, 1080));
+        assert_eq!(found.origin, (-1440, -900));
+        let extra = Shown {
+            name: Some("v".into()),
+            area: area(-1440, 100, 1440, 1080),
+        };
+        assert_eq!(found.extra, Some(extra));
+    }
+
+    #[test]
+    fn the_extra_monitor_is_the_one_being_shown_or_the_first_virtual_one() {
+        let screen = |monitor, x, is_virtual| Listed {
+            at: area(x, 0, 100, 100),
+            name: monitor,
+            monitor,
+            is_virtual,
+        };
+        let screens = [
+            screen("a", 0, false),
+            screen("v", 100, true),
+            screen("w", 200, true),
+        ];
+        let name = |showing| laid_out(&screens, showing).extra.and_then(|s| s.name);
+        assert_eq!(name(None).as_deref(), Some("v"));
+        assert_eq!(name(Some("w")).as_deref(), Some("w"));
+        // Gone, or not virtual.
+        assert_eq!(name(Some("x")).as_deref(), Some("v"));
+        assert_eq!(name(Some("a")).as_deref(), Some("v"));
+        assert_eq!(laid_out(&screens[..1], Some("v")).extra, None);
     }
 
     #[test]

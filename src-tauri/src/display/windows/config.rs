@@ -6,17 +6,18 @@ use std::mem::size_of;
 use std::thread::sleep;
 use std::time::Duration;
 
-use windows::core::PCWSTR;
+use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Devices::Display::*;
 use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, LUID, POINTL};
 use windows::Win32::Graphics::Gdi::{
-    DISPLAYCONFIG_PATH_ACTIVE, DISPLAYCONFIG_PATH_MODE_IDX_INVALID,
+    EnumDisplaySettingsW, DEVMODEW, DISPLAYCONFIG_PATH_ACTIVE, DISPLAYCONFIG_PATH_MODE_IDX_INVALID,
+    ENUM_DISPLAY_SETTINGS_MODE,
 };
 
 use super::{devices, note, number};
 use crate::display::{
-    changes, mending, new_origin, other_monitors, retried, to_main, ways, with_virtual, Area, Kept,
-    Mending, Rate, Setting, Signal, Way,
+    changes, mending, new_origin, other_monitors, place, retried, to_main, ways, with_virtual,
+    Area, Kept, Mending, Rate, Setting, Signal, Size, Way,
 };
 
 /// A configuration as Windows takes it back.
@@ -374,23 +375,177 @@ fn apply(config: &Config, flags: SET_DISPLAY_CONFIG_FLAGS) -> io::Result<()> {
 
 const UNREADABLE: &str = "画面の構成を読めませんでした。";
 
-/// Takes the virtual screen away, and saves that, so that it stays away. Saved
-/// only once it is seen that nothing else changed. What it says when it fails
-/// says what state the screens were left in.
-pub fn detach() -> Result<(), String> {
+/// What is said where there is no virtual monitor to attach.
+pub const NOT_FOUND: &str =
+    "仮想モニターが見つかりません。PCを再起動してから、もう一度つないでください。";
+
+/// The first path to a virtual monitor that is plugged in and not on the
+/// desktop, over a source that no screen uses.
+fn spare(active: &Config) -> io::Result<Option<DISPLAYCONFIG_PATH_INFO>> {
+    let shown = |path: &DISPLAYCONFIG_PATH_INFO| {
+        active.paths.iter().any(|other| {
+            let target = (other.targetInfo.adapterId, other.targetInfo.id);
+            source(other) == source(path)
+                || target == (path.targetInfo.adapterId, path.targetInfo.id)
+        })
+    };
+    for path in reachable()? {
+        if !shown(&path) && is_ours(path.targetInfo.adapterId)? {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
+}
+
+/// The size the monitor that `attach` would take says it wants.
+pub fn preferred_size() -> Result<Size, String> {
+    let (active, _) = read().map_err(|_| UNREADABLE)?;
+    let path = spare(&active).map_err(|_| UNREADABLE)?.ok_or(NOT_FOUND)?;
+    let target = path.targetInfo;
+    let mut mode = DISPLAYCONFIG_TARGET_PREFERRED_MODE {
+        header: header::<DISPLAYCONFIG_TARGET_PREFERRED_MODE>(
+            DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_PREFERRED_MODE,
+            target.adapterId,
+            target.id,
+        ),
+        ..Default::default()
+    };
+    // SAFETY: the header says what and how long the structure is.
+    match unsafe { DisplayConfigGetDeviceInfo(&mut mode.header) } {
+        0 => Ok(Size {
+            width: mode.width,
+            height: mode.height,
+        }),
+        _ => Err(NOT_FOUND.into()),
+    }
+}
+
+/// Every size the screen with the GDI name `name` can be set to.
+pub fn sizes(name: &str) -> Vec<Size> {
+    let name = HSTRING::from(name);
+    let mut found = Vec::new();
+    for index in 0.. {
+        let mut mode = DEVMODEW {
+            dmSize: size_of::<DEVMODEW>() as u16,
+            ..Default::default()
+        };
+        // SAFETY: the name ends in a zero, and `mode` says its size.
+        let listed =
+            unsafe { EnumDisplaySettingsW(&name, ENUM_DISPLAY_SETTINGS_MODE(index), &mut mode) };
+        if !listed.as_bool() {
+            break;
+        }
+        let size = Size {
+            width: mode.dmPelsWidth,
+            height: mode.dmPelsHeight,
+        };
+        // One for each refresh rate and colour depth.
+        if !found.contains(&size) {
+            found.push(size);
+        }
+    }
+    found
+}
+
+/// Puts a virtual monitor on the desktop in `size`, at `at` if it fits there
+/// and right of the others if not. Not saved, so that without PocketPad Windows
+/// goes back to what it was. Gives its screen, and all of them as they are then.
+/// What it says when it fails says what state the screens were left in.
+pub fn attach(size: Size, at: Option<(i32, i32)>) -> Result<(Active, Vec<Active>), String> {
     let (original, screens) = read().map_err(|_| UNREADABLE)?;
-    if screens.iter().all(|screen| !screen.ours) {
+    let path = spare(&original).map_err(|_| UNREADABLE)?;
+    let mut path = path.ok_or(NOT_FOUND)?;
+    let monitor = monitor_path(&path);
+    let (x, y) = place(size, &areas(&screens), at);
+    let mut wanted = original.clone();
+    path.flags = DISPLAYCONFIG_PATH_ACTIVE;
+    path.sourceInfo.Anonymous.modeInfoIdx = wanted.modes.len() as u32;
+    // Windows chooses the signal to the monitor.
+    path.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+    path.targetInfo.rotation = DISPLAYCONFIG_ROTATION_IDENTITY;
+    path.targetInfo.scaling = DISPLAYCONFIG_SCALING_PREFERRED;
+    path.targetInfo.refreshRate = Default::default();
+    path.targetInfo.scanLineOrdering = Default::default();
+    let at = Area {
+        x,
+        y,
+        width: size.width,
+        height: size.height,
+    };
+    wanted.modes.push(source_mode(&path, at));
+    wanted.paths.push(path);
+    // Exactly as given first: allowed to make changes, Windows may also change
+    // the owner's screens.
+    apply(&wanted, Default::default())
+        .or_else(|_| apply(&wanted, SDC_ALLOW_CHANGES))
+        .map_err(|error| {
+            note(format_args!("仮想モニターを加えられません: {error}"));
+            "Windowsが仮想モニターを加えるのを受け付けませんでした。\
+             PCを再起動してから、もう一度つないでください。"
+        })?;
+    let checked = match read() {
+        Err(_) => Err(UNREADABLE),
+        Ok((_, after)) => {
+            let changed = differing(&screens, &after);
+            let added = after.iter().find(|s| s.ours && s.monitor == monitor);
+            match added {
+                _ if !changed.is_empty() => {
+                    note(changed.join("\n"));
+                    Err("仮想モニターを加えると、ほかの画面の設定が変わります。")
+                }
+                Some(added)
+                    if added.setting.at == at
+                        && added.setting.rotation == DISPLAYCONFIG_ROTATION_IDENTITY.0 =>
+                {
+                    Ok((added.clone(), after.clone()))
+                }
+                _ => {
+                    note(format_args!("頼んだ {at:?}、できた {added:?}"));
+                    Err("仮想モニターが、頼んだとおりになりませんでした。")
+                }
+            }
+        }
+    };
+    checked.map_err(|why| {
+        let state = match put_back(Some(&original), &screens) {
+            Ok(()) => "元に戻しました。もう一度つないでください。",
+            Err(_) => {
+                "元に戻しきれませんでした。\
+                       Windowsの設定の「ディスプレイ」で確かめてください。"
+            }
+        };
+        format!("{why}{state}")
+    })
+}
+
+/// Takes every virtual screen away. See `detach_where`.
+pub fn detach() -> Result<(), String> {
+    detach_where(|_| true)
+}
+
+/// Takes the virtual screens that `which` picks away, and saves that, so that
+/// they stay away. Saved only once it is seen that nothing else changed. What it
+/// says when it fails says what state the screens were left in.
+pub fn detach_where(which: impl Fn(&Active) -> bool) -> Result<(), String> {
+    let goes = |screen: &Active| screen.ours && which(screen);
+    let (original, screens) = read().map_err(|_| UNREADABLE)?;
+    if !screens.iter().any(goes) {
         return Ok(());
     }
-    let expected = remaining(&screens, |screen| !screen.ours);
+    let expected = remaining(&screens, |screen| !goes(screen));
     if expected.is_empty() {
         return Err("画面が仮想モニターしかないので、外しません。".into());
     }
-    let (x, y) = new_origin(&areas(&owners(&screens)));
+    let staying: Vec<Area> = screens
+        .iter()
+        .filter(|screen| !goes(screen))
+        .map(|screen| screen.setting.at)
+        .collect();
+    let (x, y) = new_origin(&staying);
     let mut kept = Kept::new();
     let mut paths = Vec::new();
     for (path, screen) in original.paths.iter().zip(&screens) {
-        if screen.ours {
+        if goes(screen) {
             continue;
         }
         let mut path = *path;
@@ -429,9 +584,7 @@ pub fn detach() -> Result<(), String> {
         Ok((_, after)) if !differing(&expected, &after).is_empty() => {
             Err("ほかの画面の設定が変わりました。")
         }
-        Ok((_, after)) if after.iter().any(|screen| screen.ours) => {
-            Err("仮想モニターが外れませんでした。")
-        }
+        Ok((_, after)) if after.iter().any(goes) => Err("仮想モニターが外れませんでした。"),
         Ok((config, _)) => Ok(config),
     };
     // Not saved, as the virtual screen is part of it.
@@ -531,6 +684,23 @@ fn put_back(original: Option<&Config>, before: &[Active]) -> Result<(), String> 
     Ok(())
 }
 
+/// The mode that puts the source of `path` at `at`.
+fn source_mode(path: &DISPLAYCONFIG_PATH_INFO, at: Area) -> DISPLAYCONFIG_MODE_INFO {
+    DISPLAYCONFIG_MODE_INFO {
+        infoType: DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE,
+        id: path.sourceInfo.id,
+        adapterId: path.sourceInfo.adapterId,
+        Anonymous: DISPLAYCONFIG_MODE_INFO_0 {
+            sourceMode: DISPLAYCONFIG_SOURCE_MODE {
+                width: at.width,
+                height: at.height,
+                pixelFormat: DISPLAYCONFIG_PIXELFORMAT_32BPP,
+                position: POINTL { x: at.x, y: at.y },
+            },
+        },
+    }
+}
+
 /// What tells one source from another.
 fn source(path: &DISPLAYCONFIG_PATH_INFO) -> (u32, i32, u32) {
     let source = path.sourceInfo;
@@ -582,19 +752,7 @@ fn by_monitor(before: &[Active], keep_virtual: bool) -> io::Result<()> {
             Some(index) => path.sourceInfo = wanted.paths[index].sourceInfo,
             None => {
                 path.sourceInfo.Anonymous.modeInfoIdx = wanted.modes.len() as u32;
-                wanted.modes.push(DISPLAYCONFIG_MODE_INFO {
-                    infoType: DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE,
-                    id: path.sourceInfo.id,
-                    adapterId: path.sourceInfo.adapterId,
-                    Anonymous: DISPLAYCONFIG_MODE_INFO_0 {
-                        sourceMode: DISPLAYCONFIG_SOURCE_MODE {
-                            width: at.width,
-                            height: at.height,
-                            pixelFormat: DISPLAYCONFIG_PIXELFORMAT_32BPP,
-                            position: POINTL { x: at.x, y: at.y },
-                        },
-                    },
-                });
+                wanted.modes.push(source_mode(&path, at));
             }
         }
         // Windows chooses the signal that gives this refresh rate.
@@ -614,6 +772,20 @@ fn by_monitor(before: &[Active], keep_virtual: bool) -> io::Result<()> {
         return Err(io::Error::other("none of the monitors is there"));
     }
     apply(&wanted, Default::default()).or_else(|_| apply(&wanted, SDC_ALLOW_CHANGES))
+}
+
+/// For CI's tests: puts every screen where `to` says, as Windows' settings page
+/// does, without saving.
+#[cfg(test)]
+pub fn rearrange(to: impl Fn(&Active) -> (i32, i32)) {
+    let (mut config, screens) = current().unwrap();
+    for (path, screen) in config.paths.iter().zip(&screens) {
+        // SAFETY: without virtual modes the union holds the number.
+        let source = unsafe { path.sourceInfo.Anonymous.modeInfoIdx };
+        let (x, y) = to(screen);
+        config.modes[source as usize].Anonymous.sourceMode.position = POINTL { x, y };
+    }
+    apply(&config, Default::default()).unwrap();
 }
 
 /// Run by CI only, on its disposable machine: they change its screens.

@@ -95,25 +95,28 @@ function Own-Test($name) {
   Check $name ($LASTEXITCODE -eq 0 -and $text -match 'result: ok\. 1 passed')
 }
 
-# The same reading by a program that is no administrator, as the app is.
-function Read-Without-Administrator($expected) {
+# One of the ignored tests, run by a program that is no administrator, as the app
+# is. Gives what it printed.
+function Run-Without-Administrator($name) {
   $out = "$env:RUNNER_TEMP\restricted.txt"
   $script = "$env:RUNNER_TEMP\restricted.cmd"
+  Remove-Item $out -ErrorAction SilentlyContinue
   @(
     '@echo off'
+    'set POCKETPAD_CI_DISPLAY=1'
     "whoami /groups | findstr /c:`"S-1-5-32-544`" > `"$out`""
-    "`"$env:DISPLAY_TEST`" display::windows::config::tests::what_is_there --exact --ignored --nocapture >> `"$out`" 2>&1"
+    "`"$env:DISPLAY_TEST`" display::windows::$name --exact --ignored --nocapture >> `"$out`" 2>&1"
     "echo ended >> `"$out`""
   ) | Set-Content -Encoding ascii $script
   # 0x20000 is the basic user level: the Administrators group only denies.
-  runas /trustlevel:0x20000 "cmd.exe /c $script"
-  $until = (Get-Date).AddSeconds(60)
+  $null = runas /trustlevel:0x20000 "cmd.exe /c $script"
+  $until = (Get-Date).AddSeconds(120)
   do { Start-Sleep -Seconds 1 }
   until ((Get-Content $out -ErrorAction SilentlyContinue) -match '^ended' -or (Get-Date) -gt $until)
-  $text = Get-Content -Encoding utf8 $out -ErrorAction SilentlyContinue
+  $text = @(Get-Content -Encoding utf8 $out -ErrorAction SilentlyContinue)
   $text | Write-Host
-  Check 'it ran without the administrator group' ([bool] ($text -match 'deny only'))
-  Check "without an administrator too: $expected" ($text -contains $expected)
+  Check "$name ran without the administrator group" ([bool] ($text -match 'deny only'))
+  $text
 }
 
 # What the app reads of the driver and the screens, one line each.
