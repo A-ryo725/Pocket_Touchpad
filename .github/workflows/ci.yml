@@ -68,19 +68,6 @@ jobs:
       - run: pnpm build:web
       - run: cargo test --locked
         working-directory: src-tauri
-      # Temporary: the trial of input over UDP, which `cargo test` has built.
-      - run: |
-          npm i --silent --prefix "$RUNNER_TEMP/pw" playwright
-          cp examples/udp_spike/smoke.cjs "$RUNNER_TEMP/pw/"
-          node "$RUNNER_TEMP/pw/smoke.cjs" "$PWD/target/debug/examples/udp_spike.exe"
-        shell: bash
-        working-directory: src-tauri
-        timeout-minutes: 3
-      - uses: actions/upload-artifact@v7
-        with:
-          name: udp_spike
-          path: src-tauri/target/debug/examples/udp_spike.exe
-          if-no-files-found: error
       - run: cargo clippy --locked --all-targets -- -D warnings
         working-directory: src-tauri
 
