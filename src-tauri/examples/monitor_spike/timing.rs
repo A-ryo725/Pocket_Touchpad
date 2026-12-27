@@ -35,7 +35,7 @@ use crate::release::contact;
 use crate::report::{Failure, Outcome};
 
 #[derive(Clone)]
-struct Event {
+pub(crate) struct Event {
     at: Instant,
     kind: &'static str,
     detail: String,
@@ -110,7 +110,7 @@ unsafe extern "system" fn receive(window: HWND, message: u32, w: WPARAM, l: LPAR
     }
 }
 
-fn open() -> Outcome<HWND> {
+pub(crate) fn open() -> Outcome<HWND> {
     let (made, window) = mpsc::channel();
     thread::spawn(move || {
         let class = w!("PocketPadTiming");
@@ -156,7 +156,7 @@ fn open() -> Outcome<HWND> {
     Ok(HWND(window as *mut _))
 }
 
-fn take() -> Vec<Event> {
+pub(crate) fn take() -> Vec<Event> {
     std::mem::take(&mut *EVENTS.lock().expect("the window thread is alive"))
 }
 
@@ -349,7 +349,7 @@ fn inject(backend: &mut dyn InputBackend, frames: &Frames) -> Vec<Instant> {
         .collect()
 }
 
-fn after(events: &[Event], kind: &str, from: Instant) -> Option<f64> {
+pub(crate) fn after(events: &[Event], kind: &str, from: Instant) -> Option<f64> {
     events
         .iter()
         .find(|event| event.kind == kind && event.at >= from)

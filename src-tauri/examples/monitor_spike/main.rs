@@ -22,6 +22,8 @@ mod report;
 #[cfg(windows)]
 mod screens;
 #[cfg(windows)]
+mod session;
+#[cfg(windows)]
 mod timing;
 #[cfg(windows)]
 mod touch;
@@ -56,6 +58,7 @@ fn main() {
         ["drag"] if aware.is_ok() => timing::drag,
         ["latency"] if aware.is_ok() => timing::latency,
         ["gaps"] if aware.is_ok() => timing::gaps,
+        ["session"] if aware.is_ok() => session::session,
         ["touch" | "pen" | "land" | "release" | "real"] => || {
             Err(report::Failure::refused(
                 "位置がずれるおそれがあるので、touch と pen はしません。",
