@@ -3,9 +3,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
-use pocketpad_lib::config::Settings;
+use pocketpad_lib::config::{Mode, Settings};
 use pocketpad_lib::input::{
-    InputBackend, InputEngine, InputError, Key, MouseButton, PenPhase, PenSample,
+    Contact, InputBackend, InputEngine, InputError, Key, MouseButton, PenPhase, PenSample,
+    TouchPhase, MAX_TOUCHES,
 };
 use pocketpad_lib::server::{self, Hub, Status, Timing};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -29,6 +30,9 @@ enum Call {
     Zoom(i32),
     Pen(PenSample),
     PenLeave,
+    /// The contacts of one call, then `None`.
+    Touch([Option<Contact>; MAX_TOUCHES]),
+    TouchCancel,
 }
 
 const LEFT_DOWN: Call = Call::Button(MouseButton::Left, true);
@@ -85,6 +89,16 @@ impl InputBackend for Recorder {
     }
     fn pen_leave(&mut self) {
         let _ = self.record(Call::PenLeave);
+    }
+    fn touch(&mut self, contacts: &[Contact]) -> Result<(), InputError> {
+        let mut all = [None; MAX_TOUCHES];
+        for (slot, &contact) in all.iter_mut().zip(contacts) {
+            *slot = Some(contact);
+        }
+        self.record(Call::Touch(all))
+    }
+    fn touch_cancel(&mut self) {
+        let _ = self.record(Call::TouchCancel);
     }
 }
 
@@ -930,12 +944,12 @@ const PEN: Call = Call::Pen(PenSample {
 /// A server in pen mode, told to repeat a resting pen every `refresh`.
 async fn start_pen(refresh: Duration) -> Server {
     let server = start_with(Timing {
-        pen_refresh: refresh,
+        pointer_refresh: refresh,
         ..patient()
     })
     .await;
     server.hub.update_settings(Settings {
-        pen_mode: true,
+        mode: Mode::Pen,
         ..server.hub.settings()
     });
     server
@@ -970,13 +984,13 @@ async fn a_lost_connection_lifts_the_pen() {
 #[tokio::test]
 async fn repeating_a_pen_does_not_keep_a_silent_tablet_connected() {
     let mut server = start_with(Timing {
-        pen_refresh: Duration::from_millis(10),
+        pointer_refresh: Duration::from_millis(10),
         idle_timeout: Duration::from_millis(300),
         ..Timing::default()
     })
     .await;
     server.hub.update_settings(Settings {
-        pen_mode: true,
+        mode: Mode::Pen,
         ..server.hub.settings()
     });
     let mut socket = server.connect("a").await;
@@ -1003,14 +1017,183 @@ async fn turning_pen_mode_off_lifts_the_pen_and_tells_the_tablet() {
     let mut server = start_pen(NEVER).await;
     let mut socket = server.connect("a").await;
     let config = next_config(&mut socket).await;
-    assert_eq!(config["penMode"], true);
+    assert_eq!(config["mode"], "pen");
     assert!(config["screenAspect"].as_f64().unwrap() > 0.0);
     send(&mut socket, &PEN_DOWN).await;
     assert_eq!(server.call().await, PEN);
     server.hub.update_settings(Settings {
-        pen_mode: false,
+        mode: Mode::Touchpad,
         ..server.hub.settings()
     });
     assert_eq!(server.call().await, Call::PenLeave);
-    assert_eq!(next_config(&mut socket).await["penMode"], false);
+    assert_eq!(next_config(&mut socket).await["mode"], "touchpad");
+}
+
+/// Finger 0 at (258, 515): down and lifted.
+const TOUCH_DOWN: [u8; 7] = [10, 0, 1, 2, 1, 3, 2];
+const TOUCH_UP: [u8; 7] = [10, 0, 0, 2, 1, 3, 2];
+
+/// One call of `touch` with that finger alone.
+fn finger(phase: TouchPhase) -> Call {
+    finger_numbered(0, phase)
+}
+
+fn finger_numbered(id: u8, phase: TouchPhase) -> Call {
+    let mut all = [None; MAX_TOUCHES];
+    all[0] = Some(Contact {
+        id,
+        x: 258,
+        y: 515,
+        phase,
+    });
+    Call::Touch(all)
+}
+
+/// A server as second monitor.
+async fn start_monitor(timing: Timing) -> Server {
+    let server = start_with(timing).await;
+    server.hub.update_settings(Settings {
+        mode: Mode::Monitor,
+        ..server.hub.settings()
+    });
+    server
+}
+
+/// Puts a finger down and leaves it there.
+async fn touching(server: &mut Server) -> Socket {
+    let mut socket = server.connect("a").await;
+    send(&mut socket, &TOUCH_DOWN).await;
+    assert_eq!(server.call().await, finger(TouchPhase::Down));
+    socket
+}
+
+fn refreshed_every(refresh: Duration) -> Timing {
+    Timing {
+        pointer_refresh: refresh,
+        ..patient()
+    }
+}
+
+#[tokio::test]
+async fn a_resting_finger_is_repeated_until_it_lifts() {
+    let mut server = start_monitor(refreshed_every(Duration::from_millis(10))).await;
+    let mut socket = touching(&mut server).await;
+    for _ in 0..4 {
+        assert_eq!(server.call().await, finger(TouchPhase::Move));
+    }
+    send(&mut socket, &TOUCH_UP).await;
+    while server.call().await != finger(TouchPhase::Up) {}
+    server.no_call().await;
+}
+
+#[tokio::test]
+async fn a_lost_connection_cancels_touches() {
+    let mut server = start_monitor(refreshed_every(NEVER)).await;
+    let socket = touching(&mut server).await;
+    drop(socket);
+    assert_eq!(server.call().await, Call::TouchCancel);
+    server.no_call().await;
+}
+
+#[tokio::test]
+async fn a_tablet_gone_silent_has_its_touches_cancelled() {
+    let mut server = start_monitor(Timing {
+        pointer_refresh: Duration::from_millis(10),
+        idle_timeout: Duration::from_millis(300),
+        ..Timing::default()
+    })
+    .await;
+    // Not read from, so the pings are not answered either.
+    let _socket = touching(&mut server).await;
+    while server.call().await != Call::TouchCancel {}
+    server.status_when(|s| !s.connected).await;
+}
+
+#[tokio::test]
+async fn pausing_cancels_touches_and_stops_repeating_them() {
+    let mut server = start_monitor(refreshed_every(Duration::from_millis(10))).await;
+    let mut socket = touching(&mut server).await;
+    server.hub.set_paused(true);
+    while server.call().await != Call::TouchCancel {}
+    send(&mut socket, &TOUCH_DOWN).await;
+    server.no_call().await;
+}
+
+#[tokio::test]
+async fn leaving_the_monitor_new_codes_and_quitting_cancel_touches() {
+    type End = fn(&Hub);
+    let ends: [End; 3] = [
+        |hub| {
+            hub.update_settings(Settings {
+                mode: Mode::Touchpad,
+                ..hub.settings()
+            })
+        },
+        |hub| {
+            hub.regenerate();
+        },
+        Hub::shutdown,
+    ];
+    for end in ends {
+        let mut server = start_monitor(refreshed_every(NEVER)).await;
+        let _socket = touching(&mut server).await;
+        end(&server.hub);
+        assert_eq!(server.call().await, Call::TouchCancel);
+        server.no_call().await;
+    }
+}
+
+/// Sends `frame` every 10 ms until `wanted` has been called twice.
+async fn called_while_sending(
+    server: &mut Server,
+    socket: &mut Socket,
+    frame: &[u8],
+    wanted: Call,
+) {
+    let mut found = 0;
+    let waiting = async {
+        while found < 2 {
+            send(socket, frame).await;
+            sleep(Duration::from_millis(10)).await;
+            while let Ok(call) = server.calls.try_recv() {
+                found += u32::from(call == wanted);
+            }
+        }
+    };
+    timeout(PATIENCE, waiting).await.expect("repeated");
+}
+
+#[tokio::test]
+async fn a_moving_pen_does_not_keep_a_resting_finger_from_being_repeated() {
+    let mut server = start_monitor(refreshed_every(Duration::from_millis(100))).await;
+    let mut socket = touching(&mut server).await;
+    called_while_sending(
+        &mut server,
+        &mut socket,
+        &PEN_DOWN,
+        finger(TouchPhase::Move),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_moving_finger_does_not_keep_a_resting_pen_from_being_repeated() {
+    let mut server = start_monitor(refreshed_every(Duration::from_millis(100))).await;
+    let mut socket = touching(&mut server).await;
+    send(&mut socket, &PEN_DOWN).await;
+    assert_eq!(server.call().await, PEN);
+    let moved = [10, 0, 2, 2, 1, 3, 2];
+    called_while_sending(&mut server, &mut socket, &moved, PEN).await;
+}
+
+#[tokio::test]
+async fn a_moving_finger_that_is_ignored_does_not_keep_a_resting_one_from_being_repeated() {
+    let mut server = start_monitor(refreshed_every(Duration::from_millis(100))).await;
+    let mut socket = server.connect("a").await;
+    send(&mut socket, &[10, 1, 1, 2, 1, 3, 2]).await;
+    assert_eq!(server.call().await, finger_numbered(1, TouchPhase::Down));
+    // Finger 0 is not down on the PC, as after a refused frame.
+    let moved = [10, 0, 2, 2, 1, 3, 2];
+    let resting = finger_numbered(1, TouchPhase::Move);
+    called_while_sending(&mut server, &mut socket, &moved, resting).await;
 }

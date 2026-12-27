@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ButtonArbiter } from './buttons';
-import { Button, ButtonState, type ClientConfig } from './protocol';
+import { Button, ButtonState, type ClientConfig, type Mode } from './protocol';
 import { createUi } from './ui';
 
 class FakeElement extends EventTarget {
@@ -34,6 +34,8 @@ let zone: FakeElement;
 let bar: FakeElement;
 let status: FakeElement;
 let sheet: FakeElement;
+let sheetName: FakeElement;
+let app: FakeElement;
 let page: EventTarget;
 let calls: string[];
 let ui: ReturnType<typeof createUi>;
@@ -46,7 +48,16 @@ beforeEach(() => {
   bar = new FakeElement();
   status = new FakeElement();
   sheet = new FakeElement();
-  const known: Record<string, FakeElement> = { zone, bar, status, sheet };
+  sheetName = new FakeElement();
+  app = new FakeElement();
+  const known: Record<string, FakeElement> = {
+    app,
+    zone,
+    bar,
+    status,
+    sheet,
+    'sheet-name': sheetName,
+  };
   vi.stubGlobal('document', {
     getElementById: (id: string) => known[id] ?? new FakeElement(),
     createElement: () => new FakeElement(),
@@ -199,34 +210,49 @@ describe('while the PC is paused', () => {
   });
 });
 
-describe('in pen mode', () => {
-  const config = (penMode: boolean) =>
+describe('as a pen tablet or a second monitor', () => {
+  const config = (mode: Mode, paused = false) =>
     ({
       showButtons: true,
       showShortcutBar: true,
       shortcutBarPosition: 'bottom',
       shortcuts: [],
-      paused: false,
-      penMode,
+      paused,
+      mode,
       screenAspect: 1.6,
     }) as unknown as ClientConfig;
 
   it('shows the frame of the PC screen in place of the click buttons', () => {
-    ui.apply(config(true));
-    expect([zone.hidden, sheet.hidden, bar.hidden]).toEqual([true, false, false]);
-    expect(sheet.properties['--aspect']).toBe('1.6');
-    ui.apply(config(false));
+    for (const [mode, name] of [
+      ['pen', 'ペンタブモード'],
+      ['monitor', 'サブモニター'],
+    ] as const) {
+      ui.apply(config(mode));
+      expect([zone.hidden, sheet.hidden, bar.hidden]).toEqual([true, false, false]);
+      expect([sheetName.textContent, app.dataset.mode]).toEqual([name, mode]);
+      expect(sheet.properties['--aspect']).toBe('1.6');
+    }
+    ui.apply(config('touchpad'));
     expect([zone.hidden, sheet.hidden, bar.hidden]).toEqual([false, true, false]);
+    expect(app.dataset.mode).toBe('touchpad');
   });
 
   it('forgets what a finger held before, whose lift it will not hear of', () => {
-    ui.apply(config(false));
-    left.dispatchEvent(pointer('pointerdown', 1));
-    ui.apply(config(true));
-    expect(left.classes.has('pressed')).toBe(false);
-    ui.apply(config(false));
-    left.dispatchEvent(pointer('pointerdown', 2));
-    page.dispatchEvent(pointer('pointerup', 2));
-    expect(calls).toEqual(['press', 'press', 'release']);
+    for (const mode of ['pen', 'monitor'] as const) {
+      calls = [];
+      ui.apply(config('touchpad'));
+      left.dispatchEvent(pointer('pointerdown', 1));
+      ui.apply(config(mode));
+      expect(left.classes.has('pressed')).toBe(false);
+      ui.apply(config('touchpad'));
+      left.dispatchEvent(pointer('pointerdown', 2));
+      page.dispatchEvent(pointer('pointerup', 2));
+      expect(calls).toEqual(['press', 'press', 'release']);
+    }
+  });
+
+  it('says that input is paused, over the screen of a second monitor', () => {
+    ui.apply(config('monitor', true));
+    expect([status.textContent, sheet.hidden]).toEqual(['一時停止中', false]);
   });
 });

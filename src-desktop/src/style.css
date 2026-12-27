@@ -395,6 +395,28 @@ input[role='switch'] {
   }
 }
 
+input[type='radio'] {
+  appearance: none;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  border: 1px solid var(--strong);
+  border-radius: 50%;
+  background: var(--switch-off);
+  transition: border-width 83ms;
+
+  &:hover {
+    background: var(--subtle-hover);
+  }
+
+  /* The ring is the border, which leaves a dot inside. */
+  &:checked {
+    border: 5px solid var(--accent);
+    background: var(--on-accent);
+  }
+}
+
 /* Connection pane */
 
 #connection {
@@ -722,6 +744,11 @@ legend {
 .text {
   flex: 1;
   min-width: 0;
+}
+
+/* A choice that belongs to the one above, set in under its name. */
+.card.sub {
+  margin-left: 36px;
 }
 
 /* Columns that do not depend on the name, so the tracks line up. */
@@ -1179,9 +1206,20 @@ dialog {
 /* High contrast: the drawn controls need the system colours named. */
 @media (forced-colors: active) {
   input[type='range'],
+  input[type='radio'],
   input[role='switch'],
   #status::before {
     forced-color-adjust: none;
+  }
+
+  input[type='radio'] {
+    border-color: ButtonText;
+    background: ButtonFace;
+
+    &:checked {
+      border-color: Highlight;
+      background: HighlightText;
+    }
   }
 
   input[type='range'] {

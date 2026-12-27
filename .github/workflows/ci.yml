@@ -393,3 +393,41 @@ jobs:
           Write-Host '--- setupapi.dev.log, about the driver ---'
           Select-String -Path C:\Windows\INF\setupapi.dev.log -Pattern 'mttvdd|Signer Score|0xe00002|ROOT\\DISPLAY' |
             ForEach-Object { Write-Host $_.Line }
+
+  # Temporary: is anything left pressed? Needs no driver, so apart and quick.
+  release-trial:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          shared-key: debug
+          save-if: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:web
+      - run: cargo build --locked --example monitor_spike
+        working-directory: src-tauri
+      - name: "Temporary: what is left pressed"
+        timeout-minutes: 5
+        shell: pwsh
+        working-directory: src-tauri
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $exe = (Resolve-Path 'target/debug/examples/monitor_spike.exe').Path
+          Write-Host '===== release ====='
+          & $exe release
+          Write-Host "exit code: $LASTEXITCODE"
+          Write-Host '===== real ====='
+          & $exe real
+          Write-Host "exit code: $LASTEXITCODE"

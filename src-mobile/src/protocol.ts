@@ -29,6 +29,14 @@ export const enum PenPhase {
   Contact,
 }
 
+/** What a finger on the screen does; `Cancel` takes the touch back. */
+export const enum TouchPhase {
+  Up,
+  Down,
+  Move,
+  Cancel,
+}
+
 const MOVE = 0x01;
 const BUTTON = 0x02;
 const SCROLL = 0x03;
@@ -36,6 +44,7 @@ const GESTURE = 0x04;
 const PING = 0x05;
 const SHORTCUT = 0x06;
 const PEN = 0x08;
+const TOUCH = 0x0a;
 
 function motion(type: number, dx: number, dy: number): ArrayBuffer {
   const view = new DataView(new ArrayBuffer(5));
@@ -92,6 +101,17 @@ export function encodePen(phase: PenPhase, x: number, y: number, pressure: numbe
   return view.buffer;
 }
 
+/** `id` is the finger, 0 to 9; `x` and `y` are 0 to 65535. */
+export function encodeTouch(id: number, phase: TouchPhase, x: number, y: number): ArrayBuffer {
+  const view = new DataView(new ArrayBuffer(7));
+  view.setUint8(0, TOUCH);
+  view.setUint8(1, id);
+  view.setUint8(2, phase);
+  view.setUint16(3, x, true);
+  view.setUint16(5, y, true);
+  return view.buffer;
+}
+
 export function isPing(d: ArrayBuffer): boolean {
   return d.byteLength === 5 && new Uint8Array(d)[0] === PING;
 }
@@ -103,6 +123,9 @@ export interface Shortcut {
 
 /** `auto` ignores palms on a tablet's screen only. */
 export type PalmRejection = 'auto' | 'on' | 'off';
+
+/** What the PC has the phone or tablet be. */
+export type Mode = 'touchpad' | 'pen' | 'monitor';
 
 export interface ClientConfig {
   showButtons: boolean;
@@ -120,8 +143,11 @@ export interface ClientConfig {
   shortcuts: Shortcut[];
   /** The PC drops all input, so the phone sends none. */
   paused: boolean;
-  /** Only a pen works, and it works like one: fingers are ignored. */
-  penMode: boolean;
+  /**
+   * As a pen tablet only a pen works, and it works like one. As a second
+   * monitor the screen fills the frame. In neither do fingers move the cursor.
+   */
+  mode: Mode;
   /** Video of the PC's screen may be shown in the frame. */
   screen: boolean;
   /** Width / height of the screen the pen draws on. */
@@ -146,7 +172,6 @@ export function parseConfig(text: string): ClientConfig | null {
     'swipeNavigation',
     'pinchZoom',
     'paused',
-    'penMode',
     'screen',
   ];
   const valid =
@@ -154,6 +179,7 @@ export function parseConfig(text: string): ClientConfig | null {
     ['top', 'bottom'].includes(config.shortcutBarPosition) &&
     ['auto', 'portrait', 'landscape'].includes(config.orientation) &&
     ['auto', 'on', 'off'].includes(config.palmRejection) &&
+    ['touchpad', 'pen', 'monitor'].includes(config.mode) &&
     Number.isFinite(config.screenAspect) &&
     config.screenAspect > 0 &&
     Array.isArray(config.gestures) &&

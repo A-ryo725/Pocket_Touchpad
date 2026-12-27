@@ -20,8 +20,8 @@ const link = new Connection(
   {
     status: (text) => ui.status(text),
     config(next) {
+      const switched = next.mode !== (config?.mode ?? 'touchpad');
       config = next;
-      const switched = next.penMode !== pen.on;
       // The PC has let go of everything. Nothing that is still under way here
       // may be sent, now or after it resumes.
       if (next.paused || switched) {
@@ -31,7 +31,7 @@ const link = new Connection(
         pen.reset();
       }
       if (switched) machine.reset();
-      pen.setMode(next.penMode);
+      pen.setMode(next.mode === 'pen');
       machine.setOptions(next);
       palms.setMode(next.palmRejection);
       ui.apply(next);
@@ -141,6 +141,8 @@ for (const type of ['touchstart', 'touchmove'] as const) {
 pad.addEventListener('pointerdown', (e) => {
   pad.setPointerCapture(e.pointerId);
   if (pen.on) return pen.down(e);
+  // A second monitor is not a touchpad: what the machine never saw land, it ignores.
+  if (config?.mode === 'monitor') return;
   machine.down(e.pointerId, e.clientX, e.clientY, performance.now());
   pump();
 });

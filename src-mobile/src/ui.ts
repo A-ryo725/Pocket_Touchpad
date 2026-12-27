@@ -1,4 +1,4 @@
-import { Button, type ClientConfig } from './protocol';
+import { Button, type ClientConfig, type Mode } from './protocol';
 
 export interface UiActions {
   shortcut(id: number): void;
@@ -11,13 +11,14 @@ export function createUi(actions: UiActions) {
   const bar = document.getElementById('bar')!;
   const zone = document.getElementById('zone')!;
   const sheet = document.getElementById('sheet')!;
+  const sheetName = document.getElementById('sheet-name')!;
   const status = document.getElementById('status')!;
   /** Pointers resting on a button. */
   const held = new Map<number, { element: Element; button?: Button }>();
   /** What the connection has to say. */
   let message = '';
   let paused = false;
-  let penMode = false;
+  let mode: Mode = 'touchpad';
 
   function showStatus() {
     status.textContent = message || (paused ? '一時停止中' : '');
@@ -78,12 +79,14 @@ export function createUi(actions: UiActions) {
       showStatus();
     },
     apply(config: ClientConfig) {
-      // Fingers pressed these, and in the other mode their lift is not heard of.
-      if (config.penMode !== penMode) forget();
-      penMode = config.penMode;
-      sheet.hidden = !penMode;
+      // Fingers pressed these, and in another mode their lift is not heard of.
+      if (config.mode !== mode) forget();
+      mode = config.mode;
+      app.dataset.mode = mode;
+      sheet.hidden = mode === 'touchpad';
+      sheetName.textContent = mode === 'monitor' ? 'サブモニター' : 'ペンタブモード';
       sheet.style.setProperty('--aspect', String(config.screenAspect));
-      zone.hidden = !config.showButtons || penMode;
+      zone.hidden = !config.showButtons || mode !== 'touchpad';
       bar.hidden = !config.showShortcutBar;
       app.dataset.bar = config.shortcutBarPosition;
       bar.replaceChildren(

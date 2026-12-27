@@ -3,6 +3,8 @@ import { listen } from '@tauri-apps/api/event';
 
 export type Modifier = 'primary' | 'ctrl' | 'alt' | 'shift' | 'meta';
 export type Os = 'windows' | 'macos';
+/** What the phone or tablet is used as. */
+export type Mode = 'touchpad' | 'pen' | 'monitor';
 
 export interface Shortcut {
   id: number;
@@ -56,7 +58,7 @@ export interface Settings {
   swipeNavigation: boolean;
   pinchZoom: boolean;
   palmRejection: 'auto' | 'on' | 'off';
-  penMode: boolean;
+  mode: Mode;
   mirrorScreen: boolean;
   gestures: Gestures;
   shortcuts: Shortcut[];

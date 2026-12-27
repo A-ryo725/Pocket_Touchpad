@@ -186,3 +186,14 @@ button.pressed {
   text-align: center;
   pointer-events: none;
 }
+
+/* The screen stays up behind what there is to say, which needs its own ground. */
+#app[data-mode='monitor'] + #status:not(:empty) {
+  width: fit-content;
+  height: fit-content;
+  margin: auto;
+  padding: 8px 16px;
+  border-radius: 10px;
+  background: rgb(0 0 0 / 80%);
+  color: #fff;
+}

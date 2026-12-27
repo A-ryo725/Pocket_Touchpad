@@ -2,7 +2,6 @@
 //! Needs Windows 10 1809 or later.
 
 use ::windows::core::Result;
-use ::windows::Win32::Foundation::POINT;
 use ::windows::Win32::UI::Controls::{
     CreateSyntheticPointerDevice, DestroySyntheticPointerDevice, HSYNTHETICPOINTERDEVICE,
     POINTER_FEEDBACK_NONE, POINTER_TYPE_INFO, POINTER_TYPE_INFO_0,
@@ -13,7 +12,7 @@ use ::windows::Win32::UI::Input::Pointer::{
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{PEN_MASK_PRESSURE, PT_PEN};
 
-use super::screen_size;
+use super::{desktop_origin, main_screen, pixel_at};
 use crate::input::{InputError, PenPhase, PenSample};
 
 /// Made with the first sample, as few people have a pen.
@@ -77,15 +76,11 @@ impl Device {
     }
 
     fn inject(&self, sample: PenSample, flags: POINTER_FLAGS) -> Result<()> {
-        let (width, height) = screen_size();
         let pen = POINTER_PEN_INFO {
             pointerInfo: POINTER_INFO {
                 pointerType: PT_PEN,
                 pointerFlags: flags,
-                ptPixelLocation: POINT {
-                    x: pixel(sample.x, width),
-                    y: pixel(sample.y, height),
-                },
+                ptPixelLocation: pixel_at(sample.x, sample.y, main_screen(), desktop_origin()),
                 ..Default::default()
             },
             penMask: PEN_MASK_PRESSURE,
@@ -129,22 +124,9 @@ fn steps(before: PenPhase, now: PenPhase) -> &'static [POINTER_FLAGS] {
     }
 }
 
-/// From 0 to 65535 across the screen to one of its `size` pixels.
-fn pixel(at: u16, size: i32) -> i32 {
-    let last = f64::from(size - 1);
-    (f64::from(at) / f64::from(u16::MAX) * last).round() as i32
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_edges_are_the_first_and_last_pixel() {
-        assert_eq!(pixel(0, 1920), 0);
-        assert_eq!(pixel(65535, 1920), 1919);
-        assert_eq!(pixel(32768, 1921), 960);
-    }
 
     #[test]
     fn every_change_of_phase_is_told_in_full() {
