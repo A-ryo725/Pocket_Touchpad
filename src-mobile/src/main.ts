@@ -127,7 +127,7 @@ const picture = () => sheet.getBoundingClientRect();
 const pen = createPen(picture, (phase, x, y, pressure) => {
   if (!config?.paused) sender.pen(phase, x, y, pressure);
 });
-// Nothing is down here while the PC is paused, so this needs no such check.
+// Nothing is taken down while the PC is paused, so this needs no such check.
 const touch = createTouch(picture, (id, phase, x, y) => sender.touch(id, phase, x, y));
 
 // In pen mode nothing below hears of a finger.
@@ -145,13 +145,22 @@ for (const type of ['touchstart', 'touchmove'] as const) {
   addEventListener(type, (e) => palms.touch(e.changedTouches), { capture: true, passive: true });
 }
 
+/**
+ * Whether the PC would hear of something landing now. What it would not is not
+ * taken down at all, or its later moves would be sent from the middle.
+ */
+const reaches = () => !config?.paused && link.socket !== null;
+
 // A pen is the pen wherever there is a picture to draw on. Fingers touch that
 // picture on a second monitor, and move the cursor otherwise.
 pad.addEventListener('pointerdown', (e) => {
   pad.setPointerCapture(e.pointerId);
-  if (pen.takes(e)) return pen.down(e);
+  if (pen.takes(e)) {
+    if (reaches()) pen.down(e);
+    return;
+  }
   if (config?.mode === 'monitor') {
-    if (!config.paused) touch.down(e);
+    if (reaches()) touch.down(e);
     return;
   }
   machine.down(e.pointerId, e.clientX, e.clientY, performance.now());

@@ -76,7 +76,7 @@ video {
 
 /*
  * As a second monitor the screen reaches as far as the device lets it: no dead
- * zone and no frame round it.
+ * zone and no frame round it. The bar alone keeps its dead zone from the edges.
  */
 #app[data-mode='monitor'] {
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
@@ -102,6 +102,14 @@ video {
 
 #app[data-bar='bottom'] #bar {
   order: 1;
+}
+
+#app[data-mode='monitor'] #bar {
+  margin: var(--margin-top) var(--margin-x) 0;
+}
+
+#app[data-mode='monitor'][data-bar='bottom'] #bar {
+  margin: 0 var(--margin-x) var(--margin-bottom);
 }
 
 #zone {
@@ -188,6 +196,14 @@ button.pressed {
 
   #app[data-bar='bottom'] #bar {
     margin: 0 0 0 8px;
+  }
+
+  #app[data-mode='monitor'] #bar {
+    margin: var(--margin-top) 8px var(--margin-bottom) var(--margin-x);
+  }
+
+  #app[data-mode='monitor'][data-bar='bottom'] #bar {
+    margin: var(--margin-top) var(--margin-x) var(--margin-bottom) 8px;
   }
 
   #bar button {

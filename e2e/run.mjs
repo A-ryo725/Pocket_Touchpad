@@ -905,6 +905,23 @@ async function main(browser, binary, host) {
     await small.context.close();
   });
 
+  /** A pen on the screen of `on`: in contact while there is `force`. */
+  const penOf =
+    (on) =>
+    async (type, [x, y], force = 0) => {
+      const cdp = await on.page.context().newCDPSession(on.page);
+      await cdp.send('Input.dispatchMouseEvent', {
+        type,
+        x,
+        y,
+        force,
+        pointerType: 'pen',
+        button: force || type === 'mouseReleased' ? 'left' : 'none',
+        buttons: force ? 1 : 0,
+        clickCount: 1,
+      });
+    };
+
   const desk = await startServer(binary, host, ['--pen', '--show-bar', '--show-buttons']);
   await step(
     'in pen mode a pen draws with pressure and fingers do nothing',
@@ -913,19 +930,7 @@ async function main(browser, binary, host) {
       const slate = await openPhone(await newContext(browser, size), desk.url);
       await slate.status('');
       await slate.page.locator('#sheet').waitFor();
-      const pen = (type, [x, y], force = 0) =>
-        slate.page.context().newCDPSession(slate.page).then((cdp) =>
-          cdp.send('Input.dispatchMouseEvent', {
-            type,
-            x,
-            y,
-            force,
-            pointerType: 'pen',
-            button: force || type === 'mouseReleased' ? 'left' : 'none',
-            buttons: force ? 1 : 0,
-            clickCount: 1,
-          }),
-        );
+      const pen = penOf(slate);
       const contact = (text) => text.startsWith('pen contact ');
       const near = (text, wanted) => {
         const got = text.split(' ').slice(2).map(Number);
@@ -981,6 +986,16 @@ async function main(browser, binary, host) {
       await pen('mouseMoved', [x + 50, y], 0.5);
       await sleep(150);
       assert.deepEqual(desk.since(left), ['pen leave']);
+      await pen('mouseReleased', middle);
+
+      // Nor does a pen that lands during the pause draw after it.
+      await pen('mousePressed', middle, 0.5);
+      desk.tell('resume');
+      await slate.status('');
+      from = desk.mark();
+      await pen('mouseMoved', [x + 50, y], 0.5);
+      const after = await desk.wait(from, (text) => text.startsWith('pen '), 'the pen resumed');
+      assert.match(desk.lines[after].text, /^pen hover /);
       await pen('mouseReleased', middle);
       assert.deepEqual(slate.errors, []);
       await slate.context.close();
@@ -1075,44 +1090,152 @@ async function main(browser, binary, host) {
     cinema,
   );
 
-  const second = await startServer(binary, host, ['--monitor', '--show-bar']);
+  const second = await startServer(binary, host, ['--monitor', '--ignore-palms', '--show-bar']);
+  let monitor;
+  /** The id and phase of every touch from `from` on. */
+  const touched = (from) =>
+    second
+      .since(from)
+      .filter((text) => text.startsWith('touch '))
+      .map((text) => text.split(' ').slice(1, 3).join(' '));
+  const touchLine = (id, phase) => (text) => text.startsWith(`touch ${id} ${phase} `);
+  const monitorStep = (name, run) =>
+    step(
+      name,
+      async (from) => run(from, await monitor.center('#sheet')),
+      second,
+    );
+
   await step(
     'as a second monitor a finger touches the picture, and one from the margin does not',
     async (from) => {
       const size = { width: 1180, height: 820 };
-      const slate = await openPhone(await newContext(browser, size), second.url);
-      await slate.status('');
-      await slate.page.locator('#bar button').first().waitFor();
-      const box = await slate.page.locator('#sheet').boundingBox();
-      const [x, y] = await slate.center('#sheet');
+      monitor = await openPhone(await newContext(browser, size), second.url);
+      await monitor.status('');
+      await monitor.page.locator('#bar button').first().waitFor();
+      const box = await monitor.page.locator('#sheet').boundingBox();
+      const [x, y] = await monitor.center('#sheet');
       assert.ok(box.y >= 20, `no margin above the picture: ${box.y}`);
+      // The picture reaches the sides; the bar keeps clear of the edges.
+      assert.equal(box.width, size.width);
+      const bar = await monitor.page.locator('#bar').boundingBox();
+      assert.ok(
+        bar.x >= 12 && bar.x + bar.width <= size.width - 12 && bar.y + bar.height <= size.height - 20,
+        `the bar is at an edge: ${JSON.stringify(bar)}`,
+      );
 
-      await slate.start([x, box.y / 2, 2]);
-      await slate.move([x, y, 2]);
-      await slate.end();
-      await slate.start([x, y, 1]);
-      await slate.move([x + box.width / 4, y, 1]);
-      await slate.end();
-      await slate.tap(await slate.center('#bar button >> nth=0'));
+      await monitor.start([x, box.y / 2, 2]);
+      await monitor.move([x, y, 2]);
+      await monitor.end();
+      await monitor.start([x, y, 1]);
+      await monitor.move([x + box.width / 4, y, 1]);
+      await monitor.end();
+      await monitor.tap(await monitor.center('#bar button >> nth=0'));
       await second.wait(from, COPY[3], 'the copy shortcut');
 
       const printed = second.since(from);
       const touches = printed.slice(0, -COPY.length).map((line) => line.split(' '));
       assert.deepEqual(printed.slice(-COPY.length), COPY);
-      assert.deepEqual(
-        touches.map(([, id, phase]) => `${id} ${phase}`),
-        ['0 down', '0 move', '0 up'],
-      );
+      assert.deepEqual(touched(from), ['0 down', '0 move', '0 up']);
       const near = (got, wanted) => assert.ok(Math.abs(got - wanted) <= 200, `${got} ${wanted}`);
       for (const [i, across] of [32768, 49151, 49151].entries()) {
         near(Number(touches[i][3]), across);
         near(Number(touches[i][4]), 32768);
       }
-      assert.deepEqual(slate.errors, []);
-      await slate.context.close();
     },
     second,
   );
+
+  await monitorStep(
+    'a finger of two that grows into a palm is cancelled, and the other goes on',
+    async (from, [x, y]) => {
+      const first = [x - 200, y, 1];
+      const resting = (dx, radius) => [x + 200 + dx, y, 2, radius];
+      await monitor.start(first);
+      await monitor.start(first, resting(0, 10));
+      await monitor.move(first, resting(1, 75));
+      await monitor.move([x - 150, y, 1], resting(30, 75));
+      await monitor.end();
+      await second.wait(from, touchLine(0, 'up'));
+      assert.deepEqual(touched(from), ['0 down', '1 down', '1 cancel', '0 move', '0 up']);
+    },
+  );
+
+  await monitorStep('a touch the browser cancels is not lifted', async (from, middle) => {
+    // Without the check for lost lifts, which would cancel it a moment later anyway.
+    await monitor.page.evaluate(() =>
+      addEventListener('touchcancel', (event) => event.stopImmediatePropagation(), {
+        capture: true,
+        once: true,
+      }),
+    );
+    await monitor.start(middle);
+    await monitor.touch('touchCancel');
+    await second.wait(from, touchLine(0, 'cancel'));
+    assert.deepEqual(touched(from), ['0 down', '0 cancel']);
+  });
+
+  await monitorStep('a finger whose lift never arrived is cancelled', async (from, middle) => {
+    await monitor.loseNextLift();
+    await monitor.tap(middle);
+    await second.wait(from, touchLine(0, 'cancel'));
+    assert.deepEqual(touched(from), ['0 down', '0 cancel']);
+  });
+
+  await monitorStep('a finger that lands while disconnected is not down', async (from, [x, y]) => {
+    const early = [x - 200, y, 1];
+    await monitor.setHidden(true);
+    await monitor.status('接続中…');
+    await monitor.start(early);
+    await monitor.setHidden(false);
+    await monitor.status('');
+    // The next one is the first the PC or the phone knows of.
+    await monitor.start(early, [x, y, 2]);
+    await monitor.end();
+    await second.wait(from, (text) => /^touch \d up /.test(text));
+    assert.deepEqual(touched(from), ['0 down', '0 up']);
+  });
+
+  await monitorStep(
+    'a finger lifting beside a drawing pen leaves it drawing, and its own touch ending does not',
+    async (from, [x, y]) => {
+      const pen = penOf(monitor);
+      await pen('mousePressed', [x, y], 0.5);
+      await second.wait(from, (text) => text.startsWith('pen contact '));
+      await monitor.tap([x - 300, y, 1]);
+      await second.wait(from, touchLine(0, 'up'));
+      // Longer than a lift that never came would take to be given up.
+      await sleep(150);
+      await pen('mouseMoved', [x + 100, y], 0.5);
+      await second.wait(from, (text) => text.startsWith('pen contact 3832'));
+      const lifted = second.since(from).filter((text) => /^pen (leave|hover)/.test(text));
+      assert.deepEqual(lifted, []);
+      // The browser ends the pen's touch, and its pointerup never comes.
+      await monitor.page.evaluate(([clientX, clientY]) => {
+        const target = document.getElementById('pad');
+        const touch = new Touch({ identifier: 99, target, clientX, clientY });
+        dispatchEvent(new TouchEvent('touchend', { changedTouches: [touch] }));
+      }, [x + 100, y]);
+      await second.wait(from, 'pen leave');
+      await pen('mouseReleased', [x + 100, y]);
+    },
+  );
+
+  await monitorStep('a pen that lands while paused does not draw after', async (from, [x, y]) => {
+    const pen = penOf(monitor);
+    second.tell('pause');
+    await monitor.status('一時停止中');
+    await pen('mousePressed', [x, y], 0.5);
+    second.tell('resume');
+    await monitor.status('');
+    const resumed = second.mark();
+    await pen('mouseMoved', [x + 100, y], 0.5);
+    const at = await second.wait(resumed, (text) => text.startsWith('pen '), 'the pen resumed');
+    assert.match(second.lines[at].text, /^pen hover /);
+    await pen('mouseReleased', [x + 100, y]);
+    assert.deepEqual(monitor.errors, []);
+    await monitor.context.close();
+  });
 
   const plain = await startServer(binary, host, []);
   await step(
