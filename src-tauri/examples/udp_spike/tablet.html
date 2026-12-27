@@ -1,0 +1,57 @@
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>入力の遅れの測定</title>
+<style>body{margin:0;padding:24px;font:18px/1.7 system-ui;background:#111;color:#eee}button{font:inherit;padding:10px 24px}pre{font:inherit;white-space:pre-wrap}#pad{height:35vh;border:1px solid #555;border-radius:8px;touch-action:none;user-select:none;-webkit-user-select:none}</style>
+<h1>入力の遅れの測定</h1>
+<p id="info">接続中…</p>
+<button id="go" disabled>60秒測る</button>
+<pre id="result"></pre>
+<p>測る間は、下の枠の中にペンで描き続けてください（線は出ません）。</p>
+<div id="pad"></div>
+<script>
+const $ = id => document.getElementById(id);
+const ws = new WebSocket(`ws://${location.host}/ws${location.search}`);
+// The token does not belong in a screenshot.
+history.replaceState(null, '', '/');
+let udp = null, rounds = 0;
+const ready = () => { $('info').textContent = '準備ができました'; $('go').disabled = false; };
+ws.onclose = () => { $('info').textContent = '接続が切れました。QRコードを読み直してください'; $('go').disabled = true; };
+ws.onmessage = async ({ data }) => {
+  const m = JSON.parse(data);
+  if (m.result) { $('result').textContent += `${++rounds}回目\n${m.result}\n`; ready(); }
+  if (!m.offer) return;
+  const peer = new RTCPeerConnection();
+  peer.onconnectionstatechange = () => { if (peer.connectionState === 'failed') $('info').textContent = 'UDPで接続できませんでした'; };
+  peer.ondatachannel = ({ channel }) => {
+    udp = channel;
+    if (channel.readyState === 'open') ready(); else channel.onopen = ready;
+  };
+  await peer.setRemoteDescription({ type: 'offer', sdp: m.offer });
+  await peer.setLocalDescription();
+  await new Promise(done => {
+    const check = () => peer.iceGatheringState === 'complete' && done();
+    peer.onicegatheringstatechange = check; setTimeout(done, 1500); check();
+  });
+  ws.send(JSON.stringify({ answer: peer.localDescription.sdp }));
+};
+$('go').onclick = () => {
+  $('go').disabled = true;
+  ws.send('{"start":true}');
+  const seconds = Number(new URLSearchParams(location.hash.slice(1)).get('s')) || 60;
+  const begin = performance.now();
+  let sent = 0, flip = false;
+  const timer = setInterval(() => {
+    const now = performance.now();
+    if (now - begin > seconds * 1000) {
+      clearInterval(timer);
+      setTimeout(() => ws.send(JSON.stringify({ sent })), 1000);
+      return;
+    }
+    $('info').textContent = `測定中… 残り${Math.ceil(seconds - (now - begin) / 1000)}秒`;
+    const frame = new Float64Array([now]);
+    sent++;
+    // As the app does: what is backed up is left out. The first one alternates.
+    flip = !flip;
+    for (const way of flip ? [ws, udp] : [udp, ws]) if (way.bufferedAmount <= 256) try { way.send(frame); } catch {}
+  }, 8);
+};
+$('pad').addEventListener('touchmove', e => e.preventDefault(), { passive: false });
+</script></html>
