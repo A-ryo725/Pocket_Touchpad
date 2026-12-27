@@ -340,14 +340,11 @@ jobs:
               Start-Sleep 2
               Spike status
             }
-            Spike probe
             Place-Screen -1440 0
-            Spike touch
-            Spike pen
+            Spike land
             # Above as well as left, so that both numbers of the corner are negative.
             Place-Screen -1440 -200
-            Spike touch
-            Spike pen
+            Spike land
           }
           Spike detach
           Spike attach
