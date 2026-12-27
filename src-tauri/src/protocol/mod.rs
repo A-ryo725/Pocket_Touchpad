@@ -58,6 +58,29 @@ pub struct PenSample {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TouchPhase {
+    /// Lifted off.
+    Up,
+    Down,
+    Move,
+    /// Taken back, as a palm is: it was not meant.
+    Cancel,
+}
+
+/// How many fingers can touch at once.
+pub const MAX_TOUCHES: usize = 10;
+
+/// Where one finger is. `x` and `y` run from 0 to 65535 across the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TouchSample {
+    /// Which finger, less than `MAX_TOUCHES`.
+    pub id: u8,
+    pub phase: TouchPhase,
+    pub x: u16,
+    pub y: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClientEvent {
     Move {
         dx: i16,
@@ -85,6 +108,7 @@ pub enum ClientEvent {
         id: u16,
     },
     Pen(PenSample),
+    Touch(TouchSample),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,6 +127,8 @@ const PING: u8 = 0x05;
 const SHORTCUT: u8 = 0x06;
 /// 0x07 is the config, which is sent as text.
 const PEN: u8 = 0x08;
+/// 0x09 is the video's setup, which is sent as text.
+const TOUCH: u8 = 0x0A;
 const MAX_PRESSURE: u16 = 1024;
 /// The longest frame.
 const MAX_FRAME: usize = 8;
@@ -171,6 +197,25 @@ pub fn decode(frame: &[u8]) -> Result<ClientEvent, DecodeError> {
                 pressure,
             }))
         }
+        TOUCH => {
+            let [id, phase, x0, x1, y0, y1] = exact(payload)?;
+            if usize::from(id) >= MAX_TOUCHES {
+                return Err(DecodeError::Value);
+            }
+            let phase = match phase {
+                0 => TouchPhase::Up,
+                1 => TouchPhase::Down,
+                2 => TouchPhase::Move,
+                3 => TouchPhase::Cancel,
+                _ => return Err(DecodeError::Value),
+            };
+            Ok(ClientEvent::Touch(TouchSample {
+                id,
+                phase,
+                x: u16::from_le_bytes([x0, x1]),
+                y: u16::from_le_bytes([y0, y1]),
+            }))
+        }
         _ => Err(DecodeError::UnknownType),
     }
 }
@@ -196,6 +241,12 @@ pub fn encode(ev: &ClientEvent) -> ([u8; MAX_FRAME], usize) {
             let [y0, y1] = sample.y.to_le_bytes();
             let [p0, p1] = sample.pressure.to_le_bytes();
             return ([PEN, sample.phase as u8, x0, x1, y0, y1, p0, p1], 8);
+        }
+        ClientEvent::Touch(sample) => {
+            let [x0, x1] = sample.x.to_le_bytes();
+            let [y0, y1] = sample.y.to_le_bytes();
+            let phase = sample.phase as u8;
+            return ([TOUCH, sample.id, phase, x0, x1, y0, y1, 0], 7);
         }
     };
     let [a, b, c, d] = payload;
@@ -268,6 +319,14 @@ mod tests {
                 pressure,
             }));
         }
+        for (id, phase, x, y) in [
+            (0, TouchPhase::Up, 0, u16::MAX),
+            (1, TouchPhase::Down, u16::MAX, 0),
+            (2, TouchPhase::Move, 0, 0),
+            (9, TouchPhase::Cancel, u16::MAX, u16::MAX),
+        ] {
+            all.push(ClientEvent::Touch(TouchSample { id, phase, x, y }));
+        }
         all
     }
 
@@ -281,7 +340,7 @@ mod tests {
 
     #[test]
     fn exact_bytes_are_little_endian() {
-        let cases: [(&[u8], ClientEvent); 11] = [
+        let cases: [(&[u8], ClientEvent); 12] = [
             (&[4, 0, 0xb5, 0x02], ClientEvent::Pinch { value: 693 }),
             (&[4, 0, 0x00, 0x80], ClientEvent::Pinch { value: i16::MIN }),
             (
@@ -338,6 +397,15 @@ mod tests {
                     pressure: 1024,
                 }),
             ),
+            (
+                &[0x0a, 9, 1, 0x34, 0x12, 0xff, 0xff],
+                ClientEvent::Touch(TouchSample {
+                    id: 9,
+                    phase: TouchPhase::Down,
+                    x: 0x1234,
+                    y: 65535,
+                }),
+            ),
         ];
         for (bytes, ev) in cases {
             assert_eq!(decode(bytes), Ok(ev));
@@ -376,6 +444,19 @@ mod tests {
             [8, 2, 0, 0, 0, 0, 1, 4],
             [8, 1, 0, 0, 0, 0, 1, 0],
             [8, 0, 0, 0, 0, 0, 1, 0],
+        ] {
+            assert_eq!(decode(&bad), Err(DecodeError::Value), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_touch_is_one_of_ten_fingers_in_one_of_four_phases() {
+        assert_eq!(MAX_TOUCHES, 10);
+        for bad in [
+            [0x0a, 10, 1, 0, 0, 0, 0],
+            [0x0a, 0xff, 1, 0, 0, 0, 0],
+            [0x0a, 0, 4, 0, 0, 0, 0],
+            [0x0a, 0, 0xff, 0, 0, 0, 0],
         ] {
             assert_eq!(decode(&bad), Err(DecodeError::Value), "{bad:?}");
         }

@@ -20,7 +20,7 @@ let pen: ReturnType<typeof createPen>;
 beforeEach(() => {
   sent = [];
   pen = createPen(() => frame, (...sample) => sent.push(sample));
-  pen.setMode(true);
+  pen.setMode('pen');
 });
 
 const phases = () => sent.map(([phase]) => phase);
@@ -106,16 +106,23 @@ describe('strokes', () => {
 
   it('are forgotten when the mode changes, without a word to the PC', () => {
     pen.down(at(500, 275));
-    pen.setMode(false);
-    pen.setMode(true);
+    pen.setMode('touchpad');
+    pen.setMode('pen');
     expect(phases()).toEqual([Contact]);
+    pen.move(at(510, 275));
+    expect(phases()).toEqual([Contact, Hover]);
+  });
+
+  it('are forgotten between a pen tablet and a second monitor too', () => {
+    pen.down(at(500, 275));
+    pen.setMode('monitor');
     pen.move(at(510, 275));
     expect(phases()).toEqual([Contact, Hover]);
   });
 
   it('go on when the same mode is set again', () => {
     pen.down(at(500, 275));
-    pen.setMode(true);
+    pen.setMode('pen');
     pen.move(at(510, 275));
     expect(phases()).toEqual([Contact, Contact]);
   });
@@ -152,11 +159,23 @@ it('knows its own touch from that of a hand', () => {
   expect(pen.isTouch(touch(550, 275))).toBe(false);
 });
 
-it('blocks everything but a pen, and only while on', () => {
-  for (const pointerType of ['touch', 'mouse']) expect(pen.blocks({ pointerType })).toBe(true);
-  expect(pen.blocks({ pointerType: 'pen' })).toBe(false);
-  pen.setMode(false);
-  for (const pointerType of ['touch', 'mouse', 'pen']) {
-    expect(pen.blocks({ pointerType })).toBe(false);
-  }
+const finger = { pointerType: 'touch' };
+const mouse = { pointerType: 'mouse' };
+const stylus = { pointerType: 'pen' };
+
+it('blocks everything but a pen as a pen tablet', () => {
+  expect([finger, mouse, stylus].map(pen.blocks)).toEqual([true, true, false]);
+  expect([finger, mouse, stylus].map(pen.takes)).toEqual([false, false, true]);
+});
+
+it('takes a pen and blocks nothing as a second monitor', () => {
+  pen.setMode('monitor');
+  expect([finger, mouse, stylus].map(pen.blocks)).toEqual([false, false, false]);
+  expect([finger, mouse, stylus].map(pen.takes)).toEqual([false, false, true]);
+});
+
+it('neither takes nor blocks anything as a touchpad', () => {
+  pen.setMode('touchpad');
+  expect([finger, mouse, stylus].map(pen.blocks)).toEqual([false, false, false]);
+  expect([finger, mouse, stylus].map(pen.takes)).toEqual([false, false, false]);
 });

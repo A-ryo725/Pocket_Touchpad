@@ -11,6 +11,7 @@ use std::thread;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 pub use gestures::{Action, Gestures};
 pub use hotkey::{Hotkey, KeyCombo};
@@ -44,6 +45,18 @@ pub enum PalmRejection {
     Off,
 }
 
+/// What the phone or tablet is used as.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    #[default]
+    Touchpad,
+    /// It answers to a pen only, which draws on the screen.
+    Pen,
+    /// It shows the main screen, to be operated by touching it.
+    Monitor,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -62,9 +75,8 @@ pub struct Settings {
     pub swipe_navigation: bool,
     pub pinch_zoom: bool,
     pub palm_rejection: PalmRejection,
-    /// The phone or tablet answers to a pen only, which draws on the screen.
-    pub pen_mode: bool,
-    /// In pen mode, the tablet shows the main screen in its frame.
+    pub mode: Mode,
+    /// As a pen tablet, it shows the main screen in its frame.
     pub mirror_screen: bool,
     /// What three fingers do.
     pub gestures: Gestures,
@@ -97,7 +109,7 @@ impl Default for Settings {
             swipe_navigation: true,
             pinch_zoom: true,
             palm_rejection: PalmRejection::Off,
-            pen_mode: false,
+            mode: Mode::Touchpad,
             mirror_screen: false,
             gestures: Gestures::default(),
             shortcuts: default_shortcuts(TargetOs::current()),
@@ -156,7 +168,12 @@ impl Settings {
 
     /// Whether the tablet is to show the screen while it is connected.
     pub fn shows_screen(&self, paused: bool) -> bool {
-        self.pen_mode && self.mirror_screen && !paused
+        match self.mode {
+            Mode::Touchpad => false,
+            Mode::Pen => self.mirror_screen && !paused,
+            // A monitor is not to go blank: a pause stops its input only.
+            Mode::Monitor => true,
+        }
     }
 
     /// The config text frame sent to the phone, which is also told whether the
@@ -188,12 +205,24 @@ impl Settings {
                 })
                 .collect(),
             paused,
-            pen_mode: self.pen_mode,
+            mode: self.mode,
             screen: self.shows_screen(paused),
             screen_aspect,
         };
         serde_json::to_string(&config).expect("plain data serializes")
     }
+}
+
+/// Reads a settings file. One from before `mode` says `penMode` instead, which
+/// is carried over before the rest is looked at.
+fn parse(json: &[u8]) -> serde_json::Result<Settings> {
+    let mut file: Value = serde_json::from_slice(json)?;
+    if let Some(fields) = file.as_object_mut() {
+        if !fields.contains_key("mode") && fields.get("penMode") == Some(&Value::Bool(true)) {
+            fields.insert("mode".into(), "pen".into());
+        }
+    }
+    serde_json::from_value(file)
 }
 
 /// Trimmed to length, and named after its key if nothing is left.
@@ -224,7 +253,7 @@ struct ClientConfig<'a> {
     gestures: Vec<u8>,
     shortcuts: Vec<ClientShortcut<'a>>,
     paused: bool,
-    pen_mode: bool,
+    mode: Mode,
     /// Video of the screen may be shown.
     screen: bool,
     /// Width / height.
@@ -267,7 +296,7 @@ impl SettingsStore {
             Ok(bytes) => {
                 // Some Windows editors add a byte order mark.
                 let json = bytes.strip_prefix(UTF8_BOM).unwrap_or(&bytes);
-                match serde_json::from_slice::<Settings>(json) {
+                match parse(json) {
                     Ok(settings) => settings.sanitized(),
                     Err(_) => {
                         needs_backup = back_up(&path).is_err();
@@ -341,7 +370,7 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::{json, Value};
+    use serde_json::json;
 
     use super::*;
     use crate::input::Modifier;
@@ -363,7 +392,7 @@ mod tests {
             swipe_navigation: false,
             pinch_zoom: false,
             palm_rejection: PalmRejection::Auto,
-            pen_mode: true,
+            mode: Mode::Pen,
             mirror_screen: true,
             gestures: Gestures {
                 swipe_up: Action::Nothing,
@@ -517,19 +546,26 @@ mod tests {
     }
 
     #[test]
-    fn the_screen_is_shown_only_in_pen_mode_and_while_not_paused() {
-        for bits in 0..8 {
-            let [pen_mode, mirror_screen, paused] = [1, 2, 4].map(|bit| bits & bit != 0);
-            let settings = Settings {
-                pen_mode,
-                mirror_screen,
-                ..Settings::default()
-            };
-            let expected = pen_mode && mirror_screen && !paused;
-            assert_eq!(settings.shows_screen(paused), expected, "{bits:03b}");
-            let text = settings.client_config_json(paused, 1.6);
-            let sent: Value = serde_json::from_str(&text).unwrap();
-            assert_eq!(sent["screen"], json!(expected), "{bits:03b}");
+    fn the_screen_is_shown_as_the_mode_asks() {
+        for mode in [Mode::Touchpad, Mode::Pen, Mode::Monitor] {
+            for bits in 0..4 {
+                let [mirror_screen, paused] = [1, 2].map(|bit| bits & bit != 0);
+                let settings = Settings {
+                    mode,
+                    mirror_screen,
+                    ..Settings::default()
+                };
+                let expected = match mode {
+                    Mode::Touchpad => false,
+                    Mode::Pen => mirror_screen && !paused,
+                    Mode::Monitor => true,
+                };
+                let case = format!("{mode:?}, mirror {mirror_screen}, paused {paused}");
+                assert_eq!(settings.shows_screen(paused), expected, "{case}");
+                let text = settings.client_config_json(paused, 1.6);
+                let sent: Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(sent["screen"], json!(expected), "{case}");
+            }
         }
     }
 
@@ -552,19 +588,61 @@ mod tests {
     }
 
     #[test]
-    fn pen_mode_is_off_by_default_and_in_older_files() {
-        assert!(!Settings::default().pen_mode);
+    fn the_mode_is_the_touchpad_by_default_and_named_in_lower_case() {
+        assert_eq!(Settings::default().mode, Mode::Touchpad);
+        for (mode, name) in [
+            (Mode::Touchpad, "touchpad"),
+            (Mode::Pen, "pen"),
+            (Mode::Monitor, "monitor"),
+        ] {
+            let settings = Settings {
+                mode,
+                ..Settings::default()
+            };
+            assert_eq!(serde_json::to_value(&settings).unwrap()["mode"], name);
+            let text = settings.client_config_json(false, 1.6);
+            let sent: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(sent["mode"], name);
+        }
+    }
+
+    /// `penMode` is what `mode` was before there were three.
+    #[test]
+    fn a_file_from_before_the_modes_keeps_its_pen_mode() {
+        for (file, mode, speed) in [
+            (r#"{"penMode":true,"pointerSpeed":2.0}"#, Mode::Pen, 2.0),
+            (r#"{"penMode":false}"#, Mode::Touchpad, 1.0),
+            (r#"{}"#, Mode::Touchpad, 1.0),
+            (r#"{"penMode":true,"mode":"monitor"}"#, Mode::Monitor, 1.0),
+        ] {
+            let dir = TempDir::new();
+            let path = dir.0.join("settings.json");
+            fs::write(&path, file).unwrap();
+            let (mut store, settings) = SettingsStore::load(&path);
+            assert_eq!(
+                (settings.mode, settings.pointer_speed),
+                (mode, speed),
+                "{file}"
+            );
+            assert_eq!(store.load_problem(), None, "{file}");
+            assert_eq!(dir.files(), ["settings.json"], "{file}");
+            store.save(&settings).unwrap();
+            let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            assert_eq!(saved.get("penMode"), None, "{file}");
+            assert_eq!(SettingsStore::load(&path).1, settings, "{file}");
+        }
+    }
+
+    #[test]
+    fn a_file_from_before_the_modes_loses_nothing_else() {
         let dir = TempDir::new();
         let path = dir.0.join("settings.json");
         let mut older = serde_json::to_value(changed()).unwrap();
-        assert_eq!(older["penMode"], json!(true));
-        older.as_object_mut().unwrap().remove("penMode");
+        let fields = older.as_object_mut().unwrap();
+        fields.remove("mode");
+        fields.insert("penMode".into(), json!(true));
         fs::write(&path, older.to_string()).unwrap();
-        let expected = Settings {
-            pen_mode: false,
-            ..changed()
-        };
-        assert_eq!(SettingsStore::load(&path).1, expected);
+        assert_eq!(SettingsStore::load(&path).1, changed());
         assert_eq!(dir.files(), ["settings.json"]);
     }
 
@@ -833,7 +911,7 @@ mod tests {
                 "gestures": [2, 3],
                 "shortcuts": [{"id": 3, "label": "閉じる"}],
                 "paused": false,
-                "penMode": true,
+                "mode": "pen",
                 "screen": true,
                 "screenAspect": 1.6,
             })

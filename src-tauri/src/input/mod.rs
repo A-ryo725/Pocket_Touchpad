@@ -1,4 +1,6 @@
 mod engine;
+#[cfg(any(target_os = "windows", test))]
+mod fingers;
 mod keys;
 #[cfg(not(target_os = "windows"))]
 mod unsupported;
@@ -7,10 +9,21 @@ mod windows;
 
 use std::fmt;
 
-pub use engine::{InputEngine, Navigation, Tuning};
+pub use engine::{InputEngine, Navigation, Said, Tuning};
 pub use keys::{Key, Modifier, TargetOs};
 
-pub use crate::protocol::{MouseButton, PenPhase, PenSample};
+pub use crate::protocol::{MouseButton, PenPhase, PenSample, TouchPhase, TouchSample, MAX_TOUCHES};
+
+/// A finger on the screen, as the OS is to be told of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Contact {
+    /// Which finger, less than `MAX_TOUCHES`.
+    pub id: u8,
+    /// From the left and top edge of the main screen, 0 to 65535.
+    pub x: u16,
+    pub y: u16,
+    pub phase: TouchPhase,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputError {
@@ -49,6 +62,13 @@ pub trait InputBackend: Send {
     /// Lifts the pen and takes it away, whatever it takes; nothing if it is not
     /// there.
     fn pen_leave(&mut self);
+    /// Every finger that is touching the main screen, as Windows needs all of
+    /// them each time; one that has not changed is a `Move`. After an error no
+    /// finger is touching.
+    fn touch(&mut self, contacts: &[Contact]) -> Result<(), InputError>;
+    /// Takes every finger away, as if it had never meant to touch. Cannot
+    /// fail; nothing if no finger is touching.
+    fn touch_cancel(&mut self);
 }
 
 /// Width / height of the primary screen.

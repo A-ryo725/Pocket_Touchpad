@@ -1,7 +1,10 @@
 use std::time::{Duration, Instant};
 
-use super::{InputBackend, InputError, Key, Modifier, MouseButton, PenPhase, PenSample, TargetOs};
-use crate::config::{Action, Gestures, Settings, Shortcut};
+use super::{
+    Contact, InputBackend, InputError, Key, Modifier, MouseButton, PenPhase, PenSample, TargetOs,
+    TouchPhase, TouchSample, MAX_TOUCHES,
+};
+use crate::config::{Action, Gestures, Mode, Settings, Shortcut};
 use crate::protocol::{ButtonState, ClientEvent, Gesture};
 
 /// Feel of the pointer and scroll. Speeds are finger CSS px per ms.
@@ -103,6 +106,15 @@ pub enum Navigation {
     Forward,
 }
 
+/// Which of the pen and the fingers the OS heard of through an event.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Said {
+    pub pen: bool,
+    pub touch: bool,
+    /// A finger went down where none was touching.
+    pub first_touch: bool,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Hold {
     Up,
@@ -121,6 +133,11 @@ struct Device {
     /// What the pen last did, while it is there. Leaving cannot fail, so it is
     /// never pending.
     pen: Option<PenSample>,
+    /// Where each finger that is touching is, by its id. Cancelling cannot fail
+    /// either.
+    touches: [Option<(u16, u16)>; MAX_TOUCHES],
+    /// What the OS has taken since the latest event came in.
+    said: Said,
 }
 
 impl Device {
@@ -187,12 +204,79 @@ impl Device {
             self.pen_leave();
         } else {
             self.pen = self.backend.pen(sample).is_ok().then_some(sample);
+            self.said.pen |= self.pen.is_some();
         }
     }
 
     fn pen_leave(&mut self) {
         if self.pen.take().is_some() {
             self.backend.pen_leave();
+        }
+    }
+
+    /// What one finger did. A finger that is not touching starts with `Down`.
+    fn touch(&mut self, sample: TouchSample) {
+        let Some(&at) = self.touches.get(usize::from(sample.id)) else {
+            return;
+        };
+        let phase = match (at, sample.phase) {
+            (None, TouchPhase::Down) => TouchPhase::Down,
+            (None, _) => return,
+            // Its lift was lost, or it would not touch down again.
+            (Some(_), TouchPhase::Down) => TouchPhase::Move,
+            (Some(_), phase) => phase,
+        };
+        self.tell_touches(Some(Contact {
+            id: sample.id,
+            x: sample.x,
+            y: sample.y,
+            phase,
+        }));
+    }
+
+    /// Every finger in one call, as the OS wants them: the one that did
+    /// something, if any, and the others where they are.
+    fn tell_touches(&mut self, changed: Option<Contact>) {
+        let resting = |id, (x, y)| Contact {
+            id,
+            x,
+            y,
+            phase: TouchPhase::Move,
+        };
+        let mut contacts = [resting(0, (0, 0)); MAX_TOUCHES];
+        let mut count = 0;
+        for (id, at) in (0..).zip(self.touches) {
+            let changed = changed.filter(|contact| contact.id == id);
+            if let Some(contact) = changed.or_else(|| at.map(|at| resting(id, at))) {
+                contacts[count] = contact;
+                count += 1;
+            }
+        }
+        if count == 0 {
+            return;
+        }
+        let first = !self.touching() && changed.is_some_and(|c| c.phase == TouchPhase::Down);
+        if self.backend.touch(&contacts[..count]).is_err() {
+            // The backend has let go of them all.
+            self.touches = [None; MAX_TOUCHES];
+            return;
+        }
+        self.said.touch = true;
+        self.said.first_touch |= first;
+        if let Some(contact) = changed {
+            let gone = matches!(contact.phase, TouchPhase::Up | TouchPhase::Cancel);
+            self.touches[usize::from(contact.id)] = (!gone).then_some((contact.x, contact.y));
+        }
+    }
+
+    fn touching(&self) -> bool {
+        self.touches.iter().any(Option::is_some)
+    }
+
+    fn touch_cancel(&mut self) {
+        if self.touching() {
+            self.backend.touch_cancel();
+            self.touches = [None; MAX_TOUCHES];
         }
     }
 
@@ -279,7 +363,7 @@ pub struct InputEngine {
     natural_scroll: bool,
     shortcuts: Vec<Shortcut>,
     gestures: Gestures,
-    pen_mode: bool,
+    mode: Mode,
     motion: Motion,
     session: Option<u64>,
     last_session: u64,
@@ -293,6 +377,8 @@ impl InputEngine {
                 buttons: [Hold::Up; BUTTONS.len()],
                 keys: Vec::with_capacity(8),
                 pen: None,
+                touches: [None; MAX_TOUCHES],
+                said: Said::default(),
             },
             tuning: Tuning::default(),
             pointer_speed: 1.0,
@@ -301,7 +387,7 @@ impl InputEngine {
             natural_scroll: true,
             shortcuts: Vec::new(),
             gestures: Gestures::default(),
-            pen_mode: false,
+            mode: Mode::default(),
             motion: Motion::default(),
             session: None,
             last_session: 0,
@@ -318,9 +404,9 @@ impl InputEngine {
         self.natural_scroll = settings.natural_scroll;
         self.shortcuts = settings.shortcuts;
         self.gestures = settings.gestures;
-        if self.pen_mode != settings.pen_mode {
-            self.pen_mode = settings.pen_mode;
-            // The other mode has no way to let go of these.
+        if self.mode != settings.mode {
+            self.mode = settings.mode;
+            // The new mode may have no way to let go of what the old one held.
             self.release_all();
         }
     }
@@ -371,16 +457,21 @@ impl InputEngine {
         event: &ClientEvent,
         now: Instant,
     ) -> Option<Navigation> {
+        self.device.said = Said::default();
         self.retry_pending();
         if self.session != Some(session) {
             return None;
         }
-        // Frames of the other mode were sent before the phone heard of this one,
-        // and what they press would never be released.
+        // What this mode has no use for was sent before the phone heard of the
+        // mode, and is dropped. Not all that was sent before is caught so: a pen
+        // tablet and a second monitor both take a pen, and whatever arrives
+        // after a pause that has ended is taken. The phone follows those with a
+        // Leave and Cancels once it hears of the change, lifting what they press.
         let wanted = match event {
-            ClientEvent::Pen(_) => self.pen_mode,
+            ClientEvent::Pen(_) => self.mode != Mode::Touchpad,
+            ClientEvent::Touch(_) => self.mode == Mode::Monitor,
             ClientEvent::Shortcut { .. } | ClientEvent::Pong { .. } => true,
-            _ => !self.pen_mode,
+            _ => self.mode == Mode::Touchpad,
         };
         if !wanted {
             return None;
@@ -400,22 +491,34 @@ impl InputEngine {
             ClientEvent::Pinch { value } => self.zoom_by(value, now),
             ClientEvent::Gesture { gesture } => self.gesture(gesture),
             ClientEvent::Pong { .. } => {}
+            ClientEvent::Touch(sample) => self.device.touch(sample),
         }
         None
     }
 
-    /// Whether a pen is there, which the OS wants to keep hearing about.
-    pub fn pen_active(&self) -> bool {
-        self.device.pen.is_some()
+    /// What the latest event given to `handle` made the OS hear of. A frame
+    /// that was dropped says nothing, so what rests must still be refreshed.
+    pub fn said(&self) -> Said {
+        self.device.said
     }
 
-    /// Says again where a pen that may be resting is.
-    pub fn refresh_pen(&mut self, session: u64) {
+    /// Whether a pen or a finger is there, which the OS wants to keep hearing
+    /// about.
+    pub fn pointer_active(&self) -> bool {
+        self.device.pen.is_some() || self.device.touching()
+    }
+
+    /// Says again where a pen or fingers that may be resting are: those asked
+    /// for, as one that is moving must not keep the others from being said.
+    pub fn refresh_pointers(&mut self, session: u64, pen: bool, touch: bool) {
         if self.session != Some(session) {
             return;
         }
-        if let Some(sample) = self.device.pen {
+        if let Some(sample) = self.device.pen.filter(|_| pen) {
             self.device.pen(sample);
+        }
+        if touch {
+            self.device.tell_touches(None);
         }
     }
 
@@ -434,6 +537,7 @@ impl InputEngine {
 
     /// Returns true when everything has been released.
     pub fn release_all(&mut self) -> bool {
+        self.device.touch_cancel();
         self.device.pen_leave();
         for button in BUTTONS {
             self.device.release_button(button);
@@ -550,7 +654,10 @@ mod tests {
 
     use super::*;
     use crate::config::{Action, Gestures, Shortcut};
-    use crate::input::{InputError, Key, Modifier, MouseButton, PenPhase, PenSample, TargetOs};
+    use crate::input::{
+        Contact, InputError, Key, Modifier, MouseButton, PenPhase, PenSample, TargetOs, TouchPhase,
+        TouchSample, MAX_TOUCHES,
+    };
     use crate::protocol::{ButtonState, Gesture};
 
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -562,6 +669,9 @@ mod tests {
         Zoom(i32),
         Pen(PenSample),
         PenLeave,
+        /// The contacts of one call, then `None`.
+        Touch([Option<Contact>; MAX_TOUCHES]),
+        TouchCancel,
     }
 
     #[derive(Default)]
@@ -569,6 +679,8 @@ mod tests {
         /// Every attempted call, including failed ones.
         calls: Vec<Call>,
         failing: Vec<Call>,
+        /// Every touch fails.
+        touch_refused: bool,
         /// What every zoom fails with.
         zoom_error: Option<InputError>,
     }
@@ -619,6 +731,22 @@ mod tests {
         }
         fn pen_leave(&mut self) {
             let _ = self.record(Call::PenLeave);
+        }
+        fn touch(&mut self, contacts: &[Contact]) -> Result<(), InputError> {
+            let mut shared = self.0.lock().unwrap();
+            let mut all = [None; MAX_TOUCHES];
+            for (slot, &contact) in all.iter_mut().zip(contacts) {
+                *slot = Some(contact);
+            }
+            shared.calls.push(Call::Touch(all));
+            if shared.touch_refused {
+                Err(InputError::Rejected)
+            } else {
+                Ok(())
+            }
+        }
+        fn touch_cancel(&mut self) {
+            let _ = self.record(Call::TouchCancel);
         }
     }
 
@@ -1628,9 +1756,9 @@ mod tests {
         assert_eq!(rig.rec.take(), []);
     }
 
-    fn pen_settings(pen_mode: bool) -> Settings {
+    fn mode_settings(mode: Mode) -> Settings {
         Settings {
-            pen_mode,
+            mode,
             ..settings(0.0)
         }
     }
@@ -1653,7 +1781,7 @@ mod tests {
 
     #[test]
     fn a_pen_hovers_draws_and_leaves() {
-        let mut rig = Rig::new(pen_settings(true));
+        let mut rig = Rig::new(mode_settings(Mode::Pen));
         let hover = sample(PenPhase::Hover, 1);
         let contact = sample(PenPhase::Contact, 2);
         for event in [ClientEvent::Pen(hover), ClientEvent::Pen(contact), LEAVE] {
@@ -1669,16 +1797,15 @@ mod tests {
     }
 
     #[test]
-    fn a_pen_is_ignored_outside_pen_mode() {
-        let mut rig = Rig::new(pen_settings(false));
+    fn a_touchpad_ignores_a_pen() {
+        let mut rig = Rig::new(mode_settings(Mode::Touchpad));
         rig.send(ClientEvent::Pen(sample(PenPhase::Contact, 1)));
-        assert!(!rig.engine.pen_active());
+        assert!(!rig.engine.pointer_active());
         assert_eq!(rig.rec.take(), []);
     }
 
-    #[test]
-    fn only_the_pen_and_shortcuts_work_in_pen_mode() {
-        let mut rig = Rig::new(pen_settings(true));
+    /// Everything a finger on a touchpad sends.
+    fn send_fingers(rig: &mut Rig) {
         rig.send(ClientEvent::Move { dx: 160, dy: 160 });
         rig.send(ClientEvent::Scroll { dx: 160, dy: 160 });
         rig.button(MouseButton::Left, ButtonState::Down);
@@ -1687,18 +1814,29 @@ mod tests {
         rig.send(ClientEvent::Gesture {
             gesture: Gesture::Tap,
         });
-        assert_eq!(rig.rec.take(), []);
-        rig.send(ClientEvent::Shortcut { id: 7 });
-        assert!(rig.rec.take().contains(&T_DOWN));
+    }
+
+    #[test]
+    fn only_the_pen_and_shortcuts_work_as_pen_tablet_and_monitor() {
+        for mode in [Mode::Pen, Mode::Monitor] {
+            let mut rig = Rig::new(mode_settings(mode));
+            send_fingers(&mut rig);
+            assert_eq!(rig.rec.take(), [], "{mode:?}");
+            rig.send(ClientEvent::Shortcut { id: 7 });
+            assert!(rig.rec.take().contains(&T_DOWN), "{mode:?}");
+            let drawing = sample(PenPhase::Contact, 1);
+            rig.send(ClientEvent::Pen(drawing));
+            assert_eq!(rig.rec.take(), [Call::Pen(drawing)], "{mode:?}");
+        }
     }
 
     #[test]
     fn leaving_pen_mode_lifts_the_pen_for_good() {
-        let mut rig = Rig::new(pen_settings(true));
+        let mut rig = Rig::new(mode_settings(Mode::Pen));
         let drawing = ClientEvent::Pen(sample(PenPhase::Contact, 1));
         rig.send(drawing);
         rig.rec.take();
-        rig.engine.apply_settings(&pen_settings(false));
+        rig.engine.apply_settings(&mode_settings(Mode::Touchpad));
         assert_eq!(rig.rec.take(), [Call::PenLeave]);
         // Sent before the phone heard of it.
         rig.send(drawing);
@@ -1706,30 +1844,79 @@ mod tests {
     }
 
     #[test]
-    fn entering_pen_mode_releases_buttons() {
-        let mut rig = Rig::new(pen_settings(false));
-        rig.button(MouseButton::Left, ButtonState::Down);
-        rig.rec.take();
-        rig.engine.apply_settings(&pen_settings(true));
-        assert_eq!(rig.rec.take(), [LEFT_UP]);
+    fn every_change_of_mode_lets_go_of_what_is_held() {
+        let modes = [Mode::Touchpad, Mode::Pen, Mode::Monitor];
+        for from in modes {
+            for to in modes.into_iter().filter(|&to| to != from) {
+                let mut rig = Rig::new(mode_settings(from));
+                // What the mode can hold.
+                let released: &[Call] = match from {
+                    Mode::Touchpad => {
+                        rig.button(MouseButton::Left, ButtonState::Down);
+                        &[LEFT_UP]
+                    }
+                    Mode::Pen => {
+                        rig.send(ClientEvent::Pen(sample(PenPhase::Contact, 1)));
+                        &[Call::PenLeave]
+                    }
+                    Mode::Monitor => {
+                        rig.send(ClientEvent::Pen(sample(PenPhase::Contact, 1)));
+                        rig.send(touch(0, TouchPhase::Down, 1));
+                        &[Call::TouchCancel, Call::PenLeave]
+                    }
+                };
+                rig.rec.take();
+                rig.engine.apply_settings(&mode_settings(to));
+                assert_eq!(rig.rec.take(), released, "{from:?} to {to:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_contact_late_over_a_change_of_use_is_taken_until_the_phone_lifts_it() {
+        let drawing = sample(PenPhase::Contact, 1);
+        for (from, to) in [(Mode::Pen, Mode::Monitor), (Mode::Monitor, Mode::Pen)] {
+            let mut rig = Rig::new(mode_settings(from));
+            rig.send(ClientEvent::Pen(drawing));
+            rig.engine.apply_settings(&mode_settings(to));
+            rig.rec.take();
+            // Sent before the phone heard of the change. Both uses take a pen.
+            rig.send(ClientEvent::Pen(drawing));
+            assert_eq!(rig.rec.take(), [Call::Pen(drawing)], "{from:?} to {to:?}");
+            // What the phone sends once it has heard.
+            rig.send(LEAVE);
+            assert_eq!(rig.rec.take(), [Call::PenLeave], "{from:?} to {to:?}");
+            assert!(!rig.engine.pointer_active());
+        }
+    }
+
+    #[test]
+    fn a_finger_late_over_a_release_is_taken_until_the_phone_cancels_it() {
+        let mut rig = Rig::new(mode_settings(Mode::Monitor));
+        // As a pause that has ended again leaves it.
+        rig.engine.release_all();
+        rig.send(touch(0, TouchPhase::Down, 1));
+        assert!(rig.engine.pointer_active());
+        rig.send(touch(0, TouchPhase::Cancel, 1));
+        assert!(!rig.engine.pointer_active());
     }
 
     #[test]
     fn other_settings_do_not_interrupt_a_stroke() {
-        let mut rig = Rig::new(pen_settings(true));
+        let mut rig = Rig::new(mode_settings(Mode::Pen));
         rig.send(ClientEvent::Pen(sample(PenPhase::Contact, 1)));
         rig.rec.take();
         rig.engine.apply_settings(&Settings {
             haptics: false,
-            ..pen_settings(true)
+            ..mode_settings(Mode::Pen)
         });
         assert_eq!(rig.rec.take(), []);
-        assert!(rig.engine.pen_active());
+        assert!(rig.engine.pointer_active());
     }
 
     #[test]
     fn release_all_and_the_end_of_a_session_lift_the_pen() {
-        let mut rig = Rig::new(pen_settings(true));
+        let mut rig = Rig::new(mode_settings(Mode::Pen));
         let drawing = ClientEvent::Pen(sample(PenPhase::Contact, 1));
         rig.send(drawing);
         rig.rec.take();
@@ -1744,35 +1931,285 @@ mod tests {
 
     #[test]
     fn refresh_repeats_the_last_sample_while_the_pen_is_there() {
-        let mut rig = Rig::new(pen_settings(true));
+        let mut rig = Rig::new(mode_settings(Mode::Pen));
         let drawing = sample(PenPhase::Contact, 9);
-        rig.engine.refresh_pen(rig.session);
+        rig.engine.refresh_pointers(rig.session, true, true);
         assert_eq!(rig.rec.take(), []);
         rig.send(ClientEvent::Pen(drawing));
         rig.rec.take();
-        rig.engine.refresh_pen(rig.session);
+        rig.engine.refresh_pointers(rig.session, true, true);
         assert_eq!(rig.rec.take(), [Call::Pen(drawing)]);
-        rig.engine.refresh_pen(rig.session + 1);
+        rig.engine.refresh_pointers(rig.session + 1, true, true);
         assert_eq!(rig.rec.take(), [], "another session");
         rig.send(LEAVE);
         rig.rec.take();
-        rig.engine.refresh_pen(rig.session);
+        rig.engine.refresh_pointers(rig.session, true, true);
         assert_eq!(rig.rec.take(), []);
     }
 
     #[test]
     fn a_refused_pen_has_left() {
-        let mut rig = Rig::new(pen_settings(true));
+        let mut rig = Rig::new(mode_settings(Mode::Pen));
         let drawing = sample(PenPhase::Contact, 9);
         rig.rec.fail(&[Call::Pen(drawing)]);
         rig.send(ClientEvent::Pen(drawing));
-        assert!(!rig.engine.pen_active());
+        assert!(!rig.engine.pointer_active());
         rig.rec.take();
-        rig.engine.refresh_pen(rig.session);
+        rig.engine.refresh_pointers(rig.session, true, true);
         rig.engine.release_all();
         assert_eq!(rig.rec.take(), []);
         rig.rec.fail(&[]);
         rig.send(ClientEvent::Pen(drawing));
-        assert!(rig.engine.pen_active());
+        assert!(rig.engine.pointer_active());
+    }
+
+    /// The finger `id` at (x, x + 1), so that each one is told apart.
+    fn touch(id: u8, phase: TouchPhase, x: u16) -> ClientEvent {
+        ClientEvent::Touch(TouchSample {
+            id,
+            phase,
+            x,
+            y: x + 1,
+        })
+    }
+
+    fn contact(id: u8, phase: TouchPhase, x: u16) -> Contact {
+        Contact {
+            id,
+            x,
+            y: x + 1,
+            phase,
+        }
+    }
+
+    /// One call of `touch` with these contacts.
+    fn contacts(contacts: &[Contact]) -> Call {
+        let mut all = [None; MAX_TOUCHES];
+        for (slot, &contact) in all.iter_mut().zip(contacts) {
+            *slot = Some(contact);
+        }
+        Call::Touch(all)
+    }
+
+    use TouchPhase::{Cancel, Down, Move as Moving, Up};
+
+    #[test]
+    fn a_finger_lifted_or_cancelled_leaves_the_others_down() {
+        for end in [Up, Cancel] {
+            let mut rig = Rig::new(mode_settings(Mode::Monitor));
+            rig.send(touch(0, Down, 10));
+            rig.send(touch(1, Down, 20));
+            rig.send(touch(0, end, 30));
+            assert_eq!(
+                rig.rec.take(),
+                [
+                    contacts(&[contact(0, Down, 10)]),
+                    contacts(&[contact(0, Moving, 10), contact(1, Down, 20)]),
+                    contacts(&[contact(0, end, 30), contact(1, Moving, 20)]),
+                ],
+                "{end:?}"
+            );
+            rig.send(touch(1, Moving, 40));
+            assert_eq!(rig.rec.take(), [contacts(&[contact(1, Moving, 40)])]);
+        }
+    }
+
+    #[test]
+    fn ten_fingers_are_told_at_once_in_the_order_of_their_ids() {
+        let mut rig = Rig::new(mode_settings(Mode::Monitor));
+        for id in (0..10).rev() {
+            rig.send(touch(id, Down, id.into()));
+        }
+        let calls = rig.rec.take();
+        let mut all: Vec<_> = (0..10).map(|id| contact(id, Moving, id.into())).collect();
+        all[0].phase = Down;
+        assert_eq!(calls.last(), Some(&contacts(&all)));
+    }
+
+    #[test]
+    fn what_a_finger_that_is_not_there_does_is_ignored() {
+        let mut rig = Rig::new(mode_settings(Mode::Monitor));
+        for phase in [Moving, Up, Cancel] {
+            rig.send(touch(3, phase, 10));
+        }
+        assert_eq!(rig.rec.take(), []);
+        rig.send(touch(3, Down, 10));
+        rig.rec.take();
+        // Its lift was lost, or it would not touch down again.
+        rig.send(touch(3, Down, 20));
+        assert_eq!(rig.rec.take(), [contacts(&[contact(3, Moving, 20)])]);
+        // Another finger is not there however many are.
+        rig.send(touch(4, Up, 20));
+        assert_eq!(rig.rec.take(), []);
+    }
+
+    #[test]
+    fn a_finger_the_frame_cannot_name_is_ignored() {
+        let mut rig = Rig::new(mode_settings(Mode::Monitor));
+        rig.send(touch(MAX_TOUCHES as u8, Down, 10));
+        assert_eq!(rig.rec.take(), []);
+    }
+
+    #[test]
+    fn only_a_monitor_is_touched() {
+        for mode in [Mode::Touchpad, Mode::Pen] {
+            let mut rig = Rig::new(mode_settings(mode));
+            rig.send(touch(0, Down, 10));
+            assert_eq!(rig.rec.take(), [], "{mode:?}");
+            assert!(!rig.engine.pointer_active(), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn release_all_and_the_end_of_a_session_cancel_touches_once() {
+        let mut rig = Rig::new(mode_settings(Mode::Monitor));
+        rig.send(touch(0, Down, 10));
+        rig.send(touch(1, Down, 20));
+        rig.rec.take();
+        rig.engine.release_all();
+        rig.engine.release_all();
+        assert_eq!(rig.rec.take(), [Call::TouchCancel]);
+        // Gone, so their frames mean nothing.
+        rig.send(touch(0, Moving, 30));
+        assert_eq!(rig.rec.take(), []);
+        rig.send(touch(0, Down, 30));
+        rig.rec.take();
+        rig.engine.end_session(rig.session);
+        assert_eq!(rig.rec.take(), [Call::TouchCancel]);
+    }
+
+    #[test]
+    fn nothing_is_cancelled_when_no_finger_is_touching() {
+        let mut rig = Rig::new(mode_settings(Mode::Monitor));
+        rig.engine.release_all();
+        rig.send(touch(0, Down, 10));
+        rig.send(touch(0, Up, 10));
+        rig.rec.take();
+        rig.engine.release_all();
+        rig.engine.apply_settings(&mode_settings(Mode::Touchpad));
+        rig.engine.end_session(rig.session);
+        assert_eq!(rig.rec.take(), []);
+    }
+
+    #[test]
+    fn after_a_refused_touch_no_finger_is_touching() {
+        let mut rig = Rig::new(mode_settings(Mode::Monitor));
+        rig.send(touch(0, Down, 10));
+        rig.rec.0.lock().unwrap().touch_refused = true;
+        rig.send(touch(1, Down, 20));
+        assert!(!rig.engine.pointer_active());
+        rig.rec.0.lock().unwrap().touch_refused = false;
+        rig.rec.take();
+        rig.send(touch(0, Moving, 30));
+        rig.send(touch(1, Up, 30));
+        rig.engine.refresh_pointers(rig.session, true, true);
+        rig.engine.release_all();
+        assert_eq!(rig.rec.take(), []);
+        rig.send(touch(1, Down, 40));
+        assert_eq!(rig.rec.take(), [contacts(&[contact(1, Down, 40)])]);
+        assert!(rig.engine.pointer_active());
+    }
+
+    #[test]
+    fn refresh_says_the_resting_fingers_again() {
+        let mut rig = Rig::new(mode_settings(Mode::Monitor));
+        rig.send(touch(2, Down, 10));
+        rig.send(touch(5, Down, 20));
+        rig.rec.take();
+        assert!(rig.engine.pointer_active());
+        rig.engine.refresh_pointers(rig.session, true, true);
+        assert_eq!(
+            rig.rec.take(),
+            [contacts(&[contact(2, Moving, 10), contact(5, Moving, 20)])]
+        );
+        rig.engine.refresh_pointers(rig.session + 1, true, true);
+        assert_eq!(rig.rec.take(), [], "another session");
+        rig.send(touch(2, Up, 10));
+        rig.send(touch(5, Cancel, 20));
+        rig.rec.take();
+        assert!(!rig.engine.pointer_active());
+        rig.engine.refresh_pointers(rig.session, true, true);
+        assert_eq!(rig.rec.take(), []);
+    }
+
+    #[test]
+    fn a_pen_and_fingers_are_there_together() {
+        let mut rig = Rig::new(mode_settings(Mode::Monitor));
+        let drawing = sample(PenPhase::Contact, 7);
+        rig.send(ClientEvent::Pen(drawing));
+        rig.send(touch(0, Down, 10));
+        rig.rec.take();
+        let finger = contacts(&[contact(0, Moving, 10)]);
+        rig.engine.refresh_pointers(rig.session, true, true);
+        assert_eq!(rig.rec.take(), [Call::Pen(drawing), finger]);
+        // Each is said again only when asked for.
+        rig.engine.refresh_pointers(rig.session, true, false);
+        assert_eq!(rig.rec.take(), [Call::Pen(drawing)]);
+        rig.engine.refresh_pointers(rig.session, false, true);
+        assert_eq!(rig.rec.take(), [finger]);
+        rig.send(LEAVE);
+        rig.rec.take();
+        assert!(rig.engine.pointer_active(), "the finger is still there");
+    }
+
+    #[test]
+    fn a_finger_going_down_where_none_was_is_the_first() {
+        let mut rig = Rig::new(mode_settings(Mode::Monitor));
+        let first = |rig: &mut Rig, event| {
+            rig.send(event);
+            rig.engine.said().first_touch
+        };
+        assert!(first(&mut rig, touch(3, Down, 10)));
+        assert!(!first(&mut rig, touch(3, Moving, 20)));
+        // Taken for a move, its lift having been lost.
+        assert!(!first(&mut rig, touch(3, Down, 20)));
+        assert!(!first(&mut rig, touch(0, Down, 30)), "it joins one");
+        assert!(!first(&mut rig, touch(3, Up, 20)));
+        assert!(!first(&mut rig, touch(3, Down, 20)), "one is still there");
+        for end in [touch(3, Up, 20), touch(0, Cancel, 30)] {
+            assert!(!first(&mut rig, end));
+        }
+        assert!(first(&mut rig, touch(0, Down, 30)), "none was left");
+
+        rig.send(touch(0, Up, 30));
+        rig.rec.0.lock().unwrap().touch_refused = true;
+        assert!(!first(&mut rig, touch(0, Down, 30)), "not injected");
+    }
+
+    #[test]
+    fn only_what_the_os_was_told_counts_as_said() {
+        let mut rig = Rig::new(mode_settings(Mode::Monitor));
+        let said = |rig: &mut Rig, event| {
+            rig.send(event);
+            rig.engine.said()
+        };
+        let nothing = Said::default();
+        let fingers = Said {
+            touch: true,
+            ..nothing
+        };
+        let pen = Said {
+            pen: true,
+            ..nothing
+        };
+        let drawing = ClientEvent::Pen(sample(PenPhase::Contact, 1));
+        let first = Said {
+            first_touch: true,
+            ..fingers
+        };
+        assert_eq!(said(&mut rig, touch(1, Down, 10)), first);
+        assert_eq!(said(&mut rig, touch(1, Moving, 10)), fingers);
+        // Not down, so nothing is told however much it moves.
+        assert_eq!(said(&mut rig, touch(0, Moving, 10)), nothing);
+        assert_eq!(said(&mut rig, drawing), pen);
+        assert_eq!(said(&mut rig, LEAVE), nothing);
+        rig.rec.0.lock().unwrap().touch_refused = true;
+        assert_eq!(said(&mut rig, touch(1, Moving, 20)), nothing);
+        rig.rec.fail(&[Call::Pen(sample(PenPhase::Contact, 1))]);
+        assert_eq!(said(&mut rig, drawing), nothing);
+        rig.rec.fail(&[]);
+        assert_eq!(said(&mut rig, drawing), pen);
+        rig.engine.handle(rig.session + 1, &drawing, rig.start);
+        assert_eq!(rig.engine.said(), nothing, "another session");
     }
 }

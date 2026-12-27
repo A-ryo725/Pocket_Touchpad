@@ -905,6 +905,23 @@ async function main(browser, binary, host) {
     await small.context.close();
   });
 
+  /** A pen on the screen of `on`: in contact while there is `force`. */
+  const penOf =
+    (on) =>
+    async (type, [x, y], force = 0) => {
+      const cdp = await on.page.context().newCDPSession(on.page);
+      await cdp.send('Input.dispatchMouseEvent', {
+        type,
+        x,
+        y,
+        force,
+        pointerType: 'pen',
+        button: force || type === 'mouseReleased' ? 'left' : 'none',
+        buttons: force ? 1 : 0,
+        clickCount: 1,
+      });
+    };
+
   const desk = await startServer(binary, host, ['--pen', '--show-bar', '--show-buttons']);
   await step(
     'in pen mode a pen draws with pressure and fingers do nothing',
@@ -913,19 +930,7 @@ async function main(browser, binary, host) {
       const slate = await openPhone(await newContext(browser, size), desk.url);
       await slate.status('');
       await slate.page.locator('#sheet').waitFor();
-      const pen = (type, [x, y], force = 0) =>
-        slate.page.context().newCDPSession(slate.page).then((cdp) =>
-          cdp.send('Input.dispatchMouseEvent', {
-            type,
-            x,
-            y,
-            force,
-            pointerType: 'pen',
-            button: force || type === 'mouseReleased' ? 'left' : 'none',
-            buttons: force ? 1 : 0,
-            clickCount: 1,
-          }),
-        );
+      const pen = penOf(slate);
       const contact = (text) => text.startsWith('pen contact ');
       const near = (text, wanted) => {
         const got = text.split(' ').slice(2).map(Number);
@@ -981,6 +986,16 @@ async function main(browser, binary, host) {
       await pen('mouseMoved', [x + 50, y], 0.5);
       await sleep(150);
       assert.deepEqual(desk.since(left), ['pen leave']);
+      await pen('mouseReleased', middle);
+
+      // Nor does a pen that lands during the pause draw after it.
+      await pen('mousePressed', middle, 0.5);
+      desk.tell('resume');
+      await slate.status('');
+      from = desk.mark();
+      await pen('mouseMoved', [x + 50, y], 0.5);
+      const after = await desk.wait(from, (text) => text.startsWith('pen '), 'the pen resumed');
+      assert.match(desk.lines[after].text, /^pen hover /);
       await pen('mouseReleased', middle);
       assert.deepEqual(slate.errors, []);
       await slate.context.close();
@@ -1074,6 +1089,358 @@ async function main(browser, binary, host) {
     },
     cinema,
   );
+
+  const second = await startServer(binary, host, [
+    '--monitor',
+    '--ignore-palms',
+    '--show-bar',
+    '--screen',
+    film,
+  ]);
+  let monitor;
+  /** The id and phase of every touch from `from` on. */
+  const touched = (from) =>
+    second
+      .since(from)
+      .filter((text) => text.startsWith('touch '))
+      .map((text) => text.split(' ').slice(1, 3).join(' '));
+  const touchLine = (id, phase) => (text) => text.startsWith(`touch ${id} ${phase} `);
+  const monitorStep = (name, run) =>
+    step(
+      name,
+      async (from) => run(from, await monitor.center('#sheet')),
+      second,
+    );
+
+  /** Waits for two new pictures, so that the video is not one left standing. */
+  const picturesArrive = (video) =>
+    video.evaluate(
+      (video) =>
+        new Promise((resolve, reject) => {
+          setTimeout(reject, 1000, new Error('no new picture'));
+          video.requestVideoFrameCallback(() => video.requestVideoFrameCallback(() => resolve()));
+        }),
+    );
+  /** Has dev_server do something, and keeps the config it sends from the page. */
+  async function tellUnheard(command) {
+    const configs = () =>
+      monitor.page.evaluate(
+        () => window.held.filter(({ text }) => text.includes('"type":"config"')).length,
+      );
+    const before = await configs();
+    second.tell(command);
+    for (let waited = 0; (await configs()) === before; waited += 10) {
+      assert.ok(waited < WAIT_MS, `no config after ${command}`);
+      await sleep(10);
+    }
+  }
+  const holdBack = () => monitor.page.evaluate(() => (window.held = []));
+  const letThrough = () =>
+    monitor.page.evaluate(() => {
+      const waiting = window.held;
+      window.held = null;
+      for (const { hear } of waiting) hear();
+    });
+  /** After the pen left, longer than several repeats of a contact still held. */
+  async function stayedAway(left) {
+    await sleep(150);
+    const after = second.lines.slice(left + 1).map(({ text }) => text);
+    assert.deepEqual(after.filter((text) => text.startsWith('pen ')), []);
+  }
+
+  await step(
+    'as a second monitor a finger touches the picture, and one from the margin does not',
+    async (from) => {
+      const size = { width: 1180, height: 820 };
+      const context = await newContext(browser, size);
+      // Lets a step keep the PC's word from the page for a while, so that what the
+      // page sends meanwhile is as sent before it heard. Pings are not text.
+      await context.addInitScript(() => {
+        window.held = null;
+        window.WebSocket = class extends WebSocket {
+          set onmessage(handle) {
+            super.onmessage =
+              handle &&
+              ((event) => {
+                if (typeof event.data !== 'string') return handle(event);
+                if (window.held) window.held.push({ text: event.data, hear: () => handle(event) });
+                else handle(event);
+              });
+          }
+        };
+      });
+      monitor = await openPhone(context, second.url);
+      await monitor.status('');
+      await monitor.page.locator('#bar button').first().waitFor();
+      const box = await monitor.page.locator('#sheet').boundingBox();
+      const [x, y] = await monitor.center('#sheet');
+      assert.ok(box.y >= 20, `no margin above the picture: ${box.y}`);
+      // The picture reaches the sides; the bar keeps clear of the edges.
+      assert.equal(box.width, size.width);
+      const bar = await monitor.page.locator('#bar').boundingBox();
+      assert.ok(
+        bar.x >= 12 && bar.x + bar.width <= size.width - 12 && bar.y + bar.height <= size.height - 20,
+        `the bar is at an edge: ${JSON.stringify(bar)}`,
+      );
+
+      await monitor.start([x, box.y / 2, 2]);
+      await monitor.move([x, y, 2]);
+      await monitor.end();
+      await monitor.start([x, y, 1]);
+      await monitor.move([x + box.width / 4, y, 1]);
+      await monitor.end();
+      await monitor.tap(await monitor.center('#bar button >> nth=0'));
+      await second.wait(from, COPY[3], 'the copy shortcut');
+
+      const printed = second.since(from);
+      const touches = printed.slice(0, -COPY.length).map((line) => line.split(' '));
+      assert.deepEqual(printed.slice(-COPY.length), COPY);
+      assert.deepEqual(touched(from), ['0 down', '0 move', '0 up']);
+      const near = (got, wanted) => assert.ok(Math.abs(got - wanted) <= 200, `${got} ${wanted}`);
+      for (const [i, across] of [32768, 49151, 49151].entries()) {
+        near(Number(touches[i][3]), across);
+        near(Number(touches[i][4]), 32768);
+      }
+    },
+    second,
+  );
+
+  await monitorStep(
+    'the picture is there whatever the screen switch says, and a tap touches without a click',
+    async (from, middle) => {
+      const video = monitor.page.locator('#sheet video');
+      await video.waitFor({ state: 'visible', timeout: WAIT_MS });
+      assert.deepEqual(await video.boundingBox(), await monitor.page.locator('#sheet').boundingBox());
+      // 「PCの画面を映す」is for the pen tablet; a second monitor shows the screen without it.
+      second.tell('screen off');
+      await second.wait(from, 'set screen off');
+      // A stop would follow at once, and what was on its way is shown by now.
+      await sleep(100);
+      assert.equal(await video.isVisible(), true);
+      await picturesArrive(video);
+      second.tell('screen on');
+      await second.wait(from, 'set screen on');
+
+      const tapped = second.mark();
+      await monitor.tap(middle);
+      await second.wait(tapped, touchLine(0, 'up'));
+      // Every line, so no click button and no move of the cursor either.
+      assert.deepEqual(
+        second.since(tapped).map((line) => line.split(' ').slice(0, 3).join(' ')),
+        ['touch 0 down', 'touch 0 up'],
+      );
+    },
+  );
+
+  await monitorStep(
+    'two fingers are two touches, and one goes on after the other lifts',
+    async (from, [x, y]) => {
+      const [first, other] = [
+        [x - 200, y, 1],
+        [x + 200, y, 2],
+      ];
+      await monitor.start(first);
+      await monitor.start(first, other);
+      await monitor.end(first);
+      await second.wait(from, touchLine(0, 'up'));
+      await monitor.move([x + 300, y, 2]);
+      await monitor.end();
+      await second.wait(from, touchLine(1, 'up'));
+      assert.deepEqual(touched(from), ['0 down', '1 down', '0 up', '1 move', '1 up']);
+    },
+  );
+
+  await monitorStep(
+    'a finger of two that grows into a palm is cancelled, and the other goes on',
+    async (from, [x, y]) => {
+      const first = [x - 200, y, 1];
+      const resting = (dx, radius) => [x + 200 + dx, y, 2, radius];
+      await monitor.start(first);
+      await monitor.start(first, resting(0, 10));
+      await monitor.move(first, resting(1, 75));
+      await monitor.move([x - 150, y, 1], resting(30, 75));
+      await monitor.end();
+      await second.wait(from, touchLine(0, 'up'));
+      assert.deepEqual(touched(from), ['0 down', '1 down', '1 cancel', '0 move', '0 up']);
+    },
+  );
+
+  await monitorStep('a touch the browser cancels is not lifted', async (from, middle) => {
+    // Without the check for lost lifts, which would cancel it a moment later anyway.
+    await monitor.page.evaluate(() =>
+      addEventListener('touchcancel', (event) => event.stopImmediatePropagation(), {
+        capture: true,
+        once: true,
+      }),
+    );
+    await monitor.start(middle);
+    await monitor.touch('touchCancel');
+    await second.wait(from, touchLine(0, 'cancel'));
+    assert.deepEqual(touched(from), ['0 down', '0 cancel']);
+  });
+
+  await monitorStep('a finger whose lift never arrived is cancelled', async (from, middle) => {
+    await monitor.loseNextLift();
+    await monitor.tap(middle);
+    await second.wait(from, touchLine(0, 'cancel'));
+    assert.deepEqual(touched(from), ['0 down', '0 cancel']);
+  });
+
+  await monitorStep('a finger that lands while disconnected is not down', async (from, [x, y]) => {
+    const early = [x - 200, y, 1];
+    await monitor.setHidden(true);
+    await monitor.status('接続中…');
+    await monitor.start(early);
+    await monitor.setHidden(false);
+    await monitor.status('');
+    // The next one is the first the PC or the phone knows of.
+    await monitor.start(early, [x, y, 2]);
+    await monitor.end();
+    await second.wait(from, (text) => /^touch \d up /.test(text));
+    assert.deepEqual(touched(from), ['0 down', '0 up']);
+  });
+
+  await monitorStep(
+    'a finger lifting beside a drawing pen leaves it drawing, and its own touch ending does not',
+    async (from, [x, y]) => {
+      const pen = penOf(monitor);
+      await pen('mousePressed', [x, y], 0.5);
+      await second.wait(from, (text) => text.startsWith('pen contact '));
+      await monitor.tap([x - 300, y, 1]);
+      await second.wait(from, touchLine(0, 'up'));
+      // Longer than a lift that never came would take to be given up.
+      await sleep(150);
+      await pen('mouseMoved', [x + 100, y], 0.5);
+      await second.wait(from, (text) => text.startsWith('pen contact 3832'));
+      const lifted = second.since(from).filter((text) => /^pen (leave|hover)/.test(text));
+      assert.deepEqual(lifted, []);
+      // The browser ends the pen's touch, and its pointerup never comes.
+      await monitor.page.evaluate(([clientX, clientY]) => {
+        const target = document.getElementById('pad');
+        const touch = new Touch({ identifier: 99, target, clientX, clientY });
+        dispatchEvent(new TouchEvent('touchend', { changedTouches: [touch] }));
+      }, [x + 100, y]);
+      await second.wait(from, 'pen leave');
+      await pen('mouseReleased', [x + 100, y]);
+    },
+  );
+
+  await monitorStep('a pen that lands while paused does not draw after', async (from, [x, y]) => {
+    const pen = penOf(monitor);
+    second.tell('pause');
+    await monitor.status('一時停止中');
+    await pen('mousePressed', [x, y], 0.5);
+    second.tell('resume');
+    await monitor.status('');
+    const resumed = second.mark();
+    await pen('mouseMoved', [x + 100, y], 0.5);
+    const at = await second.wait(resumed, (text) => text.startsWith('pen '), 'the pen resumed');
+    assert.match(second.lines[at].text, /^pen hover /);
+    await pen('mouseReleased', [x + 100, y]);
+  });
+
+  await monitorStep(
+    'a pause keeps the picture and takes no touch, and forgets the fingers held over it',
+    async (from, [x, y]) => {
+      const [held, landed, next] = [
+        [x - 200, y, 1],
+        [x, y, 2],
+        [x + 200, y, 3],
+      ];
+      // Gone with the connection that the steps before broke off, and back by now or soon.
+      const video = monitor.page.locator('#sheet video');
+      await video.waitFor({ state: 'visible', timeout: WAIT_MS });
+      await monitor.start(held);
+      await second.wait(from, touchLine(0, 'down'));
+      second.tell('pause');
+      await monitor.status('一時停止中');
+      // Pictures still arrive, so it is not the last one left standing.
+      await picturesArrive(video);
+      // This one lands during the pause, and stays.
+      await monitor.start(held, landed);
+      second.tell('resume');
+      await monitor.status('');
+      // Neither is known to the PC or the phone, so the next one is the first.
+      await monitor.start(held, landed, next);
+      await monitor.end();
+      await monitor.tap(next);
+      await until(() => touched(from).filter((t) => t === '0 up')[1], 'the second lift');
+      assert.deepEqual(touched(from), ['0 down', 'cancel', '0 down', '0 up', '0 down', '0 up']);
+    },
+  );
+
+  await monitorStep('a finger held over a disconnect is forgotten', async (from, [x, y]) => {
+    const [held, next] = [
+      [x - 200, y, 1],
+      [x, y, 2],
+    ];
+    await monitor.start(held);
+    await second.wait(from, touchLine(0, 'down'));
+    await monitor.setHidden(true);
+    await monitor.status('接続中…');
+    await second.wait(from, 'touch cancel');
+    await monitor.setHidden(false);
+    await monitor.status('');
+    await monitor.start(held, next);
+    await monitor.end();
+    await monitor.tap(next);
+    await until(() => touched(from).filter((t) => t === '0 up')[1], 'the second lift');
+    assert.deepEqual(touched(from), ['0 down', 'cancel', '0 down', '0 up', '0 down', '0 up']);
+  });
+
+  await monitorStep(
+    'what lands before the phone hears of a pause and resume is let go once it does',
+    async (from, [x, y]) => {
+      const pen = penOf(monitor);
+      await holdBack();
+      await tellUnheard('pause');
+      await tellUnheard('resume');
+      // The PC takes these; the phone has yet to hear that it let go of everything.
+      await pen('mousePressed', [x, y], 0.5);
+      await monitor.start([x - 300, y, 1]);
+      await second.wait(from, (text) => text.startsWith('pen contact '));
+      await second.wait(from, touchLine(0, 'down'));
+      await letThrough();
+      const left = await second.wait(from, 'pen leave');
+      await second.wait(from, touchLine(0, 'cancel'));
+      // Lifting now says nothing, as the phone has forgotten both.
+      await pen('mouseReleased', [x, y]);
+      await monitor.end();
+      await stayedAway(left);
+      assert.deepEqual(touched(from), ['0 down', '0 cancel']);
+    },
+  );
+
+  await monitorStep(
+    'a contact that lands before the phone hears of a change of use is let go',
+    async (from, [x, y]) => {
+      const pen = penOf(monitor);
+      // To a pen tablet and back: both take a pen, so the PC takes the late one.
+      for (const mode of ['pen', 'monitor']) {
+        const since = second.mark();
+        await holdBack();
+        await tellUnheard(`mode ${mode}`);
+        await pen('mousePressed', [x, y], 0.5);
+        await second.wait(since, (text) => text.startsWith('pen contact '));
+        await letThrough();
+        const left = await second.wait(since, 'pen leave', `the pen to leave as ${mode}`);
+        await pen('mouseReleased', [x, y]);
+        await stayedAway(left);
+        await monitor.page.locator(`#app[data-mode='${mode}']`).waitFor();
+      }
+      assert.deepEqual(touched(from), []);
+    },
+  );
+
+  await monitorStep('closing the page lets go of a finger at once', async (from, middle) => {
+    await monitor.start(middle);
+    await second.wait(from, touchLine(0, 'down'));
+    assert.deepEqual(monitor.errors, []);
+    await monitor.page.close();
+    await second.wait(from, 'touch cancel', 'the release on closing', RELEASE_AT_ONCE_MS);
+    assert.deepEqual(touched(from), ['0 down', 'cancel']);
+    await monitor.context.close();
+  });
 
   const plain = await startServer(binary, host, []);
   await step(

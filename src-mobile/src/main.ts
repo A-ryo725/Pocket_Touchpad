@@ -5,6 +5,7 @@ import { createPalmFilter } from './palm';
 import { createPen } from './pen';
 import { ButtonState, type ClientConfig } from './protocol';
 import { createScreen } from './screen';
+import { createTouch } from './touch';
 import { TouchpadMachine, defaultTuning } from './touchpad';
 import { createUi } from './ui';
 
@@ -20,18 +21,23 @@ const link = new Connection(
   {
     status: (text) => ui.status(text),
     config(next) {
+      const switched = next.mode !== (config?.mode ?? 'touchpad');
       config = next;
-      const switched = next.penMode !== pen.on;
       // The PC has let go of everything. Nothing that is still under way here
       // may be sent, now or after it resumes.
       if (next.paused || switched) {
         lostLifts.clear();
-        sender.clear();
+        lostPenLift.clear();
+        // But what was sent just before it let go may have reached it after, and
+        // been taken. These arrive behind that: the pen is said to be away and
+        // the fingers are cancelled, which the PC ignores where nothing is.
+        sender.penAway();
+        touch.cancelAll();
         arbiter.clear();
         pen.reset();
       }
       if (switched) machine.reset();
-      pen.setMode(next.penMode);
+      pen.setMode(next.mode);
       machine.setOptions(next);
       palms.setMode(next.palmRejection);
       ui.apply(next);
@@ -42,8 +48,10 @@ const link = new Connection(
     closed() {
       screenView.stop();
       lostLifts.clear();
+      lostPenLift.clear();
       machine.reset();
       pen.reset();
+      touch.reset();
       sender.clear();
       arbiter.clear();
       ui.reset();
@@ -111,17 +119,20 @@ function pump() {
 const palms = createPalmFilter((pointerId) => {
   machine.cancel(pointerId, performance.now());
   ui.lift(pointerId);
+  touch.cancel(pointerId);
   pump();
 }, screen);
 
 const pad = document.getElementById('pad')!;
 const sheet = document.getElementById('sheet')!;
-const pen = createPen(
-  () => sheet.getBoundingClientRect(),
-  (phase, x, y, pressure) => {
-    if (!config?.paused) sender.pen(phase, x, y, pressure);
-  },
-);
+/** Where the picture of the PC's screen is, to the pen and to fingers. */
+const picture = () => sheet.getBoundingClientRect();
+const pen = createPen(picture, (phase, x, y, pressure) => {
+  if (!config?.paused) sender.pen(phase, x, y, pressure);
+});
+// Nothing is taken down while the PC is paused, and what was down is cancelled
+// when it pauses, which must get through: so no check of that here.
+const touch = createTouch(picture, (id, phase, x, y) => sender.touch(id, phase, x, y));
 
 // In pen mode nothing below hears of a finger.
 for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'] as const) {
@@ -138,41 +149,62 @@ for (const type of ['touchstart', 'touchmove'] as const) {
   addEventListener(type, (e) => palms.touch(e.changedTouches), { capture: true, passive: true });
 }
 
+/**
+ * Whether the PC would hear of something landing now. What it would not is not
+ * taken down at all, or its later moves would be sent from the middle.
+ */
+const reaches = () => !config?.paused && link.socket !== null;
+
+// A pen is the pen wherever there is a picture to draw on. Fingers touch that
+// picture on a second monitor, and move the cursor otherwise.
 pad.addEventListener('pointerdown', (e) => {
   pad.setPointerCapture(e.pointerId);
-  if (pen.on) return pen.down(e);
+  if (pen.takes(e)) {
+    if (reaches()) pen.down(e);
+    return;
+  }
+  if (config?.mode === 'monitor') {
+    if (reaches()) touch.down(e);
+    return;
+  }
   machine.down(e.pointerId, e.clientX, e.clientY, performance.now());
   pump();
 });
 pad.addEventListener('pointermove', (e) => {
-  if (pen.on) return pen.move(e);
+  if (pen.takes(e)) return pen.move(e);
+  if (config?.mode === 'monitor') return touch.move(e);
   machine.move(e.pointerId, e.clientX, e.clientY, performance.now());
 });
 pad.addEventListener('pointerup', (e) => {
-  if (pen.on) return pen.up(e);
+  if (pen.takes(e)) return pen.up(e);
+  if (config?.mode === 'monitor') return touch.up(e);
   machine.up(e.pointerId, performance.now(), e.clientX, e.clientY);
   pump();
 });
 pad.addEventListener('pointercancel', (e) => {
-  if (pen.on) return pen.leave(e);
+  if (pen.takes(e)) return pen.leave(e);
+  if (config?.mode === 'monitor') return touch.cancel(e.pointerId);
   machine.cancel(e.pointerId, performance.now());
   pump();
 });
 // A finger leaves as well, which must not take the pen away.
 pad.addEventListener('pointerleave', (e) => {
-  if (pen.on && !pen.blocks(e)) pen.leave(e);
+  if (pen.takes(e)) pen.leave(e);
 });
 
 const lostLifts = lostLiftCheck(
-  [() => machine.snapshot(), () => ui.snapshot(), pen.snapshot],
+  [() => machine.snapshot(), () => ui.snapshot(), touch.snapshot],
   defaultTuning.lostLiftMs,
 );
+// Apart, as a pen may lift while the hand rests, and the hand while the pen draws.
+const lostPenLift = lostLiftCheck([pen.snapshot], defaultTuning.lostLiftMs);
 for (const type of ['touchend', 'touchcancel'] as const) {
   addEventListener(type, (e) => {
     const over = palms.touchesEnded(e.changedTouches, e.touches);
-    // A pen may lift while the hand rests, and the hand while the pen draws.
-    const lifted = pen.on ? [...e.changedTouches].some((touch) => pen.isTouch(touch)) : over;
-    if (lifted) lostLifts.touchesEnded();
+    const penLifted = [...e.changedTouches].some((t) => pen.isTouch(t));
+    if (penLifted) lostPenLift.touchesEnded();
+    // On a pen tablet the hand is left out of it, and only the pen says.
+    if (config?.mode === 'pen' ? penLifted : over) lostLifts.touchesEnded();
   });
 }
 

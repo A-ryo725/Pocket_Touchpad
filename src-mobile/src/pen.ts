@@ -1,5 +1,5 @@
 import type { Snapshot } from './lifts';
-import { PenPhase } from './protocol';
+import { PenPhase, type Mode } from './protocol';
 import { defaultTuning } from './touchpad';
 
 type PenEvent = Pick<
@@ -23,7 +23,7 @@ const share = (at: number, from: number, size: number) =>
  * frame stands for. One pen at a time.
  */
 export function createPen(frame: () => Frame, out: PenOut) {
-  let on = false;
+  let mode: Mode = 'touchpad';
   /** The pen now touching; `outside` if it landed off the frame, so not to draw. */
   let stroke: { pointerId: number; outside: boolean; x: number; y: number } | null = null;
   /** The PC has a pen over or on its screen. */
@@ -57,15 +57,14 @@ export function createPen(frame: () => Frame, out: PenOut) {
   const busy = (e: PenEvent) => stroke !== null && stroke.pointerId !== e.pointerId;
 
   return {
-    setMode(next: boolean) {
-      if (next !== on) reset();
-      on = next;
+    setMode(next: Mode) {
+      if (next !== mode) reset();
+      mode = next;
     },
-    get on() {
-      return on;
-    },
-    /** Whether a pointer is to be ignored: only pens count while the mode is on. */
-    blocks: (e: Pick<PointerEvent, 'pointerType'>) => on && e.pointerType !== 'pen',
+    /** Whether a pointer is to be ignored: only pens count on a pen tablet. */
+    blocks: (e: Pick<PointerEvent, 'pointerType'>) => mode === 'pen' && e.pointerType !== 'pen',
+    /** Whether a pointer on the pad is handled as the pen. */
+    takes: (e: Pick<PointerEvent, 'pointerType'>) => mode !== 'touchpad' && e.pointerType === 'pen',
     /** Whether a touch is the pen's, rather than of a hand resting beside it. */
     isTouch({ clientX, clientY, touchType }: PenTouch): boolean {
       if (touchType) return touchType === 'stylus';

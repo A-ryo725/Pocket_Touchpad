@@ -1,10 +1,12 @@
 //! Runs the server with a backend that prints instead of injecting input.
 //!
-//! cargo run --example dev_server -- [--show-buttons] [--show-bar] [--bar-top] [--ignore-palms] [--pen] [--screen FILE] [--port N] [--host IP]
+//! cargo run --example dev_server -- [--show-buttons] [--show-bar] [--bar-top] [--ignore-palms] [--pen] [--monitor] [--screen FILE] [--port N] [--host IP]
 //!
 //! The first line of output is `URL http://...`, then one line per injected call.
-//! Typing `pause` or `resume` does what the hotkey of the app does, and
-//! `screen on` or `screen off` what the switch for showing the screen does.
+//! Typing `pause` or `resume` does what the hotkey of the app does,
+//! `screen on` or `screen off` what the switch for showing the screen does, and
+//! `mode pen` or `mode monitor` what the choice of use does. A `screen`
+//! command is followed by the line `set screen ...` once it is in.
 //!
 //! FILE holds H.264 to be shown in place of a screen, each picture after an
 //! access unit delimiter. With it the screen is shown from the start.
@@ -15,9 +17,10 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use pocketpad_lib::config::{BarPosition, PalmRejection, Settings};
+use pocketpad_lib::config::{BarPosition, Mode, PalmRejection, Settings};
 use pocketpad_lib::input::{
-    InputBackend, InputEngine, InputError, Key, MouseButton, PenPhase, PenSample,
+    Contact, InputBackend, InputEngine, InputError, Key, MouseButton, PenPhase, PenSample,
+    TouchPhase, MAX_TOUCHES,
 };
 use pocketpad_lib::network::candidates;
 use pocketpad_lib::screen::{Picture, Source};
@@ -61,7 +64,11 @@ fn film(bytes: &[u8]) -> Source {
     })
 }
 
-struct Printer;
+#[derive(Default)]
+struct Printer {
+    /// Where each finger was last said to be.
+    fingers: [Option<(u16, u16)>; MAX_TOUCHES],
+}
 
 impl InputBackend for Printer {
     fn move_rel(&mut self, dx: i32, dy: i32) -> Result<(), InputError> {
@@ -108,6 +115,29 @@ impl InputBackend for Printer {
     fn pen_leave(&mut self) {
         line(format_args!("pen leave"));
     }
+
+    /// Only the fingers that did something: the rest are there on every call.
+    fn touch(&mut self, contacts: &[Contact]) -> Result<(), InputError> {
+        for &Contact { id, x, y, phase } in contacts {
+            let finger = &mut self.fingers[usize::from(id)];
+            let name = match phase {
+                TouchPhase::Down => "down",
+                TouchPhase::Move if *finger == Some((x, y)) => continue,
+                TouchPhase::Move => "move",
+                TouchPhase::Up => "up",
+                TouchPhase::Cancel => "cancel",
+            };
+            let gone = matches!(phase, TouchPhase::Up | TouchPhase::Cancel);
+            *finger = (!gone).then_some((x, y));
+            line(format_args!("touch {id} {name} {x} {y}"));
+        }
+        Ok(())
+    }
+
+    fn touch_cancel(&mut self) {
+        self.fingers = Default::default();
+        line(format_args!("touch cancel"));
+    }
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -123,7 +153,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--show-bar" => settings.show_shortcut_bar = true,
             "--bar-top" => settings.shortcut_bar_position = BarPosition::Top,
             "--ignore-palms" => settings.palm_rejection = PalmRejection::Auto,
-            "--pen" => settings.pen_mode = true,
+            "--pen" => settings.mode = Mode::Pen,
+            "--monitor" => settings.mode = Mode::Monitor,
             "--screen" => {
                 let file = args.next().ok_or("--screen needs a file")?;
                 screen = Some(film(&std::fs::read(file)?));
@@ -145,7 +176,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .and_then(|list| list.first().map(|c| c.ip));
         best.unwrap_or(Ipv4Addr::LOCALHOST).into()
     });
-    let engine = InputEngine::new(Box::new(Printer), &settings);
+    let engine = InputEngine::new(Box::<Printer>::default(), &settings);
     let hub = Hub::new(engine, settings);
     if let Some(screen) = screen {
         hub.set_screen_source(screen);
@@ -162,6 +193,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "screen on" | "screen off" => {
                     let mut settings = control.settings();
                     settings.mirror_screen = command.ends_with("on");
+                    control.update_settings(settings);
+                    // A phone whose config this leaves as it was hears nothing.
+                    line(format_args!("set {command}"));
+                }
+                "mode pen" | "mode monitor" => {
+                    let mut settings = control.settings();
+                    settings.mode = if command.ends_with("pen") {
+                        Mode::Pen
+                    } else {
+                        Mode::Monitor
+                    };
                     control.update_settings(settings);
                 }
                 _ => eprintln!("unknown command: {command}"),
