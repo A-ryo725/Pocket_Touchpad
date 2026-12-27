@@ -187,7 +187,7 @@ jobs:
           Get-ChildItem Cert:\LocalMachine\TrustedPublisher |
             ForEach-Object { "trusted publisher: $($_.Subject) [$($_.Thumbprint)]" }
       - name: "Temporary: the monitor trial"
-        timeout-minutes: 5
+        timeout-minutes: 8
         continue-on-error: true
         shell: pwsh
         run: |
@@ -329,16 +329,24 @@ jobs:
           public static extern int ChangeDisplaySettingsExW(string name, byte[] mode, System.IntPtr window, int flags, System.IntPtr param);
           '@
             # The current DEVMODEW (220 bytes, dmSize at 68) with another dmPosition.
-            $mode = [byte[]]::new(220)
-            [BitConverter]::GetBytes([uint16]220).CopyTo($mode, 68)
-            $read = [Trial.Screens]::EnumDisplaySettingsW($name, -1, $mode)
-            [BitConverter]::GetBytes([int]-1440).CopyTo($mode, 76)
-            [BitConverter]::GetBytes([int]0).CopyTo($mode, 80)
-            $moved = [Trial.Screens]::ChangeDisplaySettingsExW($name, $mode, [IntPtr]::Zero, 0, [IntPtr]::Zero)
-            Write-Host "===== moving $name left of the main screen: read $read, changed $moved (0 is success) ====="
-            Start-Sleep 2
-            Spike status
+            function Move($x, $y) {
+              $mode = [byte[]]::new(220)
+              [BitConverter]::GetBytes([uint16]220).CopyTo($mode, 68)
+              $read = [Trial.Screens]::EnumDisplaySettingsW($name, -1, $mode)
+              [BitConverter]::GetBytes([int]$x).CopyTo($mode, 76)
+              [BitConverter]::GetBytes([int]$y).CopyTo($mode, 80)
+              $moved = [Trial.Screens]::ChangeDisplaySettingsExW($name, $mode, [IntPtr]::Zero, 0, [IntPtr]::Zero)
+              Write-Host "===== moving $name to ($x, $y): read $read, changed $moved (0 is success) ====="
+              Start-Sleep 2
+              Spike status
+            }
+            Move -1440 0
             Spike touch
+            Spike pen
+            # Above as well as left, so that both numbers of the corner are negative.
+            Move -1440 -200
+            Spike touch
+            Spike pen
           }
           Spike detach
           Spike attach

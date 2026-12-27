@@ -3,7 +3,7 @@
 //! runs it to read.
 //!
 //!     monitor_spike install | uninstall      as administrator
-//!     monitor_spike status | attach | detach | touch
+//!     monitor_spike status | attach | detach | touch | pen
 
 #[cfg(windows)]
 mod devices;
@@ -11,6 +11,8 @@ mod devices;
 mod install;
 #[cfg(any(windows, test))]
 mod logic;
+#[cfg(windows)]
+mod pen;
 #[cfg(windows)]
 mod report;
 #[cfg(windows)]
@@ -31,25 +33,27 @@ fn main() {
         println!("画面の拡大率への対応を設定できませんでした: {error}");
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let command: fn() -> report::Outcome =
-        match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-            ["install"] => install::install,
-            ["uninstall"] => install::uninstall,
-            ["status"] => screens::status,
-            ["attach"] => screens::attach,
-            ["detach"] => screens::detach,
-            ["touch"] if aware.is_ok() => touch::touch,
-            ["touch"] => || {
-                Err(report::Failure::refused(
-                    "タッチの位置がずれるおそれがあるので、touch はしません。",
-                ))
-            },
-            _ => {
-                println!("使い方: monitor_spike <install|uninstall|status|attach|detach|touch>");
-                println!("  install と uninstall は、管理者のターミナルで実行します。");
-                std::process::exit(2);
-            }
-        };
+    let command: fn() -> report::Outcome = match args.iter().map(String::as_str).collect::<Vec<_>>()
+        [..]
+    {
+        ["install"] => install::install,
+        ["uninstall"] => install::uninstall,
+        ["status"] => screens::status,
+        ["attach"] => screens::attach,
+        ["detach"] => screens::detach,
+        ["touch"] if aware.is_ok() => touch::touch,
+        ["pen"] if aware.is_ok() => pen::pen,
+        ["touch" | "pen"] => || {
+            Err(report::Failure::refused(
+                "位置がずれるおそれがあるので、touch と pen はしません。",
+            ))
+        },
+        _ => {
+            println!("使い方: monitor_spike <install|uninstall|status|attach|detach|touch|pen>");
+            println!("  install と uninstall は、管理者のターミナルで実行します。");
+            std::process::exit(2);
+        }
+    };
     println!(
         "管理者: {}",
         if report::is_admin() {
