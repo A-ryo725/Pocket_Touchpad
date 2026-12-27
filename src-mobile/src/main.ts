@@ -28,10 +28,13 @@ const link = new Connection(
       if (next.paused || switched) {
         lostLifts.clear();
         lostPenLift.clear();
-        sender.clear();
+        // But what was sent just before it let go may have reached it after, and
+        // been taken. These arrive behind that: the pen is said to be away and
+        // the fingers are cancelled, which the PC ignores where nothing is.
+        sender.penAway();
+        touch.cancelAll();
         arbiter.clear();
         pen.reset();
-        touch.reset();
       }
       if (switched) machine.reset();
       pen.setMode(next.mode);
@@ -127,7 +130,8 @@ const picture = () => sheet.getBoundingClientRect();
 const pen = createPen(picture, (phase, x, y, pressure) => {
   if (!config?.paused) sender.pen(phase, x, y, pressure);
 });
-// Nothing is taken down while the PC is paused, so this needs no such check.
+// Nothing is taken down while the PC is paused, and what was down is cancelled
+// when it pauses, which must get through: so no check of that here.
 const touch = createTouch(picture, (id, phase, x, y) => sender.touch(id, phase, x, y));
 
 // In pen mode nothing below hears of a finger.

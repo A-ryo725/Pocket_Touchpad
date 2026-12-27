@@ -224,7 +224,7 @@ describe('as a pen tablet or a second monitor', () => {
 
   it('shows the frame of the PC screen in place of the click buttons', () => {
     for (const [mode, name] of [
-      ['pen', 'ペンタブモード'],
+      ['pen', 'ペンタブ'],
       ['monitor', 'サブモニター'],
     ] as const) {
       ui.apply(config(mode));

@@ -158,6 +158,23 @@ describe('which finger is which', () => {
     ]);
   });
 
+  it('cancels every finger when all are to be taken back, where each was', () => {
+    press(1);
+    press(2);
+    touch.move(at(900, 500, 2));
+    touch.cancelAll();
+    expect(sent.slice(3)).toEqual([
+      [0, Cancel, 32768, 32768],
+      [1, Cancel, 65535, 65535],
+    ]);
+    touch.move(at(510, 275, 1));
+    lift(2);
+    touch.cancelAll();
+    expect(sent).toHaveLength(5);
+    press(3);
+    expect(told().at(-1)).toEqual([0, Down]);
+  });
+
   it('forgets every finger on a reset, without a word to the PC', () => {
     press(1);
     press(2);
@@ -172,7 +189,7 @@ describe('which finger is which', () => {
 });
 
 describe('a lift that never arrived', () => {
-  it('cancels the fingers that were there at the check, which clicks nothing', () => {
+  it('cancels the fingers that were there at the check, and lifts none', () => {
     touch.down(at(500, 275, 1));
     touch.down(at(500, 275, 2));
     touch.snapshot()();

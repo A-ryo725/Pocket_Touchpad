@@ -462,8 +462,11 @@ impl InputEngine {
         if self.session != Some(session) {
             return None;
         }
-        // Frames of another mode were sent before the phone heard of this one,
-        // and what they press would never be released.
+        // What this mode has no use for was sent before the phone heard of the
+        // mode, and is dropped. Not all that was sent before is caught so: a pen
+        // tablet and a second monitor both take a pen, and whatever arrives
+        // after a pause that has ended is taken. The phone follows those with a
+        // Leave and Cancels once it hears of the change, lifting what they press.
         let wanted = match event {
             ClientEvent::Pen(_) => self.mode != Mode::Touchpad,
             ClientEvent::Touch(_) => self.mode == Mode::Monitor,
@@ -1867,6 +1870,35 @@ mod tests {
                 assert_eq!(rig.rec.take(), released, "{from:?} to {to:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_contact_late_over_a_change_of_use_is_taken_until_the_phone_lifts_it() {
+        let drawing = sample(PenPhase::Contact, 1);
+        for (from, to) in [(Mode::Pen, Mode::Monitor), (Mode::Monitor, Mode::Pen)] {
+            let mut rig = Rig::new(mode_settings(from));
+            rig.send(ClientEvent::Pen(drawing));
+            rig.engine.apply_settings(&mode_settings(to));
+            rig.rec.take();
+            // Sent before the phone heard of the change. Both uses take a pen.
+            rig.send(ClientEvent::Pen(drawing));
+            assert_eq!(rig.rec.take(), [Call::Pen(drawing)], "{from:?} to {to:?}");
+            // What the phone sends once it has heard.
+            rig.send(LEAVE);
+            assert_eq!(rig.rec.take(), [Call::PenLeave], "{from:?} to {to:?}");
+            assert!(!rig.engine.pointer_active());
+        }
+    }
+
+    #[test]
+    fn a_finger_late_over_a_release_is_taken_until_the_phone_cancels_it() {
+        let mut rig = Rig::new(mode_settings(Mode::Monitor));
+        // As a pause that has ended again leaves it.
+        rig.engine.release_all();
+        rig.send(touch(0, TouchPhase::Down, 1));
+        assert!(rig.engine.pointer_active());
+        rig.send(touch(0, TouchPhase::Cancel, 1));
+        assert!(!rig.engine.pointer_active());
     }
 
     #[test]

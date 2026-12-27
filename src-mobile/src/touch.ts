@@ -37,7 +37,10 @@ export function createTouch(frame: () => Frame, out: TouchOut) {
 
   const tell = ({ id, x, y }: Finger, phase: TouchPhase) => out(id, phase, x, y);
 
-  /** Takes a touch back, which on the PC clicks nothing. */
+  /**
+   * Takes a touch back. On the PC that clicks nothing if it was the only finger;
+   * beside others it arrives as an ordinary lift.
+   */
   function cancel(pointerId: number) {
     const finger = fingers.get(pointerId);
     if (!finger) return;
@@ -83,6 +86,10 @@ export function createTouch(frame: () => Frame, out: TouchOut) {
       tell(finger, TouchPhase.Up);
     },
     cancel,
+    /** Takes every touch back, saying so to the PC. */
+    cancelAll() {
+      for (const pointerId of [...fingers.keys()]) cancel(pointerId);
+    },
     /** The PC has let go of every finger, or is about to: nothing is sent. */
     reset: () => fingers.clear(),
     /** The fingers down now; the function returned cancels those still down. */

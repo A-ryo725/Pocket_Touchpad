@@ -84,7 +84,7 @@ export function createUi(actions: UiActions) {
       mode = config.mode;
       app.dataset.mode = mode;
       sheet.hidden = mode === 'touchpad';
-      sheetName.textContent = mode === 'monitor' ? 'サブモニター' : 'ペンタブモード';
+      sheetName.textContent = mode === 'monitor' ? 'サブモニター' : 'ペンタブ';
       sheet.style.setProperty('--aspect', String(config.screenAspect));
       zone.hidden = !config.showButtons || mode !== 'touchpad';
       bar.hidden = !config.showShortcutBar;

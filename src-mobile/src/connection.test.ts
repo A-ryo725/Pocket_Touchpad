@@ -266,6 +266,40 @@ describe('Sender', () => {
     expect(penFrames()).toEqual([[PenPhase.Contact, 2, 10]]);
   });
 
+  it('says the pen is away at once, even when it last said so, and backed up or not', () => {
+    sender.penAway();
+    socket.bufferedAmount = 1000;
+    sender.penAway();
+    expect(penFrames()).toEqual([
+      [PenPhase.Leave, 0, 0],
+      [PenPhase.Leave, 0, 0],
+    ]);
+    expect(frames).toEqual([]);
+  });
+
+  it('drops what waits rather than send it ahead of the pen leaving', () => {
+    sender.pen(PenPhase.Contact, 1, 0, 10);
+    sender.pen(PenPhase.Contact, 2, 0, 10);
+    sender.touch(0, TouchPhase.Move, 3, 0);
+    sender.move(1, 0);
+    sender.penAway();
+    time += 8;
+    nextFrame();
+    expect(socket.sent.map((f) => f[0])).toEqual([0x08, 0x08]);
+    expect(penFrames().at(-1)).toEqual([PenPhase.Leave, 0, 0]);
+    // Down again is a change of phase, sent without waiting.
+    sender.pen(PenPhase.Contact, 4, 0, 10);
+    expect(penFrames().at(-1)).toEqual([PenPhase.Contact, 4, 10]);
+  });
+
+  it('says nothing of the pen while disconnected, then or later', () => {
+    current = null;
+    sender.penAway();
+    current = socket;
+    nextFrame();
+    expect(socket.sent).toEqual([]);
+  });
+
   const Up = TouchPhase.Up;
   const Down = TouchPhase.Down;
   const Move = TouchPhase.Move;

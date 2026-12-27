@@ -3,8 +3,10 @@
 //! cargo run --example dev_server -- [--show-buttons] [--show-bar] [--bar-top] [--ignore-palms] [--pen] [--monitor] [--screen FILE] [--port N] [--host IP]
 //!
 //! The first line of output is `URL http://...`, then one line per injected call.
-//! Typing `pause` or `resume` does what the hotkey of the app does, and
-//! `screen on` or `screen off` what the switch for showing the screen does.
+//! Typing `pause` or `resume` does what the hotkey of the app does,
+//! `screen on` or `screen off` what the switch for showing the screen does, and
+//! `mode pen` or `mode monitor` what the choice of use does. A `screen`
+//! command is followed by the line `set screen ...` once it is in.
 //!
 //! FILE holds H.264 to be shown in place of a screen, each picture after an
 //! access unit delimiter. With it the screen is shown from the start.
@@ -191,6 +193,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "screen on" | "screen off" => {
                     let mut settings = control.settings();
                     settings.mirror_screen = command.ends_with("on");
+                    control.update_settings(settings);
+                    // A phone whose config this leaves as it was hears nothing.
+                    line(format_args!("set {command}"));
+                }
+                "mode pen" | "mode monitor" => {
+                    let mut settings = control.settings();
+                    settings.mode = if command.ends_with("pen") {
+                        Mode::Pen
+                    } else {
+                        Mode::Monitor
+                    };
                     control.update_settings(settings);
                 }
                 _ => eprintln!("unknown command: {command}"),

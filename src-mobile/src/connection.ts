@@ -136,6 +136,16 @@ export class Sender implements Output {
     this.lastSend = this.now();
   }
 
+  /**
+   * Says the pen is away, whether or not it was last said to be: a frame sent
+   * just before the PC let go may have pressed again after, and this lands
+   * behind it. What still waits is dropped.
+   */
+  penAway(): void {
+    this.clear();
+    this.openSocket()?.send(encodePen(PenPhase.Leave, 0, 0, 0));
+  }
+
   /** The PC has let go of everything, the pen and fingers included. */
   clear(): void {
     this.dropMotion();
