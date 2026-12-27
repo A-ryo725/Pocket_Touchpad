@@ -375,6 +375,9 @@ fn apply(config: &Config, flags: SET_DISPLAY_CONFIG_FLAGS) -> io::Result<()> {
 
 const UNREADABLE: &str = "画面の構成を読めませんでした。";
 
+const NOT_PUT_BACK: &str =
+    "元に戻しきれませんでした。Windowsの設定の「ディスプレイ」で確かめてください。";
+
 /// What is said where there is no virtual monitor to attach.
 pub const NOT_FOUND: &str =
     "仮想モニターが見つかりません。PCを再起動してから、もう一度つないでください。";
@@ -449,9 +452,15 @@ pub fn sizes(name: &str) -> Vec<Size> {
 
 /// Puts a virtual monitor on the desktop in `size`, at `at` if it fits there
 /// and right of the others if not. Not saved, so that without PocketPad Windows
-/// goes back to what it was. Gives its screen, and all of them as they are then.
-/// What it says when it fails says what state the screens were left in.
-pub fn attach(size: Size, at: Option<(i32, i32)>) -> Result<(Active, Vec<Active>), String> {
+/// goes back to what it was. Gives its screen. `adding` is told the monitor's
+/// device path before Windows is asked, as even a refusal or a failure may
+/// leave it there. What this says when it fails says what state the screens
+/// were left in.
+pub fn attach(
+    size: Size,
+    at: Option<(i32, i32)>,
+    adding: impl FnOnce(&str),
+) -> Result<Active, String> {
     let (original, screens) = read().map_err(|_| UNREADABLE)?;
     let path = spare(&original).map_err(|_| UNREADABLE)?;
     let mut path = path.ok_or(NOT_FOUND)?;
@@ -474,15 +483,26 @@ pub fn attach(size: Size, at: Option<(i32, i32)>) -> Result<(Active, Vec<Active>
     };
     wanted.modes.push(source_mode(&path, at));
     wanted.paths.push(path);
+    adding(&monitor);
     // Exactly as given first: allowed to make changes, Windows may also change
     // the owner's screens.
-    apply(&wanted, Default::default())
-        .or_else(|_| apply(&wanted, SDC_ALLOW_CHANGES))
-        .map_err(|error| {
-            note(format_args!("仮想モニターを加えられません: {error}"));
-            "Windowsが仮想モニターを加えるのを受け付けませんでした。\
-             PCを再起動してから、もう一度つないでください。"
-        })?;
+    let applied = apply(&wanted, Default::default()).or_else(|error| {
+        note(format_args!(
+            "そのままでは加えられないので、Windowsに調整を許して加えます: {error}"
+        ));
+        apply(&wanted, SDC_ALLOW_CHANGES)
+    });
+    if let Err(error) = applied {
+        note(format_args!("仮想モニターを加えられません: {error}"));
+        let refused = "Windowsが仮想モニターを加えるのを受け付けませんでした。";
+        // A refusal is no promise that nothing changed.
+        let state = if as_before(&screens) || put_back(Some(&original), &screens).is_ok() {
+            "PCを再起動してから、もう一度つないでください。"
+        } else {
+            NOT_PUT_BACK
+        };
+        return Err(format!("{refused}{state}"));
+    }
     let checked = match read() {
         Err(_) => Err(UNREADABLE),
         Ok((_, after)) => {
@@ -497,7 +517,7 @@ pub fn attach(size: Size, at: Option<(i32, i32)>) -> Result<(Active, Vec<Active>
                     if added.setting.at == at
                         && added.setting.rotation == DISPLAYCONFIG_ROTATION_IDENTITY.0 =>
                 {
-                    Ok((added.clone(), after.clone()))
+                    Ok(added.clone())
                 }
                 _ => {
                     note(format_args!("頼んだ {at:?}、できた {added:?}"));
@@ -509,10 +529,7 @@ pub fn attach(size: Size, at: Option<(i32, i32)>) -> Result<(Active, Vec<Active>
     checked.map_err(|why| {
         let state = match put_back(Some(&original), &screens) {
             Ok(()) => "元に戻しました。もう一度つないでください。",
-            Err(_) => {
-                "元に戻しきれませんでした。\
-                       Windowsの設定の「ディスプレイ」で確かめてください。"
-            }
+            Err(_) => NOT_PUT_BACK,
         };
         format!("{why}{state}")
     })

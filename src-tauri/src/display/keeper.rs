@@ -8,8 +8,8 @@ use super::{nearest, Size, SIZES};
 /// What happened.
 ///
 /// Whoever feeds these keeps to the following, as the keeper cannot look at the
-/// screens itself. A monitor that Windows brings back while none is there has no
-/// input: whoever feeds these takes it off.
+/// screens itself. A monitor that Windows brings back while none is meant to be
+/// there is said with `Again`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Input {
     /// A tablet with a screen of this size is to have a monitor.
@@ -21,19 +21,25 @@ pub enum Input {
     /// The order to attach was carried out: the monitor is on the desktop.
     Attached,
     /// The order could not be carried out. After an order to attach, this says
-    /// that no monitor is on the desktop. If one was left there all the same,
-    /// answer `Attached` and follow it with `Stop`, so that it is taken away and
-    /// never believed gone. After an order to detach it may still be there.
+    /// that no monitor is on the desktop: if one was left there all the same,
+    /// answer `Left` instead, so that it is never believed gone. After an order
+    /// to detach it may still be there.
     Failed,
     /// The order to detach was carried out, or there was nothing to take away.
     Detached,
+    /// An order to attach failed, yet the monitor is on the desktop.
+    Left,
+    /// A monitor is on the desktop that should not be: try to take it away once
+    /// more.
+    Again,
     /// Someone else took the monitor away. Said only once the outstanding order
     /// has its answer, and only from a fresh look at the screens, never from a
     /// notification that may be old: our own orders change them too.
     Removed,
 }
 
-/// What is to be done, to be answered with `Attached`, `Detached` or `Failed`.
+/// What is to be done, to be answered with `Attached`, `Detached`, `Failed` or
+/// `Left`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Order {
     Attach(Size),
@@ -109,6 +115,35 @@ impl Keeper {
                 // Tried again by itself, it would most likely fail for ever.
                 self.asked_since.then(|| self.order()).flatten()
             }
+            Input::Left => {
+                let Some(Order::Attach(_)) = self.out else {
+                    return None;
+                };
+                self.out = None;
+                self.monitor = Monitor::Unsure;
+                // Only a wish made meanwhile is followed once it has gone:
+                // the one that failed is not tried again.
+                if !self.asked_since {
+                    self.wanted = None;
+                    self.leaving = None;
+                }
+                self.order()
+            }
+            Input::Again => {
+                if self.out.is_some() {
+                    return None;
+                }
+                match self.monitor {
+                    Monitor::Present(_) => return None,
+                    Monitor::Absent => {
+                        self.wanted = None;
+                        self.leaving = None;
+                    }
+                    Monitor::Unsure => {}
+                }
+                self.monitor = Monitor::Unsure;
+                self.order()
+            }
             Input::Removed => {
                 // With an order out, its answer says how things are.
                 if self.out.is_none() {
@@ -119,6 +154,20 @@ impl Keeper {
                 None
             }
         }
+    }
+
+    /// Takes back the order that is out, which was not carried out, and gives
+    /// what is to be done now.
+    pub fn withdraw(&mut self) -> Option<Order> {
+        self.out.take()?;
+        self.order()
+    }
+
+    /// Whether no order is out and no monitor is there that is meant to be, so
+    /// that one which is on the desktop all the same can be taken away with
+    /// `Input::Again`.
+    pub fn shows_none(&self) -> bool {
+        self.out.is_none() && !matches!(self.monitor, Monitor::Present(_))
     }
 
     /// When `tick` has something to do.
@@ -366,6 +415,69 @@ mod tests {
         assert_eq!(keeper.take(Input::Attached, now), Some(Order::Detach));
         assert_eq!(keeper.take(Input::Attached, now), None);
         assert_eq!(keeper.take(Input::Detached, now), Some(Order::Attach(B)));
+    }
+
+    #[test]
+    fn a_monitor_left_behind_goes_without_trying_for_one_again() {
+        let (mut keeper, now) = keeper();
+        keeper.take(Input::Wanted(A), now);
+        assert_eq!(keeper.take(Input::Left, now), Some(Order::Detach));
+        assert_eq!(keeper.take(Input::Detached, now), None);
+    }
+
+    #[test]
+    fn a_wish_made_while_it_was_being_left_behind_is_followed_after_it_goes() {
+        let (mut keeper, now) = keeper();
+        keeper.take(Input::Wanted(A), now);
+        keeper.take(Input::Wanted(B), now);
+        assert_eq!(keeper.take(Input::Left, now), Some(Order::Detach));
+        assert_eq!(keeper.take(Input::Detached, now), Some(Order::Attach(B)));
+    }
+
+    #[test]
+    fn only_an_order_to_attach_can_leave_one_behind() {
+        let (mut keeper, now) = showing();
+        assert_eq!(keeper.take(Input::Left, now), None);
+        assert_eq!(keeper.take(Input::Stop, now), Some(Order::Detach));
+        assert_eq!(keeper.take(Input::Left, now), None);
+        assert_eq!(keeper.take(Input::Detached, now), None);
+    }
+
+    #[test]
+    fn trying_again_takes_away_what_should_not_be_there() {
+        // It would not go when the shape changed: the new one follows.
+        let (mut keeper, now) = showing();
+        keeper.take(Input::Wanted(B), now);
+        keeper.take(Input::Failed, now);
+        assert_eq!(keeper.take(Input::Again, now), Some(Order::Detach));
+        assert_eq!(keeper.take(Input::Detached, now), Some(Order::Attach(B)));
+
+        // It is there though none was thought to be, and what failed to get one
+        // is not tried again.
+        let (mut keeper, now) = self::keeper();
+        keeper.take(Input::Wanted(A), now);
+        keeper.take(Input::Failed, now);
+        assert_eq!(keeper.take(Input::Again, now), Some(Order::Detach));
+        assert_eq!(keeper.take(Input::Detached, now), None);
+
+        // One that is wanted stays.
+        let (mut keeper, now) = showing();
+        assert_eq!(keeper.take(Input::Again, now), None);
+    }
+
+    #[test]
+    fn an_order_that_was_not_carried_out_is_made_anew() {
+        let (mut keeper, now) = keeper();
+        keeper.take(Input::Wanted(A), now);
+        keeper.take(Input::Wanted(B), now);
+        assert_eq!(keeper.withdraw(), Some(Order::Attach(B)));
+        keeper.take(Input::Stop, now);
+        assert_eq!(keeper.withdraw(), None);
+        // With no order out there is nothing to make anew, and a failure is not
+        // tried again.
+        keeper.take(Input::Wanted(A), now);
+        keeper.take(Input::Failed, now);
+        assert_eq!(keeper.withdraw(), None);
     }
 
     #[test]

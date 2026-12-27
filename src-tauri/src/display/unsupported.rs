@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 
 use super::driver::{self, Driver, Installed, Problem};
-use super::{Area, Layout, Monitors, Shown, Size};
+use super::{Area, Layout, Look, Monitors, Shown, Size};
 
 /// ERROR_NOT_SUPPORTED.
 const NOT_HERE: Problem = Problem::Failed(50);
@@ -44,17 +44,20 @@ impl Monitors for NoMonitors {
     }
 
     /// A screen of the usual shape, as there is nothing to read one with.
-    fn layout(&self) -> Layout {
-        Layout {
-            main: Area {
-                x: 0,
-                y: 0,
-                width: 1920,
-                height: 1080,
+    fn look(&self) -> Option<Look> {
+        Some(Look {
+            layout: Layout {
+                main: Area {
+                    x: 0,
+                    y: 0,
+                    width: 1920,
+                    height: 1080,
+                },
+                origin: (0, 0),
+                extra: None,
             },
-            origin: (0, 0),
-            extra: None,
-        }
+            ours: false,
+        })
     }
 
     fn watch(&mut self, _: Box<dyn Fn() + Send>) {}

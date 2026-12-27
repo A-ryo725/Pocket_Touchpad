@@ -69,7 +69,8 @@ pub struct Listed<'a> {
 }
 
 /// What the desktop of `screens` looks like. The extra monitor is the virtual
-/// one with the device path `showing`, or else the first there is.
+/// one with the device path `showing`, which no other stands in for. With none
+/// being shown it is the first virtual one.
 pub fn laid_out(screens: &[Listed], showing: Option<&str>) -> Layout {
     // Should Windows list no screen at all, this keeps a shape to work with.
     let none = Area {
@@ -83,9 +84,10 @@ pub fn laid_out(screens: &[Listed], showing: Option<&str>) -> Layout {
     let left = screens.iter().map(|s| s.at.x).min();
     let top = screens.iter().map(|s| s.at.y).min();
     let virtual_ones = || screens.iter().filter(|s| s.is_virtual);
-    let extra = virtual_ones()
-        .find(|s| Some(s.monitor) == showing)
-        .or_else(|| virtual_ones().next());
+    let extra = match showing {
+        Some(showing) => virtual_ones().find(|s| s.monitor == showing),
+        None => virtual_ones().next(),
+    };
     Layout {
         main,
         origin: (left.unwrap_or(0), top.unwrap_or(0)),
@@ -492,7 +494,7 @@ mod tests {
     }
 
     #[test]
-    fn the_extra_monitor_is_the_one_being_shown_or_the_first_virtual_one() {
+    fn the_extra_monitor_is_the_one_being_shown_or_else_the_first_virtual_one() {
         let screen = |monitor, x, is_virtual| Listed {
             at: area(x, 0, 100, 100),
             name: monitor,
@@ -507,9 +509,9 @@ mod tests {
         let name = |showing| laid_out(&screens, showing).extra.and_then(|s| s.name);
         assert_eq!(name(None).as_deref(), Some("v"));
         assert_eq!(name(Some("w")).as_deref(), Some("w"));
-        // Gone, or not virtual.
-        assert_eq!(name(Some("x")).as_deref(), Some("v"));
-        assert_eq!(name(Some("a")).as_deref(), Some("v"));
+        // Gone, or not virtual: another one does not stand in for it.
+        assert_eq!(name(Some("x")), None);
+        assert_eq!(name(Some("a")), None);
         assert_eq!(laid_out(&screens[..1], Some("v")).extra, None);
     }
 

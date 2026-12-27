@@ -6,12 +6,16 @@
 //! was put on the desktop from here: what its owner put there stays.
 
 use std::cell::RefCell;
+use std::io;
+use std::time::Instant;
 
 use super::config::{self, Active};
 use super::watch::Watcher;
 use super::{driver, every_one_ours};
 use crate::display::driver::Driver;
-use crate::display::{fitting, laid_out, nearest, Layout, Listed, Monitors, Shown, Size, SIZES};
+use crate::display::{
+    fitting, laid_out, nearest, Listed, Look, Monitors, Owned, Shown, Size, SIZES,
+};
 
 const UNREADABLE: &str = "画面の構成を読めませんでした。もう一度つないでください。";
 
@@ -19,88 +23,71 @@ pub fn platform_monitors() -> Box<dyn Monitors> {
     Box::new(Desktop::default())
 }
 
+#[derive(Default)]
 struct Desktop {
-    /// The monitor that is shown, by its device path.
-    showing: Option<String>,
-    /// The monitor that was put on the desktop from here, by its device path.
-    added: Option<String>,
-    /// The screens as last read.
-    seen: RefCell<Layout>,
+    /// Which monitors this has to do with. Kept up at every reading.
+    owned: RefCell<Owned>,
     watcher: Option<Watcher>,
 }
 
-impl Default for Desktop {
-    fn default() -> Self {
-        Self {
-            showing: None,
-            added: None,
-            seen: RefCell::new(laid_out(&[], None)),
-            watcher: None,
-        }
-    }
+/// The device paths of the virtual screens among `screens`.
+fn virtual_ones(screens: &[Active]) -> Vec<&str> {
+    let ours = screens.iter().filter(|screen| screen.ours);
+    ours.map(|screen| screen.monitor.as_str()).collect()
 }
 
-/// A screen, and all of the desktop's as they are with it.
-type Attached = (Active, Vec<Active>);
-
 impl Desktop {
-    fn read_as(&self, screens: &[Active]) {
-        let listed: Vec<Listed> = screens
-            .iter()
-            .map(|screen| Listed {
-                at: screen.setting.at,
-                name: &screen.name,
-                monitor: &screen.monitor,
-                is_virtual: screen.ours,
-            })
-            .collect();
-        *self.seen.borrow_mut() = laid_out(&listed, self.showing.as_deref());
+    /// The screens as they are now.
+    fn screens(&self) -> io::Result<Vec<Active>> {
+        let (_, screens) = config::read()?;
+        let there = virtual_ones(&screens);
+        self.owned.borrow_mut().seen(&there, Instant::now());
+        Ok(screens)
+    }
+
+    /// A screen for `size` with the monitor that is not on the desktop yet, which
+    /// is known as ours from before Windows is asked.
+    fn add(&self, size: Size, at: Option<(i32, i32)>) -> Result<Active, String> {
+        config::attach(size, at, |monitor| self.owned.borrow_mut().adding(monitor))
     }
 
     /// PocketPad's own monitor, in the one of our sizes that suits `view`.
-    fn attach_ours(&mut self, view: Size, at: Option<(i32, i32)>) -> Result<Attached, String> {
+    fn attach_ours(&self, view: Size, at: Option<(i32, i32)>) -> Result<Active, String> {
         // One that is on the desktop already was left there, in whatever size.
         config::detach()?;
-        let size = nearest(view, &SIZES).unwrap_or(SIZES[0]);
-        let attached = config::attach(size, at)?;
-        self.added = Some(attached.0.monitor.clone());
-        Ok(attached)
+        self.add(nearest(view, &SIZES).unwrap_or(SIZES[0]), at)
     }
 
     /// A monitor of a driver that was installed some other way, whose settings
     /// and sizes are its owner's.
-    fn attach_theirs(&mut self, view: Size, at: Option<(i32, i32)>) -> Result<Attached, String> {
-        let (_, screens) = config::read().map_err(|_| UNREADABLE)?;
+    fn attach_theirs(&self, view: Size, at: Option<(i32, i32)>) -> Result<Active, String> {
+        let screens = self.screens().map_err(|_| UNREADABLE)?;
         // Shown as it is, and the first one if there are several.
-        if let Some(there) = screens.iter().find(|screen| screen.ours) {
-            return Ok((there.clone(), screens));
+        if let Some(there) = screens.into_iter().find(|screen| screen.ours) {
+            return Ok(there);
         }
         // Its sizes can only be listed while it is on the desktop.
         let preferred = config::preferred_size()?;
-        let attached = config::attach(preferred, at)?;
-        self.added = Some(attached.0.monitor.clone());
-        match fitting(view, &config::sizes(&attached.0.name)) {
+        let attached = self.add(preferred, at)?;
+        match fitting(view, &config::sizes(&attached.name)) {
             Some(size) if size != preferred => {
-                self.take_off_added()?;
-                let attached = config::attach(size, at)?;
-                self.added = Some(attached.0.monitor.clone());
-                Ok(attached)
+                self.take_off(false)?;
+                self.add(size, at)
             }
             _ => Ok(attached),
         }
     }
 
-    fn take_off_added(&self) -> Result<(), String> {
-        match &self.added {
-            Some(added) => config::detach_where(|screen| screen.monitor == *added),
-            None => Ok(()),
-        }
+    /// Takes off the virtual screens that are ours to take off.
+    fn take_off(&self, every_one_ours: bool) -> Result<(), String> {
+        let owned = self.owned.borrow();
+        config::detach_where(|screen| owned.takes_off(&screen.monitor, every_one_ours))
     }
 }
 
 impl Monitors for Desktop {
     fn attach(&mut self, view: Size, at: Option<(i32, i32)>) -> Result<Shown, String> {
-        let attached = if every_one_ours() {
+        let screen = if every_one_ours() {
             self.attach_ours(view, at)
         } else {
             match driver() {
@@ -114,11 +101,8 @@ impl Monitors for Desktop {
                      「メイン画面と同じ」を選んでください。"
                     .into()),
             }
-        };
-        let (screen, screens) = attached?;
-        self.showing = Some(screen.monitor);
-        // Kept, should the screens not be readable right after.
-        self.read_as(&screens);
+        }?;
+        self.owned.get_mut().show(Some(&screen.monitor));
         Ok(Shown {
             name: Some(screen.name),
             area: screen.setting.at,
@@ -126,13 +110,10 @@ impl Monitors for Desktop {
     }
 
     fn detach(&mut self) -> Result<(), String> {
-        if every_one_ours() {
-            config::detach()?;
-        } else {
-            self.take_off_added()?;
-        }
-        self.added = None;
-        self.showing = None;
+        // What was added stays known until it is seen to be gone, as Windows may
+        // bring it right back.
+        self.take_off(every_one_ours())?;
+        self.owned.get_mut().show(None);
         Ok(())
     }
 
@@ -144,12 +125,25 @@ impl Monitors for Desktop {
         }
     }
 
-    fn layout(&self) -> Layout {
-        // What cannot be read says nothing about what is gone.
-        if let Ok((_, screens)) = config::read() {
-            self.read_as(&screens);
-        }
-        self.seen.borrow().clone()
+    fn look(&self) -> Option<Look> {
+        let screens = self.screens().ok()?;
+        let listed: Vec<Listed> = screens
+            .iter()
+            .map(|screen| Listed {
+                at: screen.setting.at,
+                name: &screen.name,
+                monitor: &screen.monitor,
+                is_virtual: screen.ours,
+            })
+            .collect();
+        let owned = self.owned.borrow();
+        let there = virtual_ones(&screens);
+        // The devices are only asked about where there is something to take off.
+        let all = !there.is_empty() && every_one_ours();
+        Some(Look {
+            layout: laid_out(&listed, owned.shown()),
+            ours: there.iter().any(|monitor| owned.takes_off(monitor, all)),
+        })
     }
 
     fn watch(&mut self, changed: Box<dyn Fn() + Send>) {
@@ -181,7 +175,7 @@ mod tests {
     use super::super::install;
     use super::*;
     use crate::display::driver::MARKER;
-    use crate::display::{place, Area, Display, News, Rate};
+    use crate::display::{place, Area, Display, News, Rate, GONE_AFTER};
 
     /// The screens of the machine as they were before a test.
     fn begin(expected: Driver) -> Vec<Active> {
@@ -202,6 +196,10 @@ mod tests {
 
     fn screens() -> Vec<Active> {
         config::read().unwrap().1
+    }
+
+    fn looked(desktop: &Desktop) -> Look {
+        desktop.look().expect("readable screens")
     }
 
     fn virtual_one() -> Option<Active> {
@@ -261,9 +259,9 @@ mod tests {
             count.fetch_add(1, Ordering::SeqCst);
         }));
         assert!(desktop.watcher.is_some(), "no window");
-        let without = desktop.layout();
+        let without = looked(&desktop);
         println!("without: {without:?}");
-        assert_eq!(without.extra, None);
+        assert_eq!((&without.layout.extra, without.ours), (&None, false));
 
         for size in SIZES {
             let shown = desktop.attach(size, None).unwrap();
@@ -275,14 +273,13 @@ mod tests {
             assert_eq!(shown.name.as_deref(), Some(screen.name.as_str()));
             assert!(screen.name.starts_with(r"\\.\DISPLAY"), "{}", screen.name);
             others_stayed(&before);
-            let with = Layout {
-                extra: Some(shown),
-                ..without.clone()
-            };
-            assert_eq!(desktop.layout(), with);
+            let mut with = without.clone();
+            with.layout.extra = Some(shown);
+            with.ours = true;
+            assert_eq!(looked(&desktop), with);
             desktop.detach().unwrap();
             gone(&before);
-            assert_eq!(desktop.layout(), without);
+            assert_eq!(looked(&desktop), without);
         }
         println!("nothing there: {:?}", desktop.detach());
         assert_eq!(desktop.detach(), Ok(()));
@@ -299,7 +296,7 @@ mod tests {
             height: 1080,
         };
         assert_eq!(shown.area, left);
-        assert_eq!(desktop.layout().origin, (-1440, 0));
+        assert_eq!(looked(&desktop).layout.origin, (-1440, 0));
         others_stayed(&before);
         desktop.detach().unwrap();
         gone(&before);
@@ -407,7 +404,13 @@ mod tests {
         assert!(lost.elapsed() >= linger);
         gone(&before);
 
+        // Held, as while the driver is installed or removed.
+        let hold = display.hold().expect("held");
         display.want(view, None);
+        sleep(Duration::from_secs(3));
+        gone(&before);
+        println!("nothing came while held");
+        drop(hold);
         until("once more", &extra);
         let asked = Instant::now();
         display.close();
@@ -457,6 +460,17 @@ mod tests {
         desktop.detach().unwrap();
         gone(&before);
 
+        // Added from here again, then taken off and put back by its owner: it
+        // is the owner's from then on.
+        let added = desktop.attach(view, None).unwrap();
+        assert!(looked(&desktop).ours);
+        config::detach().unwrap();
+        // As the worker does when told of it, and once more a moment later.
+        assert!(!looked(&desktop).ours);
+        sleep(GONE_AFTER + Duration::from_millis(200));
+        assert!(!looked(&desktop).ours);
+        println!("added {added:?}, then taken off by its owner");
+
         // Put there by its owner: shown as it is, and left.
         set_display(SDC_TOPOLOGY_EXTEND);
         eventually("not brought by extend", || virtual_one().is_some());
@@ -465,6 +479,8 @@ mod tests {
         let shown = desktop.attach(view, None).unwrap();
         println!("there already at {theirs:?}: {shown:?}");
         assert_eq!(shown.area, theirs);
+        let now = looked(&desktop);
+        assert_eq!((now.layout.extra.as_ref(), now.ours), (Some(&shown), false));
         desktop.detach().unwrap();
         desktop.tidy().unwrap();
         assert_eq!(virtual_one().map(|screen| screen.setting.at), Some(theirs));

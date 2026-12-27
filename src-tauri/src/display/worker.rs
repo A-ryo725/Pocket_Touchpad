@@ -8,13 +8,28 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::keeper::{Input, Keeper, Order};
-use super::{Layout, Monitors, Shown, Size};
+use super::retries::Retries;
+use super::{Layout, Look, Monitors, Shown, Size, GONE_AFTER};
 
 /// What `close` waits at most, so that a Windows that does not answer cannot
 /// keep the app from ending.
 const CLOSE_WAIT: Duration = Duration::from_secs(3);
 
 const TAKEN_AWAY: &str = "仮想モニターが外れました。つなぎ直すとまた出ます。";
+
+const BUSY: &str = "画面の切り替えが終わりません。少し待ってから、もう一度試してください。";
+
+/// The waits of the worker, short ones in tests.
+#[derive(Clone, Copy)]
+struct Times {
+    linger: Duration,
+    /// The first wait before taking a monitor off is tried again, and between
+    /// looks at screens that could not be read.
+    retry_first: Duration,
+    retry_longest: Duration,
+    /// What `hold` waits at most.
+    hold: Duration,
+}
 
 /// What the worker tells.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,6 +40,7 @@ pub enum News {
     /// The monitor that was told of is gone, as asked.
     Gone,
     /// Why there is no monitor, or why it would not go, in words for the user.
+    /// Trying again to take it away is not told each time.
     Failed(String),
     /// How the screens are laid out. Told at the start and at every change, and
     /// before an `Extra` that builds on it.
@@ -37,52 +53,94 @@ enum Message {
     Stop,
     /// The screens may have changed.
     Changed,
+    /// To be answered once no order is being carried out.
+    Hold(Sender<()>),
+    Release,
     /// To be answered, if anyone waits, once nothing of ours is left.
     Close(Option<Sender<()>>),
 }
 
-/// The way to the worker's thread. None of its calls waits but `close`. When the
-/// last one is dropped, the monitor is taken away and the thread ends.
+/// The way to the worker's thread. None of its calls waits but `hold` and
+/// `close`. When the last one is dropped, the monitor is taken away and the
+/// thread ends.
 #[derive(Clone)]
 pub struct Display {
     way: Arc<Way>,
 }
 
-struct Way(Sender<Message>);
+struct Way {
+    messages: Sender<Message>,
+    hold_wait: Duration,
+}
 
 impl Drop for Way {
     fn drop(&mut self) {
-        let _ = self.0.send(Message::Close(None));
+        let _ = self.messages.send(Message::Close(None));
+    }
+}
+
+/// While this lives, the worker leaves the screens alone. See `Display::hold`.
+#[must_use]
+pub struct Hold {
+    display: Display,
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.display.send(Message::Release);
     }
 }
 
 impl Display {
     /// `linger` is how long the monitor stays after its tablet is lost. `tell`
     /// is called on the worker's thread, with none of its locks held, and must
-    /// not call `close`.
+    /// not call `close` or `hold`.
     pub fn start(
         monitors: Box<dyn Monitors>,
         linger: Duration,
         tell: Box<dyn Fn(News) + Send>,
     ) -> Display {
+        let times = Times {
+            linger,
+            retry_first: Duration::from_secs(5),
+            retry_longest: Duration::from_secs(60),
+            hold: Duration::from_secs(10),
+        };
+        Self::timed(monitors, times, tell)
+    }
+
+    fn timed(monitors: Box<dyn Monitors>, times: Times, tell: Box<dyn Fn(News) + Send>) -> Display {
         let (way, messages) = channel();
         let changed = way.clone();
         let worker = Worker {
             monitors,
-            keeper: Keeper::new(linger),
+            keeper: Keeper::new(times.linger),
             tell,
+            retries: Retries::new(times.retry_first, times.retry_longest),
+            reread_after: times.retry_first,
             order: None,
+            in_hand: false,
+            retrying: false,
+            view: None,
             at: None,
             seen: None,
+            ours: false,
             extra: None,
             asked: false,
             changed: false,
+            reread: None,
+            missing: None,
+            holds: 0,
+            waiting: Vec::new(),
             ended: Vec::new(),
             closing: false,
         };
         thread::spawn(move || worker.run(messages, changed));
         Display {
-            way: Arc::new(Way(way)),
+            way: Arc::new(Way {
+                messages: way,
+                hold_wait: times.hold,
+            }),
         }
     }
 
@@ -102,8 +160,34 @@ impl Display {
         self.send(Message::Stop);
     }
 
+    /// Has the worker leave the screens alone while something else changes them,
+    /// as installing or removing the driver does. Waits until what it is doing
+    /// is done, ten seconds at most; if that is not enough, the error says so in
+    /// words for the user and nothing is to be started.
+    ///
+    /// While the `Hold` lives no monitor is attached, taken off or tidied away.
+    /// What is asked meanwhile is remembered, the latest wish winning, and is
+    /// acted on when the `Hold` is dropped, after a fresh look at the screens.
+    ///
+    /// Must not be called from `tell`, which runs on the worker's thread: the
+    /// wait would be for itself.
+    pub fn hold(&self) -> Result<Hold, String> {
+        let (acknowledge, acknowledged) = channel();
+        self.send(Message::Hold(acknowledge));
+        // Dropped again with the error.
+        let hold = Hold {
+            display: self.clone(),
+        };
+        match acknowledged.recv_timeout(self.way.hold_wait) {
+            // Or the thread has ended, which changes no screens any more.
+            Ok(()) | Err(RecvTimeoutError::Disconnected) => Ok(hold),
+            Err(RecvTimeoutError::Timeout) => Err(BUSY.into()),
+        }
+    }
+
     /// Waits until the monitor is gone, but three seconds at most. For when the
-    /// app ends. Nothing is done for what is asked after it.
+    /// app ends. Nothing is done for what is asked after it. While a `Hold`
+    /// lives the monitor stays; the next start tidies it away.
     pub fn close(&self) {
         let (ended, end) = channel();
         self.send(Message::Close(Some(ended)));
@@ -113,7 +197,7 @@ impl Display {
 
     fn send(&self, message: Message) {
         // Refused only once the thread has ended.
-        let _ = self.way.0.send(message);
+        let _ = self.way.messages.send(message);
     }
 }
 
@@ -121,18 +205,36 @@ struct Worker {
     monitors: Box<dyn Monitors>,
     keeper: Keeper,
     tell: Box<dyn Fn(News) + Send>,
+    /// When to try again to take off what should not be on the desktop.
+    retries: Retries,
+    reread_after: Duration,
     /// Given by the keeper and not yet answered.
     order: Option<Order>,
+    /// Whether `order` is being carried out right now.
+    in_hand: bool,
+    /// Whether `order` is the worker's own further try.
+    retrying: bool,
+    /// The size of the latest `want`.
+    view: Option<Size>,
     /// Where the monitor was last, as the latest `want` said.
     at: Option<(i32, i32)>,
     /// The screens as last told.
     seen: Option<Layout>,
+    /// Whether, as last read, a monitor is on the desktop that can be taken off.
+    ours: bool,
     /// The monitor that was told of, until it is asked or seen to be gone.
     extra: Option<Shown>,
     /// A `want` has had no answer yet.
     asked: bool,
     /// The screens may have changed since they were last looked at.
     changed: bool,
+    /// When to read the screens again, after they could not be.
+    reread: Option<Instant>,
+    /// `extra` was not there at a look. When to look whether it is still not.
+    missing: Option<Instant>,
+    /// The `Hold`s that live, and those of them still to be answered.
+    holds: usize,
+    waiting: Vec<Sender<()>>,
     ended: Vec<Sender<()>>,
     closing: bool,
 }
@@ -145,10 +247,12 @@ impl Worker {
         let tidied = self.monitors.tidy();
         self.look();
         if let Err(why) = tidied {
+            self.retries.failed(Instant::now());
             (self.tell)(News::Failed(why));
         }
-        while !self.closing {
-            let message = match self.keeper.due() {
+        // With a `Hold` the screens are not to be touched, not even to end.
+        while !(self.closing && self.holds == 0) {
+            let message = match self.due() {
                 Some(due) => messages.recv_timeout(due.saturating_duration_since(Instant::now())),
                 None => messages.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
@@ -159,10 +263,10 @@ impl Worker {
             }
             self.settle(&messages);
         }
-        // One that the keeper does not know of may be left, as after a tidying
-        // that failed.
-        if self.look().extra.is_some() {
-            if let Err(why) = self.monitors.tidy() {
+        // One more try for what is still there, as after a detach that failed.
+        self.look();
+        if self.ours {
+            if let Err(why) = self.monitors.detach() {
                 (self.tell)(News::Failed(why));
             }
             self.look();
@@ -172,8 +276,25 @@ impl Worker {
         }
     }
 
+    /// When there is something to do without being told.
+    fn due(&self) -> Option<Instant> {
+        let idle = self.holds == 0;
+        let retry = self.retries.due().filter(|_| idle && self.stray());
+        let looks = [self.reread, self.missing].map(|at| at.filter(|_| idle));
+        [self.keeper.due(), retry, looks[0], looks[1]]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// Whether a monitor is on the desktop that should not be.
+    fn stray(&self) -> bool {
+        self.ours && self.keeper.shows_none() && !self.closing
+    }
+
     fn take(&mut self, message: Message) {
-        if self.closing && !matches!(message, Message::Close(_)) {
+        let wish = matches!(message, Message::Want(..) | Message::Lost | Message::Stop);
+        if self.closing && wish {
             return;
         }
         match message {
@@ -181,6 +302,7 @@ impl Worker {
                 // A monitor that was taken away is to be attached again for
                 // this tablet, even if no word of it has come yet.
                 self.look_again();
+                self.view = Some(view);
                 self.at = at;
                 self.asked = true;
                 self.feed(Input::Wanted(view));
@@ -194,6 +316,16 @@ impl Worker {
                 self.feed(Input::Stop);
             }
             Message::Changed => self.changed = true,
+            Message::Hold(acknowledge) => {
+                self.holds += 1;
+                self.waiting.push(acknowledge);
+            }
+            Message::Release => {
+                self.holds = self.holds.saturating_sub(1);
+                if self.holds == 0 {
+                    self.released();
+                }
+            }
             Message::Close(ended) => {
                 self.ended.extend(ended);
                 self.closing = true;
@@ -203,30 +335,53 @@ impl Worker {
         }
     }
 
+    /// Goes by how things are now, and by what is wanted now.
+    fn released(&mut self) {
+        // An order that had to wait may not be what is to be done any more.
+        if !self.in_hand && self.order.is_some() {
+            self.order = self.keeper.withdraw();
+        }
+        self.changed = true;
+        self.retries.done();
+    }
+
     fn feed(&mut self, input: Input) {
         // The keeper gives no order while one is out, so none is overwritten.
         let order = self.keeper.take(input, Instant::now());
         self.order = self.order.or(order);
     }
 
-    /// Carries out what is ordered until nothing is left to do, and then sees to
-    /// what changed.
+    /// Carries out what is ordered and sees to what changed, until nothing is
+    /// left to do.
     fn settle(&mut self, messages: &Receiver<Message>) {
         loop {
             // All that has come, so that only the latest wish is followed.
             self.drain(messages);
             let due = self.keeper.tick(Instant::now());
             self.order = self.order.or(due);
-            match self.order {
-                Some(Order::Attach(view)) => self.attach(view, messages),
-                Some(Order::Detach) => self.detach(messages),
-                None => break,
+            // Between orders, so whoever waits to hold can go on.
+            for acknowledge in self.waiting.drain(..) {
+                let _ = acknowledge.send(());
+            }
+            if self.holds > 0 {
+                return;
+            }
+            if let Some(order) = self.order {
+                self.in_hand = true;
+                match order {
+                    Order::Attach(view) => self.attach(view, messages),
+                    Order::Detach => self.detach(messages),
+                }
+            } else if self.look_due() {
+                self.look_again();
+            } else if self.stray() && self.retries.may_try(Instant::now()) {
+                self.retrying = true;
+                self.feed(Input::Again);
+            } else {
+                break;
             }
         }
-        if self.changed {
-            self.look_again();
-        }
-        if self.asked {
+        if self.asked && self.missing.is_none() {
             // It was there already, so no order told of it.
             if let Some(shown) = self.extra.clone() {
                 self.asked = false;
@@ -235,8 +390,15 @@ impl Worker {
         }
     }
 
+    fn look_due(&self) -> bool {
+        let now = Instant::now();
+        let due = |at: Option<Instant>| at.is_some_and(|at| now >= at);
+        self.changed || due(self.reread) || due(self.missing)
+    }
+
     fn attach(&mut self, view: Size, messages: &Receiver<Message>) {
         let attached = self.monitors.attach(view, self.at);
+        self.missing = None;
         let now = self.look();
         // Taken before the answer is told, so that it serves them too.
         self.drain(messages);
@@ -244,21 +406,16 @@ impl Worker {
             Ok(shown) => {
                 self.extra = Some(shown.clone());
                 self.asked = false;
+                self.retries.done();
                 (self.tell)(News::Extra(shown));
                 self.answer(Input::Attached);
             }
             Err(why) => {
                 self.asked = false;
                 (self.tell)(News::Failed(why));
-                if now.extra.is_none() {
-                    self.answer(Input::Failed);
-                } else {
-                    // It could not be taken off again, so it is there, and is
-                    // to go. See `Input::Failed`.
-                    self.order = None;
-                    self.feed(Input::Attached);
-                    self.feed(Input::Stop);
-                }
+                // Unreadable screens do not say that nothing was left.
+                let gone = now.is_some_and(|now| !now.ours);
+                self.answer(if gone { Input::Failed } else { Input::Left });
             }
         }
     }
@@ -267,12 +424,17 @@ impl Worker {
         let detached = self.monitors.detach();
         // Whether or not it went, it is not being shown any more.
         let told = self.extra.take();
+        self.missing = None;
+        // Even should the screens not be readable now.
+        self.ours &= detached.is_err();
         self.look();
         // Taken while the order is out, so that what follows is what is wanted
         // now.
         self.drain(messages);
         match detached {
             Ok(()) => {
+                // Should it be there all the same, it is soon tried again.
+                self.retries.done();
                 if told.is_some() {
                     (self.tell)(News::Gone);
                 }
@@ -280,7 +442,10 @@ impl Worker {
             }
             Err(why) => {
                 self.asked = false;
-                (self.tell)(News::Failed(why));
+                let first = self.retries.failed(Instant::now());
+                if first || !self.retrying {
+                    (self.tell)(News::Failed(why));
+                }
                 self.answer(Input::Failed);
             }
         }
@@ -295,45 +460,66 @@ impl Worker {
     /// Answers the order that is out.
     fn answer(&mut self, answer: Input) {
         self.order = None;
+        self.in_hand = false;
+        self.retrying = false;
         self.feed(answer);
     }
 
-    /// Reads the screens, and tells of them if they differ.
-    fn look(&mut self) -> Layout {
-        let now = self.monitors.layout();
-        if self.seen.as_ref() != Some(&now) {
-            self.seen = Some(now.clone());
-            (self.tell)(News::Moved(now.clone()));
+    /// Reads the screens, and tells of them if they differ. Where they cannot be
+    /// read, they are read again later.
+    fn look(&mut self) -> Option<Look> {
+        let Some(now) = self.monitors.look() else {
+            let later = Instant::now() + self.reread_after;
+            self.reread = Some(later);
+            self.missing = self.missing.map(|_| later);
+            return None;
+        };
+        self.reread = None;
+        self.ours = now.ours;
+        if !now.ours {
+            self.retries.done();
         }
-        now
+        if self.seen.as_ref() != Some(&now.layout) {
+            self.seen = Some(now.layout.clone());
+            (self.tell)(News::Moved(now.layout.clone()));
+        }
+        Some(now)
     }
 
     /// Sees what someone else did to the screens. Left for later while an order
-    /// is out, as that changes them too.
+    /// is out, as that changes them too, and while the screens are held.
     fn look_again(&mut self) {
-        if self.order.is_some() {
+        if self.order.is_some() || self.holds > 0 {
             return;
         }
         self.changed = false;
-        let was_there = self.seen.as_ref().map(|seen| seen.extra.is_some());
-        let now = self.look();
-        match (&self.extra, now.extra) {
-            (Some(_), None) => {
-                self.extra = None;
-                (self.tell)(News::Failed(TAKEN_AWAY.into()));
-                self.feed(Input::Removed);
-            }
-            (Some(_), extra) => self.extra = extra,
-            // Brought back while none is wanted, as with Win+P. Nobody would
-            // see what is on it, so it goes, if it is ours. Only when it comes
-            // back: one that would not go is not tried at every change.
-            (None, Some(_)) if was_there == Some(false) => {
-                if let Err(why) = self.monitors.tidy() {
-                    (self.tell)(News::Failed(why));
-                }
-                self.look();
-            }
-            (None, _) => {}
+        let Some(now) = self.look() else {
+            return;
+        };
+        if self.extra.is_none() {
+            return;
+        }
+        if now.layout.extra.is_some() {
+            self.extra = now.layout.extra;
+            self.missing = None;
+            return;
+        }
+        // Screens drop out for a moment, so it has to be missing twice.
+        match self.missing {
+            None => self.missing = Some(Instant::now() + GONE_AFTER),
+            Some(again) if Instant::now() >= again => self.taken_away(),
+            Some(_) => {}
+        }
+    }
+
+    fn taken_away(&mut self) {
+        self.extra = None;
+        self.missing = None;
+        (self.tell)(News::Failed(TAKEN_AWAY.into()));
+        self.feed(Input::Removed);
+        // A tablet that has had no answer yet still wants one.
+        if let (true, Some(view)) = (self.asked, self.view) {
+            self.feed(Input::Wanted(view));
         }
     }
 }
@@ -345,7 +531,8 @@ mod tests {
     use std::thread::sleep;
     use std::time::Instant;
 
-    use super::super::Area;
+    use super::super::retries::AT_ONCE;
+    use super::super::{Area, GONE_AFTER};
     use super::*;
 
     const WIDE: Size = Size {
@@ -395,7 +582,12 @@ mod tests {
         extra: Option<Shown>,
         calls: Vec<String>,
         changed: Option<Box<dyn Fn() + Send>>,
-        /// Why attaching fails, and whether the monitor is left there.
+        /// The monitor on the desktop is the owner's, not to be taken off.
+        theirs: bool,
+        unreadable: bool,
+        /// How often it is there again right after it was taken off.
+        comes_back: u32,
+        /// Why attaching fails, and whether the monitor is left there. Once.
         attach_fails: Option<(String, bool)>,
         detach_fails: Option<String>,
         tidy_fails: Option<String>,
@@ -436,7 +628,7 @@ mod tests {
                 let _ = gate.recv_timeout(PATIENCE);
             }
             let mut desk = self.desk();
-            if let Some((why, left)) = desk.attach_fails.clone() {
+            if let Some((why, left)) = desk.attach_fails.take() {
                 if left {
                     desk.extra = Some(shown(1920));
                 }
@@ -457,7 +649,11 @@ mod tests {
             if let Some(why) = desk.detach_fails.clone() {
                 return Err(why);
             }
-            desk.extra = None;
+            if desk.comes_back > 0 {
+                desk.comes_back -= 1;
+            } else if !desk.theirs {
+                desk.extra = None;
+            }
             Ok(())
         }
 
@@ -467,12 +663,18 @@ mod tests {
             if let Some(why) = desk.tidy_fails.clone() {
                 return Err(why);
             }
-            desk.extra = None;
+            if !desk.theirs {
+                desk.extra = None;
+            }
             Ok(())
         }
 
-        fn layout(&self) -> Layout {
-            layout(self.desk().extra.clone())
+        fn look(&self) -> Option<Look> {
+            let desk = self.desk();
+            (!desk.unreadable).then(|| Look {
+                layout: layout(desk.extra.clone()),
+                ours: desk.extra.is_some() && !desk.theirs,
+            })
         }
 
         fn watch(&mut self, changed: Box<dyn Fn() + Send>) {
@@ -494,13 +696,34 @@ mod tests {
         }
     }
 
+    /// Long enough that nothing is tried again while a test looks.
     fn start(fake: &Fake, linger: Duration) -> (Display, Heard) {
+        let times = Times {
+            linger,
+            retry_first: LONG,
+            retry_longest: LONG,
+            hold: PATIENCE,
+        };
+        timed(fake, times)
+    }
+
+    fn timed(fake: &Fake, times: Times) -> (Display, Heard) {
         let (tell, heard): (Sender<News>, _) = channel();
         let tell = move |news| {
             let _ = tell.send(news);
         };
-        let display = Display::start(Box::new(fake.clone()), linger, Box::new(tell));
+        let display = Display::timed(Box::new(fake.clone()), times, Box::new(tell));
         (display, Heard(heard))
+    }
+
+    /// One that soon tries again.
+    fn retrying() -> Times {
+        Times {
+            linger: LONG,
+            retry_first: SHORT,
+            retry_longest: SHORT * 4,
+            hold: PATIENCE,
+        }
     }
 
     /// Started, with its first word taken.
@@ -541,7 +764,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tidy_that_fails_is_told_and_not_tried_again_by_itself() {
+    fn a_tidy_that_fails_is_told_and_not_tried_again_by_changes_of_the_screens() {
         let fake = Fake::default();
         fake.desk().extra = Some(shown(1920));
         fake.desk().tidy_fails = Some("stuck".into());
@@ -551,6 +774,117 @@ mod tests {
         fake.changes(Some(shown(1920)));
         heard.nothing_more();
         assert_eq!(fake.calls(), ["tidy"]);
+    }
+
+    #[test]
+    fn a_tidy_that_failed_goes_at_the_later_retry() {
+        let fake = Fake::default();
+        fake.desk().extra = Some(shown(1920));
+        fake.desk().tidy_fails = Some("locked".into());
+        let (_display, heard) = timed(&fake, retrying());
+        heard.next();
+        assert_eq!(heard.next(), News::Failed("locked".into()));
+        assert_eq!(heard.next(), News::Moved(layout(None)));
+        heard.nothing_more();
+        assert_eq!(fake.calls(), ["tidy", "detach"]);
+    }
+
+    #[test]
+    fn it_goes_at_the_later_retry_without_a_word_for_each_failure() {
+        let fake = Fake::default();
+        let (display, heard) = timed(&fake, retrying());
+        heard.next();
+        display.want(SQUARE, None);
+        heard.next();
+        heard.next();
+        fake.desk().calls.clear();
+        fake.desk().detach_fails = Some("stuck".into());
+        display.stop();
+        assert_eq!(heard.next(), News::Failed("stuck".into()));
+        eventually("tried again and again", || fake.calls().len() >= 4);
+        heard.nothing_more();
+        fake.desk().detach_fails = None;
+        assert_eq!(heard.next(), News::Moved(layout(None)));
+        heard.nothing_more();
+        assert!(fake.calls().iter().all(|call| call == "detach"));
+    }
+
+    #[test]
+    fn another_shape_comes_once_a_later_retry_takes_the_old_one_away() {
+        let fake = Fake::default();
+        let (display, heard) = timed(&fake, retrying());
+        heard.next();
+        display.want(SQUARE, None);
+        heard.next();
+        heard.next();
+        fake.desk().calls.clear();
+        fake.desk().detach_fails = Some("locked".into());
+        display.want(WIDE, None);
+        assert_eq!(heard.next(), News::Failed("locked".into()));
+        fake.desk().detach_fails = None;
+        assert_eq!(heard.next(), News::Moved(layout(None)));
+        assert_eq!(heard.next(), News::Moved(layout(Some(shown(1920)))));
+        assert_eq!(heard.next(), News::Extra(shown(1920)));
+        let calls = fake.calls();
+        assert_eq!(calls.last().unwrap(), "attach 1920x1080 None", "{calls:?}");
+    }
+
+    #[test]
+    fn one_that_comes_back_right_after_it_went_is_taken_off_again() {
+        let fake = Fake::default();
+        let (display, heard) = showing(&fake, LONG);
+        fake.desk().comes_back = 1;
+        display.stop();
+        assert_eq!(heard.next(), News::Gone);
+        assert_eq!(heard.next(), News::Moved(layout(None)));
+        heard.nothing_more();
+        assert_eq!(fake.calls(), ["detach", "detach"]);
+    }
+
+    #[test]
+    fn one_that_keeps_coming_back_is_not_fought_without_end() {
+        let fake = Fake::default();
+        let (display, heard) = showing(&fake, LONG);
+        fake.desk().comes_back = 1000;
+        display.stop();
+        assert_eq!(heard.next(), News::Gone);
+        heard.nothing_more();
+        // As asked, and then only so often as is tried at once.
+        assert_eq!(fake.calls().len(), 1 + AT_ONCE);
+        for _ in 0..3 {
+            fake.changes(Some(shown(1920)));
+        }
+        heard.nothing_more();
+        assert_eq!(fake.calls().len(), 1 + AT_ONCE);
+    }
+
+    #[test]
+    fn a_monitor_of_the_owners_is_left_alone() {
+        let fake = Fake::default();
+        fake.desk().extra = Some(shown(1920));
+        fake.desk().theirs = true;
+        let (display, heard) = timed(&fake, retrying());
+        assert_eq!(heard.next(), News::Moved(layout(Some(shown(1920)))));
+        heard.nothing_more();
+        display.close();
+        assert_eq!(fake.calls(), ["tidy"]);
+    }
+
+    #[test]
+    fn screens_that_cannot_be_read_are_looked_at_again_later() {
+        let fake = Fake::default();
+        let (display, heard) = timed(&fake, retrying());
+        heard.next();
+        display.want(SQUARE, None);
+        heard.next();
+        heard.next();
+        fake.desk().unreadable = true;
+        fake.changes(None);
+        heard.nothing_more();
+        // No further word of a change comes.
+        fake.desk().unreadable = false;
+        assert_eq!(heard.next(), News::Moved(layout(None)));
+        assert_eq!(heard.next(), News::Failed(TAKEN_AWAY.into()));
     }
 
     #[test]
@@ -653,6 +987,31 @@ mod tests {
     }
 
     #[test]
+    fn a_wish_made_while_one_was_being_left_behind_is_followed() {
+        let fake = Fake::default();
+        let (release, gate) = channel();
+        fake.desk().gate = Some(gate);
+        fake.desk().attach_fails = Some(("half done".into(), true));
+        let (display, heard) = started(&fake, LONG);
+        display.want(SQUARE, None);
+        eventually("attaching", || fake.calls().len() == 2);
+        display.want(WIDE, None);
+        release.send(()).unwrap();
+        heard.next();
+        assert_eq!(heard.next(), News::Failed("half done".into()));
+        assert_eq!(heard.next(), News::Moved(layout(None)));
+        assert_eq!(heard.next(), News::Moved(layout(Some(shown(1920)))));
+        assert_eq!(heard.next(), News::Extra(shown(1920)));
+        let calls = [
+            "tidy",
+            "attach 1024x768 None",
+            "detach",
+            "attach 1920x1080 None",
+        ];
+        assert_eq!(fake.calls(), calls);
+    }
+
+    #[test]
     fn a_monitor_left_behind_that_would_not_go_is_taken_away_at_the_end() {
         let fake = Fake::default();
         fake.desk().attach_fails = Some(("half done".into(), true));
@@ -672,10 +1031,12 @@ mod tests {
     fn a_monitor_taken_away_outside_is_told_as_a_failure() {
         let fake = Fake::default();
         let (_display, heard) = showing(&fake, LONG);
+        let gone = Instant::now();
         fake.changes(None);
         assert_eq!(heard.next(), News::Moved(layout(None)));
         let why = "仮想モニターが外れました。つなぎ直すとまた出ます。";
         assert_eq!(heard.next(), News::Failed(why.into()));
+        assert!(gone.elapsed() >= GONE_AFTER);
         heard.nothing_more();
         assert!(fake.calls().is_empty(), "attached again by itself");
     }
@@ -691,6 +1052,32 @@ mod tests {
         assert_eq!(heard.next(), News::Moved(layout(Some(shown(1920)))));
         assert_eq!(heard.next(), News::Extra(shown(1920)));
         assert_eq!(fake.calls(), ["attach 1024x768 None"]);
+    }
+
+    #[test]
+    fn a_monitor_gone_for_a_moment_is_not_a_loss() {
+        let fake = Fake::default();
+        let (_display, heard) = showing(&fake, LONG);
+        fake.changes(None);
+        assert_eq!(heard.next(), News::Moved(layout(None)));
+        fake.changes(Some(shown(-1440)));
+        assert_eq!(heard.next(), News::Moved(layout(Some(shown(-1440)))));
+        sleep(GONE_AFTER);
+        heard.nothing_more();
+        assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+    }
+
+    #[test]
+    fn a_tablet_that_comes_while_one_is_gone_for_a_moment_waits_for_it() {
+        let fake = Fake::default();
+        let (display, heard) = showing(&fake, LONG);
+        fake.desk().extra = None;
+        display.want(SQUARE, None);
+        assert_eq!(heard.next(), News::Moved(layout(None)));
+        fake.changes(Some(shown(1920)));
+        assert_eq!(heard.next(), News::Moved(layout(Some(shown(1920)))));
+        assert_eq!(heard.next(), News::Extra(shown(1920)));
+        assert!(fake.calls().is_empty(), "{:?}", fake.calls());
     }
 
     #[test]
@@ -721,7 +1108,7 @@ mod tests {
         assert_eq!(heard.next(), News::Moved(layout(Some(shown(1920)))));
         assert_eq!(heard.next(), News::Moved(layout(None)));
         heard.nothing_more();
-        assert_eq!(fake.calls(), ["tidy"]);
+        assert_eq!(fake.calls(), ["detach"]);
     }
 
     #[test]
@@ -759,6 +1146,131 @@ mod tests {
         // Nothing comes of anything after that.
         display.want(SQUARE, None);
         display.close();
+        assert_eq!(fake.calls(), ["detach"]);
+    }
+
+    #[test]
+    fn a_hold_waits_for_the_order_in_hand() {
+        let fake = Fake::default();
+        let (release, gate) = channel();
+        fake.desk().gate = Some(gate);
+        let (display, heard) = started(&fake, LONG);
+        display.want(SQUARE, None);
+        eventually("attaching", || fake.calls().len() == 2);
+        let holding = display.clone();
+        let (held, holds) = channel();
+        let thread = std::thread::spawn(move || held.send(holding.hold().is_ok()));
+        assert!(holds.recv_timeout(Duration::from_millis(200)).is_err());
+        release.send(()).unwrap();
+        assert_eq!(holds.recv_timeout(PATIENCE), Ok(true));
+        thread.join().unwrap().unwrap();
+        heard.next();
+        assert_eq!(heard.next(), News::Extra(shown(1920)));
+    }
+
+    #[test]
+    fn while_held_nothing_is_done_and_the_latest_wish_is_followed_after() {
+        let fake = Fake::default();
+        let (display, heard) = started(&fake, LONG);
+        let hold = display.hold().unwrap();
+        display.want(SQUARE, None);
+        display.want(WIDE, None);
+        heard.nothing_more();
+        assert_eq!(fake.calls(), ["tidy"]);
+        drop(hold);
+        assert_eq!(heard.next(), News::Moved(layout(Some(shown(1920)))));
+        assert_eq!(heard.next(), News::Extra(shown(1920)));
+        assert_eq!(fake.calls(), ["tidy", "attach 1920x1080 None"]);
+    }
+
+    #[test]
+    fn while_held_the_linger_runs_out_but_the_monitor_waits() {
+        let fake = Fake::default();
+        let (display, heard) = showing(&fake, SHORT);
+        let hold = display.hold().unwrap();
+        display.lost();
+        heard.nothing_more();
+        assert!(fake.calls().is_empty());
+        drop(hold);
+        assert_eq!(heard.next(), News::Moved(layout(None)));
+        assert_eq!(heard.next(), News::Gone);
+    }
+
+    #[test]
+    fn what_changed_while_held_is_seen_after() {
+        let fake = Fake::default();
+        let (display, heard) = showing(&fake, LONG);
+        let hold = display.hold().unwrap();
+        fake.changes(Some(shown(-1440)));
+        heard.nothing_more();
+        drop(hold);
+        assert_eq!(heard.next(), News::Moved(layout(Some(shown(-1440)))));
+        heard.nothing_more();
+    }
+
+    #[test]
+    fn a_monitor_left_there_while_held_is_tidied_after() {
+        let fake = Fake::default();
+        let (display, heard) = started(&fake, LONG);
+        let hold = display.hold().unwrap();
+        fake.changes(Some(shown(1920)));
+        heard.nothing_more();
+        assert_eq!(fake.calls(), ["tidy"]);
+        drop(hold);
+        assert_eq!(heard.next(), News::Moved(layout(Some(shown(1920)))));
+        assert_eq!(heard.next(), News::Moved(layout(None)));
+        assert_eq!(fake.calls(), ["tidy", "detach"]);
+    }
+
+    #[test]
+    fn every_hold_has_to_be_dropped() {
+        let fake = Fake::default();
+        let (display, heard) = started(&fake, LONG);
+        let (first, second) = (display.hold().unwrap(), display.hold().unwrap());
+        display.want(SQUARE, None);
+        drop(first);
+        heard.nothing_more();
+        drop(second);
+        heard.next();
+        assert_eq!(heard.next(), News::Extra(shown(1920)));
+    }
+
+    #[test]
+    fn a_hold_that_is_not_answered_in_time_is_none() {
+        let fake = Fake::default();
+        let (release, gate) = channel();
+        fake.desk().gate = Some(gate);
+        let (display, heard) = timed(
+            &fake,
+            Times {
+                hold: SHORT,
+                ..retrying()
+            },
+        );
+        heard.next();
+        display.want(SQUARE, None);
+        eventually("attaching", || fake.calls().len() == 2);
+        assert!(display.hold().is_err());
+        release.send(()).unwrap();
+        heard.next();
+        assert_eq!(heard.next(), News::Extra(shown(1920)));
+        // Nothing is held: the next wish is followed.
+        display.want(WIDE, None);
+        heard.next();
+        assert_eq!(heard.next(), News::Gone);
+    }
+
+    #[test]
+    fn closing_while_held_leaves_the_screens_alone_until_the_hold_goes() {
+        let fake = Fake::default();
+        let (display, _heard) = showing(&fake, LONG);
+        let hold = display.hold().unwrap();
+        let other = display.clone();
+        let closing = std::thread::spawn(move || other.close());
+        sleep(Duration::from_millis(200));
+        assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+        drop(hold);
+        closing.join().unwrap();
         assert_eq!(fake.calls(), ["detach"]);
     }
 

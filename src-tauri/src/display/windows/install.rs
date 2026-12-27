@@ -255,8 +255,10 @@ fn settle(was: &Snapshot, marker: &Marker) -> Result<(), Problem> {
         if let Err(why) = config::detach() {
             note(why);
         }
-    } else {
+    } else if listed.is_ok() {
         note("ほかの機器があるので、仮想モニターは外しません");
+    } else {
+        note("機器を調べられないので、仮想モニターは外しません");
     }
     if !config::as_before(&was.screens) {
         config::restore(was, only_ours).map_err(|why| {
