@@ -13,6 +13,7 @@ import {
   encodeScroll,
   encodeShortcut,
   encodeTouch,
+  encodeView,
   isPing,
   PenPhase,
   TouchPhase,
@@ -173,5 +174,13 @@ describe('setting up the video', () => {
   it('writes an answer and a request to start over', () => {
     expect(JSON.parse(encodeAnswer(3, 'v=0\r\n'))).toEqual({ type: 'answer', id: 3, sdp: 'v=0\r\n' });
     expect(JSON.parse(RETRY)).toEqual({ type: 'retry' });
+  });
+
+  it('says how large the screen is, in whole pixels', () => {
+    expect(JSON.parse(encodeView(1024.4, 767.6))).toEqual({
+      type: 'view',
+      width: 1024,
+      height: 768,
+    });
   });
 });

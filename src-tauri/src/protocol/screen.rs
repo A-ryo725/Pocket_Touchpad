@@ -14,13 +14,25 @@ pub enum FromTablet {
     Answer { id: u32, sdp: String },
     /// The video has broken off.
     Retry,
+    /// How large its screen is, in CSS pixels.
+    View { width: u32, height: u32 },
 }
+
+/// What a side of a tablet's screen can be.
+const SIDES: std::ops::RangeInclusive<u32> = 1..=16384;
 
 pub fn parse(text: &str) -> Option<FromTablet> {
     if text.len() > MAX_BYTES {
         return None;
     }
-    serde_json::from_str(text).ok()
+    match serde_json::from_str(text).ok()? {
+        FromTablet::View { width, height }
+            if !(SIDES.contains(&width) && SIDES.contains(&height)) =>
+        {
+            None
+        }
+        said => Some(said),
+    }
 }
 
 pub fn offer(id: u32, sdp: &str) -> String {
@@ -42,6 +54,23 @@ mod tests {
         let text = r#"{"type":"answer","id":3,"sdp":"v=0"}"#;
         assert_eq!(parse(text), Some(answer));
         assert_eq!(parse(r#"{"type":"retry"}"#), Some(FromTablet::Retry));
+    }
+
+    #[test]
+    fn reads_the_size_of_the_tablet() {
+        let view =
+            |w: &str, h: &str| parse(&format!(r#"{{"type":"view","width":{w},"height":{h}}}"#));
+        let of = |width, height| Some(FromTablet::View { width, height });
+        assert_eq!(view("1024", "768"), of(1024, 768));
+        assert_eq!(view("1", "16384"), of(1, 16384));
+        for (w, h) in [
+            ("0", "768"),
+            ("1024", "16385"),
+            ("-1", "768"),
+            ("1.5", "768"),
+        ] {
+            assert_eq!(view(w, h), None, "{w} {h}");
+        }
     }
 
     #[test]

@@ -207,7 +207,7 @@ WebSocketのBinary Frame（`ArrayBuffer`）を使用し、パースコストと�
 | `0x06` | ショートカット実行 | `shortcutId: uint16` (2B) | **3 Bytes** |
 | `0x07` | 設定・UIレイアウト同期（PC → スマホ） | 低頻度（接続時・PC側設定変更時のみJSON制御フレームで片方向プッシュ同期：ショートカット一覧、ボタン/バー表示ON/OFF、振動ON/OFF、横払いで戻る・進むのON/OFF、ピンチで拡大・縮小のON/OFF（`pinchZoom`）、割当のあるジェスチャー番号（`gestures`）、手のひらの誤反応対策（`palmRejection`: `auto`/`on`/`off`）、入力の一時停止中かどうか（`paused`）、使い方（`mode`: `touchpad`/`pen`/`monitor`、F-43）、PCの画面を映してよいか（`screen`）、メイン画面の幅÷高さ（`screenAspect`）等） | 可変（操作経路とは分離） |
 | `0x08` | ペン（F-41） | `phase: uint8` (0:離れた, 1:浮いている, 2:触れている), `x: uint16`, `y: uint16` ※枠の左上が0、右下が65535, `pressure: uint16` ※触れているときは1〜1024、それ以外は0。範囲外の値は不正なフレーム。使い方が「ペンタブ」と「サブモニター」のときだけ受け付ける | **8 Bytes** |
-| `0x09` | PC画面の映像の準備（F-42） | WebSocketのテキスト（JSON、64KBまで）。PC → タブレット: `{"type":"offer","id":n,"sdp":"…"}`。タブレット → PC: `{"type":"answer","id":n,"sdp":"…"}`、映像が切れたとき `{"type":"retry"}`。`id` が今のものと違う `answer` は捨てる。映像そのものは同じネットワークのUDPでWebRTC（H.264、DTLS-SRTPで暗号化）として送り、外部のSTUN/TURNは使わない | 可変（操作経路とは分離） |
+| `0x09` | PC画面の映像の準備（F-42） | WebSocketのテキスト（JSON、64KBまで）。PC → タブレット: `{"type":"offer","id":n,"sdp":"…"}`。タブレット → PC: `{"type":"answer","id":n,"sdp":"…"}`、映像が切れたとき `{"type":"retry"}`、画面の大きさを知らせる `{"type":"view","width":w,"height":h}`（CSS px の整数。接続のたびに1回送る。1〜16384の外は捨てる）。`id` が今のものと違う `answer` は捨てる。映像そのものは同じネットワークのUDPでWebRTC（H.264、DTLS-SRTPで暗号化）として送り、外部のSTUN/TURNは使わない | 可変（操作経路とは分離） |
 | `0x0A` | タッチ（F-46） | `id: uint8` (0〜9、指ごと), `phase: uint8` (0:離れた, 1:触れた, 2:動いた, 3:取り消し), `x: uint16`, `y: uint16` ※映像の左上が0、右下が65535。範囲外の値は不正なフレーム。使い方が「サブモニター」のときだけ受け付ける | **7 Bytes** |
 
 ### 6.2 低遅延のための重要実装要件
