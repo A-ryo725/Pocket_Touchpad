@@ -12,8 +12,10 @@ import {
   encodeMove,
   encodeScroll,
   encodeShortcut,
+  encodeTouch,
   isPing,
   PenPhase,
+  TouchPhase,
   parseConfig,
   parseOffer,
 } from './protocol';
@@ -73,6 +75,20 @@ describe('binary frames', () => {
       0x08, 2, 0x34, 0x12, 0xff, 0xff, 0x00, 0x04,
     ]);
     expect([...new Uint8Array(encodePen(PenPhase.Leave, 0, 1, 0))]).toEqual([8, 0, 0, 0, 1, 0, 0, 0]);
+  });
+
+  it('encodes a touch in 7 bytes, as the PC reads them', () => {
+    expect(bytes(encodeTouch(9, TouchPhase.Down, 0x1234, 65535))).toEqual([
+      0x0a, 9, 1, 0x34, 0x12, 0xff, 0xff,
+    ]);
+  });
+
+  it('numbers the phases of a touch and keeps the u16 limits', () => {
+    const all = [TouchPhase.Up, TouchPhase.Down, TouchPhase.Move, TouchPhase.Cancel];
+    expect(all.map((phase) => bytes(encodeTouch(0, phase, 0, 65535)))).toEqual(
+      [0, 1, 2, 3].map((phase) => [0x0a, 0, phase, 0, 0, 0xff, 0xff]),
+    );
+    expect(bytes(encodeTouch(0, TouchPhase.Up, 65535, 0))).toEqual([0x0a, 0, 0, 0xff, 0xff, 0, 0]);
   });
 
   it('recognises only 5 byte ping frames', () => {

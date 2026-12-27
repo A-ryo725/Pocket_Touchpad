@@ -400,6 +400,8 @@ impl InputEngine {
             ClientEvent::Pinch { value } => self.zoom_by(value, now),
             ClientEvent::Gesture { gesture } => self.gesture(gesture),
             ClientEvent::Pong { .. } => {}
+            // Not injected yet.
+            ClientEvent::Touch(_) => {}
         }
         None
     }

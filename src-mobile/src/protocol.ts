@@ -29,6 +29,14 @@ export const enum PenPhase {
   Contact,
 }
 
+/** What a finger on the screen does; `Cancel` takes the touch back. */
+export const enum TouchPhase {
+  Up,
+  Down,
+  Move,
+  Cancel,
+}
+
 const MOVE = 0x01;
 const BUTTON = 0x02;
 const SCROLL = 0x03;
@@ -36,6 +44,7 @@ const GESTURE = 0x04;
 const PING = 0x05;
 const SHORTCUT = 0x06;
 const PEN = 0x08;
+const TOUCH = 0x0a;
 
 function motion(type: number, dx: number, dy: number): ArrayBuffer {
   const view = new DataView(new ArrayBuffer(5));
@@ -89,6 +98,17 @@ export function encodePen(phase: PenPhase, x: number, y: number, pressure: numbe
   view.setUint16(2, x, true);
   view.setUint16(4, y, true);
   view.setUint16(6, pressure, true);
+  return view.buffer;
+}
+
+/** `id` is the finger, 0 to 9; `x` and `y` are 0 to 65535. */
+export function encodeTouch(id: number, phase: TouchPhase, x: number, y: number): ArrayBuffer {
+  const view = new DataView(new ArrayBuffer(7));
+  view.setUint8(0, TOUCH);
+  view.setUint8(1, id);
+  view.setUint8(2, phase);
+  view.setUint16(3, x, true);
+  view.setUint16(5, y, true);
   return view.buffer;
 }
 
