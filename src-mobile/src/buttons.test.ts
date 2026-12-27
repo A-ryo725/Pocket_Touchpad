@@ -114,6 +114,30 @@ describe('ButtonArbiter', () => {
     expect(sent).toEqual([[Left, Down]]);
   });
 
+  it('lets go of every held button once, and forgets who held it', () => {
+    arbiter.set('pad', Left, Down);
+    arbiter.set('zone', Left, Down);
+    arbiter.set('zone', Right, Down);
+    // Let go already, so nothing is said of it.
+    arbiter.set('pad', Button.Middle, Down);
+    arbiter.set('pad', Button.Middle, Up);
+    sent = [];
+    arbiter.releaseAll();
+    expect(sent).toEqual([
+      [Left, Up],
+      [Right, Up],
+    ]);
+    sent = [];
+    // The fingers lift later, and the next press is a new one.
+    arbiter.set('pad', Left, Up);
+    arbiter.set('zone', Left, Up);
+    arbiter.set('zone', Right, Up);
+    arbiter.releaseAll();
+    expect(sent).toEqual([]);
+    arbiter.set('pad', Left, Down);
+    expect(sent).toEqual([[Left, Down]]);
+  });
+
   it('does not remember a press that could not be sent', () => {
     connected = false;
     arbiter.set('zone', Left, Down);

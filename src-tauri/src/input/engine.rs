@@ -466,7 +466,8 @@ impl InputEngine {
         // mode, and is dropped. Not all that was sent before is caught so: a pen
         // tablet and a second monitor both take a pen, and whatever arrives
         // after a pause that has ended is taken. The phone follows those with a
-        // Leave and Cancels once it hears of the change, lifting what they press.
+        // Leave, Cancels and Ups once it hears of the change, lifting what they
+        // press.
         let wanted = match event {
             ClientEvent::Pen(_) => self.mode != Mode::Touchpad,
             ClientEvent::Touch(_) => self.mode == Mode::Monitor,

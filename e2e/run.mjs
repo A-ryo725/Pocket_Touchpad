@@ -144,6 +144,22 @@ async function newContext(browser, size = { width: 390, height: 760 }) {
     window.vibrations = 0;
     navigator.vibrate = () => ++window.vibrations > 0;
   });
+  // Lets a step keep the PC's word from the page for a while, so that what the
+  // page sends meanwhile is as sent before it heard. Pings are not text.
+  await context.addInitScript(() => {
+    window.held = null;
+    window.WebSocket = class extends WebSocket {
+      set onmessage(handle) {
+        super.onmessage =
+          handle &&
+          ((event) => {
+            if (typeof event.data !== 'string') return handle(event);
+            if (window.held) window.held.push({ text: event.data, hear: () => handle(event) });
+            else handle(event);
+          });
+      }
+    };
+  });
   return context;
 }
 
@@ -215,6 +231,27 @@ async function openPhone(context, url) {
         once: true,
       }),
     );
+  /** Keeps what the PC says from the page, until `letThrough`. */
+  phone.holdBack = () => page.evaluate(() => (window.held = []));
+  phone.letThrough = () =>
+    page.evaluate(() => {
+      const waiting = window.held;
+      window.held = null;
+      for (const { hear } of waiting) hear();
+    });
+  /** Has dev_server do something, and waits for the config that is held back. */
+  phone.tellUnheard = async (server, command) => {
+    const configs = () =>
+      page.evaluate(
+        () => window.held.filter(({ text }) => text.includes('"type":"config"')).length,
+      );
+    const before = await configs();
+    server.tell(command);
+    for (let waited = 0; (await configs()) === before; waited += 10) {
+      assert.ok(waited < WAIT_MS, `no config after ${command}`);
+      await sleep(10);
+    }
+  };
   phone.status = (text) =>
     page.waitForFunction(
       (wanted) => document.getElementById('status').textContent === wanted,
@@ -604,6 +641,36 @@ async function main(browser, binary, host) {
     assert.deepEqual(await settle(pressed), ['button left down', 'button left up']);
     assert.equal(phone.sockets.length, 1, 'the connection was not reopened');
   });
+
+  await step(
+    'a button pressed before the phone hears of a pause and resume is let go once it does',
+    async () => {
+      const button = await phone.center('#zone [data-button=left]');
+      for (const press of [() => phone.start(button), () => phone.tapAndHold(pad)]) {
+        const since = server.mark();
+        await phone.holdBack();
+        await phone.tellUnheard(server, 'pause');
+        await phone.tellUnheard(server, 'resume');
+        // The PC takes it; the phone has yet to hear that it let go of everything.
+        await press();
+        await server.wait(since, 'button left down');
+        // The finger is still down, so only the news can let go.
+        await sleep(300);
+        assert.deepEqual(server.since(since), ['button left down']);
+        await phone.letThrough();
+        await server.wait(since, 'button left up', 'the release on hearing of the pause');
+        // Lifting now says nothing, as the phone has forgotten the press.
+        await phone.end();
+        await sleep(100);
+        assert.deepEqual(server.since(since), ['button left down', 'button left up']);
+      }
+      const again = server.mark();
+      await phone.tap(pad);
+      await server.wait(again, 'button left up');
+      assert.deepEqual(await settle(again), ['button left down', 'button left up']);
+      assert.deepEqual(phone.errors, []);
+    },
+  );
 
   await step('reload reconnects', async (from) => {
     const sockets = phone.sockets.length;
@@ -1121,26 +1188,6 @@ async function main(browser, binary, host) {
           video.requestVideoFrameCallback(() => video.requestVideoFrameCallback(() => resolve()));
         }),
     );
-  /** Has dev_server do something, and keeps the config it sends from the page. */
-  async function tellUnheard(command) {
-    const configs = () =>
-      monitor.page.evaluate(
-        () => window.held.filter(({ text }) => text.includes('"type":"config"')).length,
-      );
-    const before = await configs();
-    second.tell(command);
-    for (let waited = 0; (await configs()) === before; waited += 10) {
-      assert.ok(waited < WAIT_MS, `no config after ${command}`);
-      await sleep(10);
-    }
-  }
-  const holdBack = () => monitor.page.evaluate(() => (window.held = []));
-  const letThrough = () =>
-    monitor.page.evaluate(() => {
-      const waiting = window.held;
-      window.held = null;
-      for (const { hear } of waiting) hear();
-    });
   /** After the pen left, longer than several repeats of a contact still held. */
   async function stayedAway(left) {
     await sleep(150);
@@ -1153,22 +1200,6 @@ async function main(browser, binary, host) {
     async (from) => {
       const size = { width: 1180, height: 820 };
       const context = await newContext(browser, size);
-      // Lets a step keep the PC's word from the page for a while, so that what the
-      // page sends meanwhile is as sent before it heard. Pings are not text.
-      await context.addInitScript(() => {
-        window.held = null;
-        window.WebSocket = class extends WebSocket {
-          set onmessage(handle) {
-            super.onmessage =
-              handle &&
-              ((event) => {
-                if (typeof event.data !== 'string') return handle(event);
-                if (window.held) window.held.push({ text: event.data, hear: () => handle(event) });
-                else handle(event);
-              });
-          }
-        };
-      });
       monitor = await openPhone(context, second.url);
       await monitor.status('');
       await monitor.page.locator('#bar button').first().waitFor();
@@ -1392,15 +1423,15 @@ async function main(browser, binary, host) {
     'what lands before the phone hears of a pause and resume is let go once it does',
     async (from, [x, y]) => {
       const pen = penOf(monitor);
-      await holdBack();
-      await tellUnheard('pause');
-      await tellUnheard('resume');
+      await monitor.holdBack();
+      await monitor.tellUnheard(second, 'pause');
+      await monitor.tellUnheard(second, 'resume');
       // The PC takes these; the phone has yet to hear that it let go of everything.
       await pen('mousePressed', [x, y], 0.5);
       await monitor.start([x - 300, y, 1]);
       await second.wait(from, (text) => text.startsWith('pen contact '));
       await second.wait(from, touchLine(0, 'down'));
-      await letThrough();
+      await monitor.letThrough();
       const left = await second.wait(from, 'pen leave');
       await second.wait(from, touchLine(0, 'cancel'));
       // Lifting now says nothing, as the phone has forgotten both.
@@ -1418,11 +1449,11 @@ async function main(browser, binary, host) {
       // To a pen tablet and back: both take a pen, so the PC takes the late one.
       for (const mode of ['pen', 'monitor']) {
         const since = second.mark();
-        await holdBack();
-        await tellUnheard(`mode ${mode}`);
+        await monitor.holdBack();
+        await monitor.tellUnheard(second, `mode ${mode}`);
         await pen('mousePressed', [x, y], 0.5);
         await second.wait(since, (text) => text.startsWith('pen contact '));
-        await letThrough();
+        await monitor.letThrough();
         const left = await second.wait(since, 'pen leave', `the pen to leave as ${mode}`);
         await pen('mouseReleased', [x, y]);
         await stayedAway(left);
