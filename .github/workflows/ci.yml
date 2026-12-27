@@ -242,8 +242,9 @@ jobs:
           Same-Screens 'after the removal' $before $after
           Helper '--remove-display' 0
           Finish
-      # Saying no is the one path a person can take at any time. With the trust
-      # taken back, and nobody to answer, Windows refuses as a person would.
+      # Saying no is a path anyone can take. With the trust taken back, Windows
+      # asks, and the step answers "Don't Install" as a person would. Twice, as
+      # after a refusal it has to be possible to try again.
       - name: Take back everything when the publisher is refused
         if: ${{ !cancelled() }}
         timeout-minutes: 5
@@ -254,9 +255,11 @@ jobs:
             Where-Object Subject -match 'SignPath Foundation' |
             ForEach-Object { Remove-Item $_.PSPath; Write-Host "no longer trusted: $($_.Subject)" }
           $before = Screens 'before'
-          Helper '--install-display' 14
-          Expect-Nothing 'after the refusal'
-          Same-Screens 'after the refusal' $before (Screens 'after the refusal')
+          foreach ($time in 'the first refusal', 'the second refusal') {
+            Helper '--install-display' 14 -RefusePrompt
+            Expect-Nothing "after $time"
+            Same-Screens "after $time" $before (Screens "after $time")
+          }
           Finish
       - name: What Windows noted about the driver
         if: ${{ !cancelled() }}

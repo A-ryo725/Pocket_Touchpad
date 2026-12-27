@@ -17,13 +17,39 @@ function Finish {
   if ($script:failed) { throw "failed: $($script:failed -join '; ')" }
 }
 
+# Stands in for a person who says no when Windows asks about the publisher, on
+# this disposable machine. It only ever refuses: nothing here, and nothing in
+# PocketPad, can accept that prompt.
+function Press-Refusal {
+  Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+  $element = [System.Windows.Automation.AutomationElement]
+  $scope = [System.Windows.Automation.TreeScope]
+  $title = [System.Windows.Automation.PropertyCondition]::new($element::NameProperty, 'Windows Security')
+  $inside = @()
+  $until = (Get-Date).AddSeconds(90)
+  while ((Get-Date) -lt $until) {
+    Start-Sleep -Seconds 1
+    $window = $element::RootElement.FindFirst($scope::Children, $title)
+    if (-not $window) { continue }
+    $inside = @($window.FindAll($scope::Descendants, [System.Windows.Automation.Condition]::TrueCondition))
+    $button = $inside | Where-Object { $_.Current.Name -match '^Don.t Install$' } | Select-Object -First 1
+    if (-not $button) { continue }
+    $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Write-Host "pressed '$($button.Current.Name)' on the Windows Security prompt"
+    return $true
+  }
+  $inside | ForEach-Object { Write-Host "  in the prompt: $($_.Current.ControlType.ProgrammaticName) $($_.Current.Name)" }
+  $false
+}
+
 # The exe has no console, so it is waited for and its errors go to a file.
-function Helper($flag, $expected) {
+function Helper($flag, $expected, [switch] $RefusePrompt) {
   Write-Host "===== PocketPad.exe $flag ====="
   $errors = "$env:RUNNER_TEMP\helper.txt"
   $process = Start-Process $exe $flag -PassThru -RedirectStandardError $errors
   # Without the handle there is no exit code to read later.
   $null = $process.Handle
+  if ($RefusePrompt) { Check 'Windows asked about the publisher' (Press-Refusal) }
   if (-not $process.WaitForExit(120000)) {
     Write-Host 'Still running after 120 s. Windows with a title now:'
     Get-Process | Where-Object MainWindowTitle |
