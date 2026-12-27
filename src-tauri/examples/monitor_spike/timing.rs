@@ -16,6 +16,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::StationsAndDesktops::{
     CreateDesktopW, GetThreadDesktop, SwitchDesktop, DESKTOP_CONTROL_FLAGS,
 };
+use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetCapture, GetKeyState, ReleaseCapture, SendInput, SetCapture, INPUT,
@@ -512,16 +513,24 @@ pub fn latency() -> Outcome {
         table.add("3 UP from pen_leave", after(&events, "UP", up));
     }
     table.print("control: pen");
-
-    side_effects(&mut *backend);
     Ok(())
 }
 
-/// Sends a frame, and with `again` follows one that holds a Down at once by the
-/// same contacts as Moves.
-fn send(backend: &mut dyn InputBackend, again: bool, contacts: &[Contact]) {
+/// Waits without giving up the processor, so that the wait is exact.
+fn spin(from: Instant, milliseconds: u64) {
+    while from.elapsed() < Duration::from_millis(milliseconds) {
+        std::hint::spin_loop();
+    }
+}
+
+/// Sends a frame, and with `again` follows one that holds a Down, that long
+/// after it, by the same contacts as Moves.
+fn send(backend: &mut dyn InputBackend, again: Option<u64>, contacts: &[Contact]) {
+    let sent = Instant::now();
     say(backend, contacts);
-    if again && contacts.iter().any(|c| c.phase == TouchPhase::Down) {
+    let holds_a_down = contacts.iter().any(|c| c.phase == TouchPhase::Down);
+    if let (Some(wait), true) = (again, holds_a_down) {
+        spin(sent, wait);
         let moved: Vec<Contact> = contacts
             .iter()
             .map(|&c| Contact {
@@ -533,7 +542,7 @@ fn send(backend: &mut dyn InputBackend, again: bool, contacts: &[Contact]) {
     }
 }
 
-fn gesture(backend: &mut dyn InputBackend, again: bool, name: &str) {
+fn gesture(backend: &mut dyn InputBackend, again: Option<u64>, name: &str) {
     use TouchPhase::{Down, Move, Up};
     let tap = |backend: &mut dyn InputBackend| {
         send(backend, again, &[contact(0, 300, Down)]);
@@ -612,7 +621,11 @@ fn side_effects(backend: &mut dyn InputBackend) {
         "drag",
         "pinch",
     ] {
-        for (label, again) in [("(a) as now", false), ("(b) Move at once", true)] {
+        for (label, again) in [
+            ("as now", None),
+            ("Move 10 ms after Down", Some(10)),
+            ("Move 20 ms after Down", Some(20)),
+        ] {
             let mut results: BTreeMap<String, usize> = BTreeMap::new();
             for _ in 0..3 {
                 ms(700);
@@ -643,4 +656,94 @@ fn side_effects(backend: &mut dyn InputBackend) {
             }
         }
     }
+}
+
+/// How soon after the Down does another frame have to come to let it through?
+pub fn gaps() -> Outcome {
+    use TouchPhase::{Down, Move, Up};
+    open()?;
+    let mut backend = platform_backend();
+    let waits: [Option<u64>; 14] = [
+        Some(0),
+        Some(1),
+        Some(2),
+        Some(4),
+        Some(6),
+        Some(8),
+        Some(10),
+        Some(12),
+        Some(14),
+        Some(16),
+        Some(18),
+        Some(20),
+        Some(30),
+        None,
+    ];
+    for wait in waits {
+        let mut table = Table::default();
+        let mut through = 0;
+        for repeat in 0..30u64 {
+            // Not in step with any clock of Windows'.
+            ms(30 + repeat % 17);
+            take();
+            let down = Instant::now();
+            say(&mut *backend, &[contact(0, 300, Down)]);
+            match wait {
+                Some(wait) => spin(down, wait),
+                None => {
+                    // SAFETY: only reads a value.
+                    let tick = unsafe { GetTickCount() };
+                    // SAFETY: the same.
+                    while unsafe { GetTickCount() } == tick {
+                        std::hint::spin_loop();
+                    }
+                }
+            }
+            let second = Instant::now();
+            say(&mut *backend, &[contact(0, 300, Move)]);
+            spin(down, 100);
+            say(&mut *backend, &[contact(0, 300, Up)]);
+            ms(100);
+            let events = take();
+            let late = after(&events, "DOWN", down);
+            let gap = second.duration_since(down).as_secs_f64() * 1000.0;
+            if late.is_some_and(|late| late < gap + 5.0) {
+                through += 1;
+            }
+            table.add("1 wait before the second frame", Some(gap));
+            table.add("2 DOWN from the Down frame", late);
+        }
+        let label = match wait {
+            Some(wait) => format!("second frame after {wait} ms"),
+            None => "second frame when GetTickCount changes".to_string(),
+        };
+        table.print(&label);
+        println!("  {label} | let through by the second frame: {through} of 30");
+    }
+
+    let mut table = Table::default();
+    for _ in 0..30 {
+        take();
+        say(&mut *backend, &[contact(0, 300, Down)]);
+        ms(40);
+        say(&mut *backend, &[contact(0, 300, Move)]);
+        ms(40);
+        let second = Instant::now();
+        say(
+            &mut *backend,
+            &[contact(0, 300, Move), contact(1, 500, Down)],
+        );
+        ms(100);
+        let events = take();
+        table.add(
+            "DOWN of a finger that joins a resting one",
+            after(&events, "DOWN", second),
+        );
+        backend.touch_cancel();
+        ms(100);
+    }
+    table.print("second finger");
+
+    side_effects(&mut *backend);
+    Ok(())
 }
