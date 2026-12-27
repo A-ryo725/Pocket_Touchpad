@@ -111,6 +111,8 @@ pub enum Navigation {
 pub struct Said {
     pub pen: bool,
     pub touch: bool,
+    /// A finger went down where none was touching.
+    pub first_touch: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -253,12 +255,14 @@ impl Device {
         if count == 0 {
             return;
         }
+        let first = !self.touching() && changed.is_some_and(|c| c.phase == TouchPhase::Down);
         if self.backend.touch(&contacts[..count]).is_err() {
             // The backend has let go of them all.
             self.touches = [None; MAX_TOUCHES];
             return;
         }
         self.said.touch = true;
+        self.said.first_touch |= first;
         if let Some(contact) = changed {
             let gone = matches!(contact.phase, TouchPhase::Up | TouchPhase::Cancel);
             self.touches[usize::from(contact.id)] = (!gone).then_some((contact.x, contact.y));
@@ -2117,6 +2121,30 @@ mod tests {
     }
 
     #[test]
+    fn a_finger_going_down_where_none_was_is_the_first() {
+        let mut rig = Rig::new(mode_settings(Mode::Monitor));
+        let first = |rig: &mut Rig, event| {
+            rig.send(event);
+            rig.engine.said().first_touch
+        };
+        assert!(first(&mut rig, touch(3, Down, 10)));
+        assert!(!first(&mut rig, touch(3, Moving, 20)));
+        // Taken for a move, its lift having been lost.
+        assert!(!first(&mut rig, touch(3, Down, 20)));
+        assert!(!first(&mut rig, touch(0, Down, 30)), "it joins one");
+        assert!(!first(&mut rig, touch(3, Up, 20)));
+        assert!(!first(&mut rig, touch(3, Down, 20)), "one is still there");
+        for end in [touch(3, Up, 20), touch(0, Cancel, 30)] {
+            assert!(!first(&mut rig, end));
+        }
+        assert!(first(&mut rig, touch(0, Down, 30)), "none was left");
+
+        rig.send(touch(0, Up, 30));
+        rig.rec.0.lock().unwrap().touch_refused = true;
+        assert!(!first(&mut rig, touch(0, Down, 30)), "not injected");
+    }
+
+    #[test]
     fn only_what_the_os_was_told_counts_as_said() {
         let mut rig = Rig::new(mode_settings(Mode::Monitor));
         let said = |rig: &mut Rig, event| {
@@ -2133,7 +2161,12 @@ mod tests {
             ..nothing
         };
         let drawing = ClientEvent::Pen(sample(PenPhase::Contact, 1));
-        assert_eq!(said(&mut rig, touch(1, Down, 10)), fingers);
+        let first = Said {
+            first_touch: true,
+            ..fingers
+        };
+        assert_eq!(said(&mut rig, touch(1, Down, 10)), first);
+        assert_eq!(said(&mut rig, touch(1, Moving, 10)), fingers);
         // Not down, so nothing is told however much it moves.
         assert_eq!(said(&mut rig, touch(0, Moving, 10)), nothing);
         assert_eq!(said(&mut rig, drawing), pen);

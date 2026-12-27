@@ -28,6 +28,9 @@ pub struct Timing {
     /// How often a pen or a finger that is there is said again: Windows takes
     /// one it has not heard of for a while to be gone.
     pub pointer_refresh: Duration,
+    /// Windows holds back the down of a first finger until a frame comes at
+    /// least 8 ms after it, so the finger is said once more this soon.
+    pub first_touch_repeat: Duration,
     /// The least between two attempts to show the screen.
     pub screen_restart: Duration,
 }
@@ -39,6 +42,7 @@ impl Default for Timing {
             idle_timeout: Duration::from_secs(2),
             release_retry: Duration::from_millis(200),
             pointer_refresh: Duration::from_millis(40),
+            first_touch_repeat: Duration::from_millis(10),
             screen_restart: Duration::from_secs(1),
         }
     }
@@ -660,6 +664,7 @@ mod tests {
         assert_eq!(timing.idle_timeout, Duration::from_secs(2));
         assert_eq!(timing.release_retry, Duration::from_millis(200));
         assert_eq!(timing.pointer_refresh, Duration::from_millis(40));
+        assert_eq!(timing.first_touch_repeat, Duration::from_millis(10));
     }
 
     #[test]
