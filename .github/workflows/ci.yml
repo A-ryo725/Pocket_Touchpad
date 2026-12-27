@@ -329,7 +329,7 @@ jobs:
           public static extern int ChangeDisplaySettingsExW(string name, byte[] mode, System.IntPtr window, int flags, System.IntPtr param);
           '@
             # The current DEVMODEW (220 bytes, dmSize at 68) with another dmPosition.
-            function Move($x, $y) {
+            function Place-Screen($x, $y) {
               $mode = [byte[]]::new(220)
               [BitConverter]::GetBytes([uint16]220).CopyTo($mode, 68)
               $read = [Trial.Screens]::EnumDisplaySettingsW($name, -1, $mode)
@@ -340,11 +340,12 @@ jobs:
               Start-Sleep 2
               Spike status
             }
-            Move -1440 0
+            Spike probe
+            Place-Screen -1440 0
             Spike touch
             Spike pen
             # Above as well as left, so that both numbers of the corner are negative.
-            Move -1440 -200
+            Place-Screen -1440 -200
             Spike touch
             Spike pen
           }

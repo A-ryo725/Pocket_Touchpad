@@ -3,7 +3,7 @@
 //! runs it to read.
 //!
 //!     monitor_spike install | uninstall      as administrator
-//!     monitor_spike status | attach | detach | touch | pen
+//!     monitor_spike status | attach | detach | touch | pen | probe
 
 #[cfg(windows)]
 mod devices;
@@ -43,13 +43,16 @@ fn main() {
         ["detach"] => screens::detach,
         ["touch"] if aware.is_ok() => touch::touch,
         ["pen"] if aware.is_ok() => pen::pen,
+        ["probe"] => touch::probe,
         ["touch" | "pen"] => || {
             Err(report::Failure::refused(
                 "位置がずれるおそれがあるので、touch と pen はしません。",
             ))
         },
         _ => {
-            println!("使い方: monitor_spike <install|uninstall|status|attach|detach|touch|pen>");
+            println!(
+                "使い方: monitor_spike <install|uninstall|status|attach|detach|touch|pen|probe>"
+            );
             println!("  install と uninstall は、管理者のターミナルで実行します。");
             std::process::exit(2);
         }

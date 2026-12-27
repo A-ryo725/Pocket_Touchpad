@@ -9,8 +9,9 @@ use windows::Win32::UI::Controls::{
     POINTER_FEEDBACK_DEFAULT, POINTER_TYPE_INFO, POINTER_TYPE_INFO_0,
 };
 use windows::Win32::UI::Input::Pointer::{
-    InjectSyntheticPointerInput, POINTER_FLAGS, POINTER_FLAG_DOWN, POINTER_FLAG_INCONTACT,
-    POINTER_FLAG_INRANGE, POINTER_FLAG_UP, POINTER_INFO, POINTER_TOUCH_INFO,
+    InjectSyntheticPointerInput, POINTER_FLAGS, POINTER_FLAG_CANCELED, POINTER_FLAG_DOWN,
+    POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE, POINTER_FLAG_UP, POINTER_FLAG_UPDATE,
+    POINTER_INFO, POINTER_TOUCH_INFO,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetSystemMetrics, PT_TOUCH, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
@@ -99,5 +100,124 @@ pub fn touch() -> Outcome {
         }
         sleep(Duration::from_millis(840));
     }
+    Ok(())
+}
+
+/// `probe`: what Windows takes of the frames PocketPad would send it. Nothing
+/// here fails the run; each answer is printed to be read.
+pub fn probe() -> Outcome {
+    const DOWN: POINTER_FLAGS =
+        POINTER_FLAGS(POINTER_FLAG_DOWN.0 | POINTER_FLAG_INRANGE.0 | POINTER_FLAG_INCONTACT.0);
+    const MOVE: POINTER_FLAGS =
+        POINTER_FLAGS(POINTER_FLAG_UPDATE.0 | POINTER_FLAG_INRANGE.0 | POINTER_FLAG_INCONTACT.0);
+    const UP: POINTER_FLAGS = POINTER_FLAG_UP;
+    const CANCEL: POINTER_FLAGS = POINTER_FLAGS(POINTER_FLAG_UP.0 | POINTER_FLAG_CANCELED.0);
+
+    fn contact(id: u32, x: i32, y: i32, flags: POINTER_FLAGS) -> POINTER_TYPE_INFO {
+        let touch = POINTER_TOUCH_INFO {
+            pointerInfo: POINTER_INFO {
+                pointerType: PT_TOUCH,
+                pointerId: id,
+                pointerFlags: flags,
+                ptPixelLocation: POINT { x, y },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        POINTER_TYPE_INFO {
+            r#type: PT_TOUCH,
+            Anonymous: POINTER_TYPE_INFO_0 { touchInfo: touch },
+        }
+    }
+
+    // Each case is a gesture of its own, on a device of its own.
+    let case = |name: &str, frames: &[Vec<POINTER_TYPE_INFO>], pause: u64| -> Outcome {
+        // SAFETY: takes plain values.
+        let made = unsafe { CreateSyntheticPointerDevice(PT_TOUCH, 10, POINTER_FEEDBACK_DEFAULT) };
+        let device = Device(step("タッチの装置を作る", made)?);
+        for (number, frame) in frames.iter().enumerate() {
+            // SAFETY: the device is alive, and each union holds what `type` says.
+            if let Err(error) = unsafe { InjectSyntheticPointerInput(device.0, frame) } {
+                println!("PROBE {name}: {}番目のフレームで失敗 {error}", number + 1);
+                sleep(Duration::from_millis(500));
+                return Ok(());
+            }
+            if pause > 0 {
+                sleep(Duration::from_millis(pause));
+            }
+        }
+        println!("PROBE {name}: {}フレームすべて成功", frames.len());
+        sleep(Duration::from_millis(500));
+        Ok(())
+    };
+
+    let down = vec![contact(0, 200, 200, DOWN)];
+    let second = vec![contact(0, 200, 200, MOVE), contact(1, 400, 200, DOWN)];
+    case(
+        "同じ場所で離す（対照）",
+        &[down.clone(), vec![contact(0, 200, 200, UP)]],
+        20,
+    )?;
+    case(
+        "別の場所で離す",
+        &[down.clone(), vec![contact(0, 240, 260, UP)]],
+        20,
+    )?;
+    case(
+        "別の場所で取り消す",
+        &[down.clone(), vec![contact(0, 240, 260, CANCEL)]],
+        20,
+    )?;
+    case(
+        "2本のうち0を別の場所で離し、1は動く",
+        &[
+            down.clone(),
+            second.clone(),
+            vec![contact(0, 240, 260, UP), contact(1, 410, 200, MOVE)],
+            vec![contact(1, 420, 200, MOVE)],
+            vec![contact(1, 420, 200, UP)],
+        ],
+        20,
+    )?;
+    case(
+        "2本のうち1を取り消し、0は残る",
+        &[
+            down.clone(),
+            second.clone(),
+            vec![contact(0, 200, 200, MOVE), contact(1, 400, 200, CANCEL)],
+            vec![contact(0, 210, 200, MOVE)],
+            vec![contact(0, 210, 200, UP)],
+        ],
+        20,
+    )?;
+    let ten = |flags| -> Vec<_> {
+        (0..10)
+            .map(|id| contact(id, 100 + 60 * id as i32, 300, flags))
+            .collect()
+    };
+    // Fingers come down one after another, so each frame adds one.
+    let mut frames: Vec<Vec<_>> = (0..10usize)
+        .map(|count| {
+            let mut frame = ten(MOVE)[..=count].to_vec();
+            frame[count] = contact(count as u32, 100 + 60 * count as i32, 300, DOWN);
+            frame
+        })
+        .collect();
+    frames.push(ten(MOVE));
+    frames.push(ten(UP));
+    case("10本", &frames, 20)?;
+    let mut fast = vec![down.clone()];
+    fast.extend((0..500).map(|i| vec![contact(0, 200 + i % 100, 200, MOVE)]));
+    fast.push(vec![contact(0, 299, 200, UP)]);
+    case("間を空けずに500回動かす", &fast, 0)?;
+    let taps: Vec<_> = (0..50)
+        .flat_map(|_| [down.clone(), vec![contact(0, 200, 200, UP)]])
+        .collect();
+    case("間を空けずに50回タップ", &taps, 0)?;
+    case(
+        "触れたまま1秒何も送らずに動かす",
+        &[down.clone(), vec![contact(0, 210, 200, MOVE)]],
+        1000,
+    )?;
     Ok(())
 }
