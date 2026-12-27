@@ -3,6 +3,8 @@
 
 use std::io;
 use std::mem::size_of;
+use std::thread::sleep;
+use std::time::Duration;
 
 use windows::core::PCWSTR;
 use windows::Win32::Devices::Display::*;
@@ -11,8 +13,10 @@ use windows::Win32::Graphics::Gdi::{
     DISPLAYCONFIG_PATH_ACTIVE, DISPLAYCONFIG_PATH_MODE_IDX_INVALID,
 };
 
-use super::{devices, number};
-use crate::display::{changes, new_origin, Area, Kept, Rate, Setting, Signal};
+use super::{devices, note, number};
+use crate::display::{
+    changes, mending, new_origin, to_main, ways, Area, Kept, Mending, Rate, Setting, Signal, Way,
+};
 
 /// A configuration as Windows takes it back.
 #[derive(Clone)]
@@ -233,6 +237,55 @@ fn rate(of: DISPLAYCONFIG_RATIONAL) -> Rate {
     Rate(of.Numerator, of.Denominator)
 }
 
+/// The desktop as it was read, to put it back by.
+pub struct Snapshot {
+    pub config: Config,
+    pub screens: Vec<Active>,
+    /// The owner's monitors that were plugged in, on the desktop or not.
+    plugged: Vec<String>,
+}
+
+pub fn snapshot() -> io::Result<Snapshot> {
+    let (config, screens) = current()?;
+    Ok(Snapshot {
+        config,
+        screens,
+        plugged: plugged()?,
+    })
+}
+
+impl Snapshot {
+    /// Without the virtual screens that have gone since, which nothing can
+    /// bring back. If one of them was the main screen, another is now.
+    pub fn without_gone(mut self) -> Self {
+        let now = current().map(|(_, screens)| screens).unwrap_or_default();
+        self.screens = remaining(&self.screens, |was| {
+            !was.ours || now.iter().any(|screen| screen.monitor == was.monitor)
+        });
+        self
+    }
+}
+
+/// The paths that lead to a monitor which is there, in use or not.
+fn reachable() -> io::Result<Vec<DISPLAYCONFIG_PATH_INFO>> {
+    let mut every = query(QDC_ALL_PATHS)?.paths;
+    every.retain(|path| path.targetInfo.targetAvailable.as_bool());
+    Ok(every)
+}
+
+fn plugged() -> io::Result<Vec<String>> {
+    let mut found = Vec::new();
+    for path in reachable()? {
+        if !is_ours(path.targetInfo.adapterId)? {
+            found.push(monitor_path(&path));
+        }
+    }
+    // There is a path for each source that could feed a monitor.
+    found.sort();
+    found.dedup();
+    Ok(found)
+}
+
 fn owners(screens: &[Active]) -> Vec<Active> {
     screens
         .iter()
@@ -245,14 +298,15 @@ fn areas(screens: &[Active]) -> Vec<Area> {
     screens.iter().map(|screen| screen.setting.at).collect()
 }
 
-/// The owner's screens as they are to be once the virtual one is gone. If that
-/// was the main screen, another is now, and all have moved together.
-pub fn without_ours(screens: &[Active]) -> Vec<Active> {
-    let mut staying = owners(screens);
-    let (x, y) = new_origin(&areas(&staying));
-    for screen in &mut staying {
-        screen.setting.at.x -= x;
-        screen.setting.at.y -= y;
+/// The screens of `screens` that stay, where they are to be once the others are
+/// gone. If one of those was the main screen, another is now, and all have moved
+/// together.
+fn remaining(screens: &[Active], stays: impl Fn(&Active) -> bool) -> Vec<Active> {
+    let mut staying: Vec<Active> = screens.iter().filter(|s| stays(s)).cloned().collect();
+    let mut at = areas(&staying);
+    to_main(&mut at);
+    for (screen, at) in staying.iter_mut().zip(at) {
+        screen.setting.at = at;
     }
     staying
 }
@@ -304,13 +358,14 @@ fn apply(config: &Config, flags: SET_DISPLAY_CONFIG_FLAGS) -> io::Result<()> {
 const UNREADABLE: &str = "画面の構成を読めませんでした。";
 
 /// Takes the virtual screen away, and saves that, so that it stays away. Saved
-/// only once it is seen that nothing else changed.
+/// only once it is seen that nothing else changed. What it says when it fails
+/// says what state the screens were left in.
 pub fn detach() -> Result<(), String> {
     let (original, screens) = current().map_err(|_| UNREADABLE)?;
     if screens.iter().all(|screen| !screen.ours) {
         return Ok(());
     }
-    let expected = without_ours(&screens);
+    let expected = remaining(&screens, |screen| !screen.ours);
     if expected.is_empty() {
         return Err("画面が仮想モニターしかないので、外しません。".into());
     }
@@ -352,33 +407,73 @@ pub fn detach() -> Result<(), String> {
          Windowsの設定のディスプレイで一番端に動かしてから、もう一度試してください。"
     })?;
     // The configuration that was checked, to be saved.
-    let checked = || match current() {
-        Ok((config, after))
-            if differing(&expected, &after).is_empty() && after.iter().all(|s| !s.ours) =>
-        {
-            Some(config)
+    let checked = || {
+        // A screen may be unreadable for a moment while Windows rearranges.
+        let read = current().or_else(|_| {
+            sleep(Duration::from_millis(500));
+            current()
+        });
+        match read {
+            Err(_) => Err(UNREADABLE),
+            Ok((_, after)) if !differing(&expected, &after).is_empty() => {
+                Err("ほかの画面の設定が変わりました。")
+            }
+            Ok((_, after)) if after.iter().any(|screen| screen.ours) => {
+                Err("仮想モニターが外れませんでした。")
+            }
+            Ok((config, _)) => Ok(config),
         }
-        _ => None,
     };
-    let put_back = || {
-        // Not saved, as the virtual screen is part of it.
-        let _ = restore(&original, &screens);
-        Err("ほかの画面の設定が変わるので、仮想モニターを外しませんでした。".into())
+    // Not saved, as the virtual screen is part of it.
+    let undo = |why: &str, saved: bool| {
+        let state = match (put_back(&original, &screens).is_ok(), saved) {
+            (true, false) => "元に戻したので、仮想モニターは外していません。",
+            (true, true) => "今の画面は元に戻しましたが、仮想モニターを外した構成は保存済みです。",
+            (false, false) => "元に戻せませんでした。何も保存していません。",
+            (false, true) => "元に戻せませんでした。仮想モニターを外した構成は保存済みです。",
+        };
+        Err(format!("{why}{state}"))
     };
-    let Some(config) = checked() else {
-        return put_back();
+    let config = match checked() {
+        Ok(config) => config,
+        Err(why) => return undo(why, false),
     };
     apply(&config, SDC_SAVE_TO_DATABASE)
         .map_err(|_| "仮想モニターは外れていますが、保存できませんでした。")?;
-    if checked().is_none() {
-        return put_back();
+    if let Err(why) = checked() {
+        return undo(why, true);
     }
     Ok(())
 }
 
-/// Puts the screens back to what `before` says, which `original` was read as.
-/// Saved if the virtual screen is no part of it, as that is how it was before.
-pub fn restore(original: &Config, before: &[Active]) -> Result<(), String> {
+/// Puts the screens back to what they were. Saved if the virtual screen is no
+/// part of that, as that is how it was before. With other monitors plugged in
+/// than then, only the virtual screen is kept off: the old arrangement is not
+/// for these, and what Windows has for them is the owner's own.
+pub fn restore(was: &Snapshot) -> Result<(), String> {
+    let now = plugged().map_err(|_| UNREADABLE)?;
+    match mending(&was.plugged, &now, as_before(&was.screens)) {
+        Mending::KeepOff => {
+            if let Err(why) = detach() {
+                note(why);
+            }
+            return Ok(());
+        }
+        Mending::PutBack => put_back(&was.config, &was.screens)?,
+        Mending::Nothing => {}
+    }
+    if was.screens.iter().all(|screen| !screen.ours) {
+        let saved = current().and_then(|(config, _)| apply(&config, SDC_SAVE_TO_DATABASE));
+        // The screens are as they were all the same, so this is no failure.
+        if saved.is_err() {
+            note("画面の設定は元に戻しましたが、保存できませんでした。");
+        }
+    }
+    Ok(())
+}
+
+/// Sets the screens as `before`, which `original` was read as, without saving.
+fn put_back(original: &Config, before: &[Active]) -> Result<(), String> {
     // Windows may refuse what it gave, for instance once it has numbered the
     // adapters anew after a driver came or went.
     let _ = apply(original, Default::default());
@@ -388,41 +483,47 @@ pub fn restore(original: &Config, before: &[Active]) -> Result<(), String> {
             return Err("ほかの画面の設定を元に戻せませんでした。".into());
         }
     }
-    if before.iter().all(|screen| !screen.ours) {
-        current()
-            .and_then(|(config, _)| apply(&config, SDC_SAVE_TO_DATABASE))
-            .map_err(|_| "元に戻した画面の設定を保存できませんでした。")?;
-    }
     Ok(())
+}
+
+/// What tells one source from another.
+fn source(path: &DISPLAYCONFIG_PATH_INFO) -> (u32, i32, u32) {
+    let source = path.sourceInfo;
+    (
+        source.adapterId.LowPart,
+        source.adapterId.HighPart,
+        source.id,
+    )
 }
 
 /// Sets each monitor of `before` as it was, finding it again by its device path.
 fn by_monitor(before: &[Active]) -> io::Result<()> {
     let (now, screens) = current()?;
-    let every = query(QDC_ALL_PATHS)?;
+    let every = reachable()?;
+    let wanted_at: Vec<(String, Area)> = before
+        .iter()
+        .map(|was| (was.monitor.clone(), was.setting.at))
+        .collect();
+    let shown: Vec<_> = screens
+        .iter()
+        .zip(&now.paths)
+        .map(|(screen, path)| (screen.monitor.clone(), source(path)))
+        .collect();
+    let all: Vec<_> = every
+        .iter()
+        .map(|path| (monitor_path(path), source(path)))
+        .collect();
     let mut wanted = Config {
         paths: Vec::new(),
         modes: Vec::new(),
     };
     let mut placed: Vec<Area> = Vec::new();
-    for was in before {
-        let shown = screens.iter().position(|now| now.monitor == was.monitor);
-        let found = shown.map(|index| now.paths[index]).or_else(|| {
-            let free = |path: &DISPLAYCONFIG_PATH_INFO| {
-                wanted.paths.iter().all(|other| {
-                    other.sourceInfo.adapterId != path.sourceInfo.adapterId
-                        || other.sourceInfo.id != path.sourceInfo.id
-                })
-            };
-            every.paths.iter().copied().find(|path| {
-                path.targetInfo.targetAvailable.as_bool()
-                    && free(path)
-                    && monitor_path(path) == was.monitor
-            })
-        });
-        // Unplugged meanwhile.
-        let Some(mut path) = found else {
-            continue;
+    for (was, way) in before.iter().zip(ways(&wanted_at, &shown, &all)) {
+        let mut path = match way {
+            Some(Way::Shown(index)) => now.paths[index],
+            Some(Way::Any(index)) => every[index],
+            // Unplugged meanwhile.
+            None => continue,
         };
         let at = was.setting.at;
         path.flags = DISPLAYCONFIG_PATH_ACTIVE;
@@ -468,9 +569,6 @@ fn by_monitor(before: &[Active]) -> io::Result<()> {
 /// Run by CI only, on its disposable machine: they change its screens.
 #[cfg(test)]
 mod tests {
-    use std::thread::sleep;
-    use std::time::Duration;
-
     use super::*;
 
     fn on_the_disposable_machine() {
@@ -496,11 +594,12 @@ mod tests {
     #[ignore = "changes the screens: CI only"]
     fn a_changed_screen_is_put_back() {
         on_the_disposable_machine();
-        let (original, before) = current().unwrap();
+        let was = snapshot().unwrap();
+        let before = was.screens.clone();
         assert!(before.iter().all(|screen| !screen.ours), "{before:?}");
         // As it was read first, then as after the adapters were numbered anew.
         for numbered_anew in [false, true] {
-            let mut smaller = original.clone();
+            let mut smaller = was.config.clone();
             for mode in &mut smaller.modes {
                 if mode.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE {
                     mode.Anonymous.sourceMode.width = 800;
@@ -516,7 +615,18 @@ mod tests {
             println!("changed: {changed:?}");
             assert!(!changed.is_empty(), "nothing to put back");
 
-            let mut old = original.clone();
+            // With a monitor that has been plugged in since, or out, the old
+            // arrangement is left alone.
+            let docked = Snapshot {
+                config: was.config.clone(),
+                screens: before.clone(),
+                plugged: [was.plugged.clone(), vec!["another".into()]].concat(),
+            };
+            restore(&docked).unwrap();
+            sleep(Duration::from_secs(1));
+            assert_eq!(differing(&before, &current().unwrap().1), changed);
+
+            let mut old = was.config.clone();
             if numbered_anew {
                 for path in &mut old.paths {
                     path.sourceInfo.adapterId.LowPart ^= 0x00FF_0000;
@@ -527,7 +637,12 @@ mod tests {
                 }
                 assert!(apply(&old, Default::default()).is_err(), "not refused");
             }
-            restore(&old, &before).unwrap();
+            restore(&Snapshot {
+                config: old,
+                screens: before.clone(),
+                plugged: was.plugged.clone(),
+            })
+            .unwrap();
             sleep(Duration::from_secs(1));
             let left = differing(&before, &current().unwrap().1);
             assert!(left.is_empty(), "numbered anew {numbered_anew}: {left:?}");

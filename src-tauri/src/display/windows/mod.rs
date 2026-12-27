@@ -31,12 +31,17 @@ pub use install::helper;
 /// What there is of the driver. Needs no administrator.
 pub fn driver() -> Driver {
     let marker = install::folder()
-        .ok()
-        .and_then(|folder| install::read_marker(&folder).ok().flatten());
-    let devices: Vec<String> = devices::ours()
-        .map(|(_, found)| found.into_iter().map(|device| device.id).collect())
-        .unwrap_or_default();
-    driver::told_apart(x64(), marker.as_ref(), &devices)
+        .map_err(drop)
+        .and_then(|folder| driver::read_record(&folder).map_err(drop));
+    let devices = devices::ours().map(|(_, found)| {
+        let seen = found.into_iter().map(|device| device.seen);
+        seen.collect::<Vec<_>>()
+    });
+    driver::told_apart(
+        x64(),
+        marker.as_ref().map(Option::as_ref).map_err(|_| ()),
+        devices.as_deref().map_err(|_| ()),
+    )
 }
 
 /// Installs the driver. Waits for the user and for Windows, so call it from a

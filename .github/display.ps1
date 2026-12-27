@@ -17,25 +17,31 @@ function Finish {
   if ($script:failed) { throw "failed: $($script:failed -join '; ')" }
 }
 
+# The window in which Windows asks about the publisher, or nothing if none came
+# within the seconds.
+function Find-Prompt($seconds) {
+  Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+  $element = [System.Windows.Automation.AutomationElement]
+  $title = [System.Windows.Automation.PropertyCondition]::new($element::NameProperty, 'Windows Security')
+  $until = (Get-Date).AddSeconds($seconds)
+  do {
+    $window = $element::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children, $title)
+    if ($window) { return $window }
+    Start-Sleep -Seconds 1
+  } while ((Get-Date) -lt $until)
+}
+
 # Stands in for a person who says no when Windows asks about the publisher, on
 # this disposable machine. It only ever refuses, by the button or by closing the
 # prompt: nothing here, and nothing in PocketPad, can accept it.
 function Press-Refusal {
-  Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+  $window = Find-Prompt 90
+  if (-not $window) { return $false }
   Add-Type -Namespace Trial -Name Prompt -MemberDefinition @'
 [System.Runtime.InteropServices.DllImport("user32.dll")]
 public static extern bool PostMessageW(System.IntPtr window, uint message, System.IntPtr w, System.IntPtr l);
 '@
-  $element = [System.Windows.Automation.AutomationElement]
   $scope = [System.Windows.Automation.TreeScope]
-  $title = [System.Windows.Automation.PropertyCondition]::new($element::NameProperty, 'Windows Security')
-  $until = (Get-Date).AddSeconds(90)
-  $window = $null
-  while (-not $window) {
-    if ((Get-Date) -gt $until) { return $false }
-    Start-Sleep -Seconds 1
-    $window = $element::RootElement.FindFirst($scope::Children, $title)
-  }
   # What the prompt draws may come a moment after the window does.
   Start-Sleep -Seconds 3
   $inside = @($window.FindAll($scope::Descendants, [System.Windows.Automation.Condition]::TrueCondition))
@@ -87,6 +93,27 @@ function Own-Test($name) {
   $text = & $env:DISPLAY_TEST "display::windows::$name" --exact --ignored --nocapture 2>&1 | Out-String
   Write-Host $text
   Check $name ($LASTEXITCODE -eq 0 -and $text -match 'result: ok\. 1 passed')
+}
+
+# The same reading by a program that is no administrator, as the app is.
+function Read-Without-Administrator($expected) {
+  $out = "$env:RUNNER_TEMP\restricted.txt"
+  $script = "$env:RUNNER_TEMP\restricted.cmd"
+  @(
+    '@echo off'
+    "whoami /groups | findstr /c:`"S-1-5-32-544`" > `"$out`""
+    "`"$env:DISPLAY_TEST`" display::windows::config::tests::what_is_there --exact --ignored --nocapture >> `"$out`" 2>&1"
+    "echo ended >> `"$out`""
+  ) | Set-Content -Encoding ascii $script
+  # 0x20000 is the basic user level: the Administrators group only denies.
+  runas /trustlevel:0x20000 "cmd.exe /c $script"
+  $until = (Get-Date).AddSeconds(60)
+  do { Start-Sleep -Seconds 1 }
+  until ((Get-Content $out -ErrorAction SilentlyContinue) -match '^ended' -or (Get-Date) -gt $until)
+  $text = Get-Content -Encoding utf8 $out -ErrorAction SilentlyContinue
+  $text | Write-Host
+  Check 'it ran without the administrator group' ([bool] ($text -match 'deny only'))
+  Check "without an administrator too: $expected" ($text -contains $expected)
 }
 
 # What the app reads of the driver and the screens, one line each.

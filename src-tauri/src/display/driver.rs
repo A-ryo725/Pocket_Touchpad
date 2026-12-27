@@ -3,6 +3,9 @@
 
 use std::borrow::Cow;
 use std::ffi::OsString;
+use std::fs;
+use std::io::{self, Write};
+use std::path::Path;
 
 use rust_embed::RustEmbed;
 use serde::Serialize;
@@ -60,6 +63,10 @@ pub enum Problem {
     /// Windows' error number.
     Failed(u32),
     Screens,
+    /// An install failed and not all of it could be taken back.
+    Leftover,
+    /// Another helper is at work.
+    Busy,
 }
 
 impl Problem {
@@ -72,8 +79,14 @@ impl Problem {
                 "ドライバを置く場所に、前の残りかほかのファイル、設定があります。何も変えていません。"
                     .into()
             }
-            Self::Screens => "ほかの画面の設定が変わり、元に戻せませんでした。\
+            Self::Screens => "ほかの画面の設定が変わり、元に戻しきれませんでした。\
                  Windowsの設定の「ディスプレイ」で確かめてください。"
+                .into(),
+            Self::Leftover => "ドライバを入れませんでしたが、途中の分が残っています。\
+                 PCを再起動してから、もう一度片付けてください。"
+                .into(),
+            Self::Busy => "ほかの導入か削除が終わっていません。\
+                 Windowsの確認画面が残っていないか見てください。"
                 .into(),
             // Small numbers are what people search for, large ones are codes.
             Self::Failed(code @ ..0x1_0000) => {
@@ -102,12 +115,14 @@ const EXISTING: u32 = 11;
 const FOLDER: u32 = 12;
 const SCREENS: u32 = 13;
 const DECLINED: u32 = 14;
+const LEFTOVER: u32 = 15;
+const BUSY: u32 = 16;
 /// Marks an error of Windows whose number means something else here.
 const AS_HRESULT: u32 = 0x8007_0000;
 
 /// Whether an exit code says something of our own.
 fn ours(code: u32) -> bool {
-    matches!(code, 0 | RESTART..=DECLINED)
+    matches!(code, 0 | RESTART..=BUSY)
 }
 
 /// What the helper ends with.
@@ -119,6 +134,8 @@ pub fn exit_code(outcome: Result<Installed, Problem>) -> i32 {
         Err(Problem::Folder) => FOLDER,
         Err(Problem::Screens) => SCREENS,
         Err(Problem::Declined) => DECLINED,
+        Err(Problem::Leftover) => LEFTOVER,
+        Err(Problem::Busy) => BUSY,
         Err(Problem::Failed(code)) if ours(code) => AS_HRESULT | code,
         Err(Problem::Failed(code)) => code,
     };
@@ -135,6 +152,8 @@ pub fn outcome(code: u32) -> Result<Installed, Problem> {
         FOLDER => Problem::Folder,
         SCREENS => Problem::Screens,
         DECLINED => Problem::Declined,
+        LEFTOVER => Problem::Leftover,
+        BUSY => Problem::Busy,
         _ if code & 0xFFFF_0000 == AS_HRESULT && ours(code & 0xFFFF) => {
             Problem::Failed(code & 0xFFFF)
         }
@@ -182,13 +201,17 @@ pub fn has_id(list: &[u16], id: &str) -> bool {
         .any(|one| String::from_utf16_lossy(one).eq_ignore_ascii_case(id))
 }
 
+/// The record while it is being written.
+pub const MARKER_TMP: &str = "installed-by-pocketpad.tmp";
+
 /// What installing leaves behind, so that removing takes that and no more.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Marker {
     /// The instance id of the device that was made.
     pub device: Option<String>,
     /// Copies of the same INF that Windows held before, which are not ours.
-    pub before: Vec<String>,
+    /// Not known if the record is not whole, and then no copy is deleted.
+    pub before: Option<Vec<String>>,
     /// Whether Windows already had a key for the driver among its user mode
     /// drivers.
     pub umdf_was_there: bool,
@@ -197,47 +220,210 @@ pub struct Marker {
 impl Marker {
     pub fn to_text(&self) -> String {
         let device = self.device.iter().map(|id| format!("device={id}\n"));
-        let before = self.before.iter().map(|inf| format!("before={inf}\n"));
+        let before = self.before.iter().flatten();
+        let before = before.map(|inf| format!("before={inf}\n"));
         let umdf = if self.umdf_was_there { "yes" } else { "no" };
         let umdf = std::iter::once(format!("umdf={umdf}\n"));
-        device.chain(before).chain(umdf).collect()
+        // The last line says that nothing is missing above it.
+        let end = self.before.iter().map(|_| "end\n".to_string());
+        device.chain(before).chain(umdf).chain(end).collect()
     }
 
     pub fn from_text(text: &str) -> Self {
-        let mut marker = Self {
-            device: None,
-            before: Vec::new(),
-            // Nothing is deleted that is not known to have come with us.
-            umdf_was_there: true,
-        };
+        let whole = text.lines().next_back() == Some("end");
+        let mut device = None;
+        let mut before = Vec::new();
+        let mut umdf = None;
         for (name, value) in text.lines().filter_map(|line| line.split_once('=')) {
             match name {
-                "device" => marker.device = Some(value.into()),
-                "before" => marker.before.push(value.into()),
-                "umdf" => marker.umdf_was_there = value != "no",
+                "device" => device = Some(value.into()),
+                "before" => before.push(value.into()),
+                "umdf" => umdf = Some(value != "no"),
                 _ => {}
             }
         }
-        marker
+        Self {
+            device,
+            before: whole.then_some(before),
+            // Nothing is deleted that is not known to have come with us.
+            umdf_was_there: umdf.filter(|_| whole).unwrap_or(true),
+        }
     }
 
-    /// Whether this is the device that was made.
-    pub fn made(&self, id: &str) -> bool {
+    /// Whether the id is the one of the device that was made.
+    fn made(&self, id: &str) -> bool {
         let made = self.device.as_ref();
         made.is_some_and(|made| made.eq_ignore_ascii_case(id))
     }
+
+    /// Whether a device is the one PocketPad made.
+    pub fn owns(&self, device: &Seen) -> bool {
+        // Both: the id alone passes to whatever device comes after ours.
+        device.marked && self.made(&device.id)
+    }
+}
+
+/// A device with the driver's hardware id, as far as telling it apart goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Seen {
+    /// The instance id, which Windows gives out again once a device is gone.
+    pub id: String,
+    /// Whether it carries PocketPad's mark.
+    pub marked: bool,
+    /// Whether it got a driver.
+    pub bound: bool,
 }
 
 /// What there is, going by the record and the devices with the driver's id.
-pub fn told_apart(x64: bool, marker: Option<&Marker>, devices: &[String]) -> Driver {
-    let ours = |marker: &Marker| devices.iter().any(|id| marker.made(id));
-    match marker {
-        _ if !x64 => Driver::Unsupported,
-        Some(marker) if ours(marker) => Driver::Ours,
-        _ if !devices.is_empty() => Driver::Other,
-        Some(_) => Driver::Unfinished,
-        None => Driver::None,
+/// Either may have failed to be read.
+pub fn told_apart(
+    x64: bool,
+    marker: Result<Option<&Marker>, ()>,
+    devices: Result<&[Seen], ()>,
+) -> Driver {
+    if !x64 {
+        return Driver::Unsupported;
     }
+    // Not known is neither absent nor someone else's. Unfinished only offers to
+    // clean up, and the helper looks again before it touches anything.
+    let (Ok(marker), Ok(devices)) = (marker, devices) else {
+        return Driver::Unfinished;
+    };
+    let made: Vec<&Seen> = devices
+        .iter()
+        .filter(|device| marker.is_some_and(|marker| marker.owns(device)))
+        .collect();
+    if made.iter().any(|device| device.bound) {
+        Driver::Ours
+    } else if !made.is_empty() {
+        Driver::Unfinished
+    } else if !devices.is_empty() {
+        Driver::Other
+    } else if marker.is_some() {
+        Driver::Unfinished
+    } else {
+        Driver::None
+    }
+}
+
+/// Whether a device keeps an install from going ahead.
+pub fn stands_in_the_way(marker: Option<&Marker>, devices: &[Seen]) -> bool {
+    devices.iter().any(|device| {
+        let ours = marker.is_some_and(|marker| marker.owns(device));
+        !ours || device.bound
+    })
+}
+
+/// What taking the driver out came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Removal {
+    /// Why something is still there.
+    pub failed: Option<Problem>,
+    pub restart: bool,
+    /// The other screens are not as they were.
+    pub screens_left: bool,
+}
+
+impl Removal {
+    /// What a removal that was asked for ends with.
+    pub fn outcome(self) -> Result<Installed, Problem> {
+        match self {
+            Self {
+                failed: Some(_),
+                restart: true,
+                ..
+            } => Ok(Installed::Restart),
+            Self {
+                failed: Some(problem),
+                ..
+            } => Err(problem),
+            Self {
+                screens_left: true, ..
+            } => Err(Problem::Screens),
+            Self { restart: true, .. } => Ok(Installed::Restart),
+            _ => Ok(Installed::Done),
+        }
+    }
+}
+
+/// What an install ends with that failed for `why` and was then taken back.
+pub fn after_rollback(why: Problem, rollback: Result<Removal, Problem>) -> Problem {
+    match rollback {
+        Ok(Removal {
+            failed: None,
+            restart: false,
+            screens_left,
+        }) => {
+            if screens_left {
+                Problem::Screens
+            } else {
+                why
+            }
+        }
+        _ => Problem::Leftover,
+    }
+}
+
+/// The record in `folder`, if there is one.
+pub fn read_record(folder: &Path) -> io::Result<Option<Marker>> {
+    match fs::read_to_string(folder.join(MARKER)) {
+        Ok(text) => Ok(Some(Marker::from_text(&text))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Puts the record into `folder`, whole or not at all.
+pub fn write_record(folder: &Path, marker: &Marker) -> io::Result<()> {
+    let temporary = folder.join(MARKER_TMP);
+    let mut file = fs::File::create(&temporary)?;
+    file.write_all(marker.to_text().as_bytes())?;
+    // On the disk before it takes the old record's place, so that after a crash
+    // there is the one or the other.
+    file.sync_all()?;
+    drop(file);
+    fs::rename(temporary, folder.join(MARKER))
+}
+
+/// Runs `first`, which is to make `folder` and write the first thing there. If
+/// it fails, what it made is taken away again.
+pub fn in_new_folder<E>(folder: &Path, first: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
+    let missing: Vec<&Path> = [Some(folder), folder.parent()]
+        .into_iter()
+        .flatten()
+        .filter(|path| !path.exists())
+        .collect();
+    first().inspect_err(|_| {
+        for name in [MARKER_TMP, MARKER] {
+            let _ = fs::remove_file(folder.join(name));
+        }
+        for made in &missing {
+            let _ = fs::remove_dir(made);
+        }
+    })
+}
+
+/// The names of the `oem*.inf` files in `folder` that are byte for byte `inf`,
+/// and the first failure to read one, as that one may be a copy too.
+pub fn copies_of(inf: &[u8], folder: &Path) -> io::Result<(Vec<String>, Option<io::Error>)> {
+    let mut copies = Vec::new();
+    let mut unread = None;
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let lower = name.to_ascii_lowercase();
+        if !(lower.starts_with("oem") && lower.ends_with(".inf")) {
+            continue;
+        }
+        match fs::read(entry.path()) {
+            Ok(bytes) if bytes == inf => copies.push(name),
+            Ok(_) => {}
+            Err(error) => {
+                unread.get_or_insert(error);
+            }
+        }
+    }
+    Ok((copies, unread))
 }
 
 #[cfg(test)]
@@ -246,6 +432,7 @@ mod tests {
 
     use super::*;
     use crate::display::{Size, SIZES};
+    use crate::testing::TempDir;
 
     fn embedded(name: &str) -> Cow<'static, [u8]> {
         file(name).unwrap_or_else(|| panic!("{name} is not embedded"))
@@ -342,6 +529,8 @@ mod tests {
             Err(Existing),
             Err(Folder),
             Err(Screens),
+            Err(Leftover),
+            Err(Busy),
             Err(Failed(1)),
             Err(Failed(5)),
             // Windows' own numbers that the helper uses for something else.
@@ -351,6 +540,8 @@ mod tests {
             Err(Failed(12)),
             Err(Failed(13)),
             Err(Failed(14)),
+            Err(Failed(15)),
+            Err(Failed(16)),
             Err(Failed(0xE000_0240)),
             Err(Failed(0x8007_0005)),
         ];
@@ -363,8 +554,10 @@ mod tests {
         assert_eq!(exit_code(Err(Folder)), 12);
         assert_eq!(exit_code(Err(Screens)), 13);
         assert_eq!(exit_code(Err(Declined)), 14);
+        assert_eq!(exit_code(Err(Leftover)), 15);
+        assert_eq!(exit_code(Err(Busy)), 16);
         // A crash, or anything else the helper does not end with itself.
-        for unknown in [1, 15, 101, 0xC000_0005] {
+        for unknown in [1, 17, 101, 0xC000_0005] {
             assert_eq!(outcome(unknown), Err(Failed(unknown)));
         }
     }
@@ -383,7 +576,15 @@ mod tests {
     #[test]
     fn every_problem_has_something_to_say() {
         use Problem::*;
-        for problem in [Declined, Existing, Folder, Screens, Failed(5)] {
+        for problem in [
+            Declined,
+            Existing,
+            Folder,
+            Screens,
+            Leftover,
+            Busy,
+            Failed(5),
+        ] {
             assert!(problem.text().ends_with('。'), "{problem:?}");
         }
         assert!(Failed(5).text().contains('5'));
@@ -425,10 +626,13 @@ mod tests {
         assert!(!has_id(&[0, 0], HARDWARE_ID));
     }
 
+    const OURS: &str = "ROOT\\DISPLAY\\0000";
+    const ANOTHER: &str = "ROOT\\DISPLAY\\0001";
+
     fn marker(device: Option<&str>) -> Marker {
         Marker {
             device: device.map(Into::into),
-            before: vec!["oem3.inf".into(), "oem7.inf".into()],
+            before: Some(vec!["oem3.inf".into(), "oem7.inf".into()]),
             umdf_was_there: false,
         }
     }
@@ -436,45 +640,213 @@ mod tests {
     #[test]
     fn the_marker_reads_back() {
         for marker in [
-            marker(Some("ROOT\\DISPLAY\\0000")),
+            marker(Some(OURS)),
             marker(None),
             Marker {
                 device: None,
-                before: Vec::new(),
+                before: Some(Vec::new()),
                 umdf_was_there: true,
             },
         ] {
             assert_eq!(Marker::from_text(&marker.to_text()), marker);
         }
-        // Cut short while it was written: the key is not known to be ours.
-        assert!(Marker::from_text("").umdf_was_there);
-        assert!(marker(Some("ROOT\\DISPLAY\\0000")).made("Root\\Display\\0000"));
-        assert!(!marker(Some("ROOT\\DISPLAY\\0000")).made("ROOT\\DISPLAY\\0001"));
-        assert!(!marker(None).made(""));
+    }
+
+    #[test]
+    fn a_record_that_was_cut_short_deletes_nothing_it_is_not_sure_of() {
+        let text = marker(Some(OURS)).to_text();
+        assert!(text.ends_with("\nend\n"));
+        // Cut anywhere before its last line is whole.
+        for cut in 0..text.len() - 1 {
+            let read = Marker::from_text(&text[..cut]);
+            assert_eq!(read.before, None, "cut at {cut}");
+            assert!(read.umdf_was_there, "cut at {cut}");
+        }
+    }
+
+    fn seen(id: &str, marked: bool, bound: bool) -> Seen {
+        Seen {
+            id: id.into(),
+            marked,
+            bound,
+        }
+    }
+
+    #[test]
+    fn a_device_is_ours_only_with_both_the_id_and_the_mark() {
+        let marker = marker(Some(OURS));
+        assert!(marker.owns(&seen(OURS, true, true)));
+        assert!(marker.owns(&seen(&OURS.to_lowercase(), true, false)));
+        // Windows gives the id of a device that is gone to the next one.
+        assert!(!marker.owns(&seen(OURS, false, true)));
+        assert!(!marker.owns(&seen(ANOTHER, true, true)));
+        assert!(!self::marker(None).owns(&seen("", true, true)));
     }
 
     #[test]
     fn what_is_there_is_told_apart() {
-        let ours = marker(Some("ROOT\\DISPLAY\\0000"));
-        let made = ["ROOT\\DISPLAY\\0000".to_string()];
-        let another = ["ROOT\\DISPLAY\\0001".to_string()];
-        assert_eq!(told_apart(true, None, &[]), Driver::None);
-        assert_eq!(told_apart(true, Some(&ours), &made), Driver::Ours);
-        assert_eq!(told_apart(true, Some(&ours), &[]), Driver::Unfinished);
-        assert_eq!(told_apart(true, None, &another), Driver::Other);
-        // Ours is gone and someone else's is there, which is left alone.
-        assert_eq!(told_apart(true, Some(&ours), &another), Driver::Other);
-        assert_eq!(told_apart(false, Some(&ours), &made), Driver::Unsupported);
+        let ours = marker(Some(OURS));
+        let tell =
+            |marker: Option<&Marker>, devices: &[Seen]| told_apart(true, Ok(marker), Ok(devices));
+        let made = seen(OURS, true, true);
+        let another = seen(ANOTHER, false, true);
+        assert_eq!(tell(None, &[]), Driver::None);
+        assert_eq!(tell(Some(&ours), std::slice::from_ref(&made)), Driver::Ours);
         assert_eq!(
-            serde_json::to_string(&[
-                Driver::None,
-                Driver::Ours,
-                Driver::Other,
-                Driver::Unfinished,
-                Driver::Unsupported
-            ])
-            .unwrap(),
-            r#"["none","ours","other","unfinished","unsupported"]"#
+            tell(Some(&ours), &[another.clone(), made.clone()]),
+            Driver::Ours
         );
+        assert_eq!(tell(Some(&ours), &[]), Driver::Unfinished);
+        assert_eq!(tell(None, std::slice::from_ref(&another)), Driver::Other);
+        // Ours is gone and someone else's is there, which is left alone, even
+        // under the id that ours had.
+        assert_eq!(
+            tell(Some(&ours), std::slice::from_ref(&another)),
+            Driver::Other
+        );
+        let reused = seen(OURS, false, true);
+        assert_eq!(tell(Some(&ours), &[reused]), Driver::Other);
+        // Made, but it never got its driver.
+        let unbound = seen(OURS, true, false);
+        assert_eq!(tell(Some(&ours), &[unbound]), Driver::Unfinished);
+        assert_eq!(
+            told_apart(false, Ok(Some(&ours)), Ok(&[made])),
+            Driver::Unsupported
+        );
+    }
+
+    #[test]
+    fn what_cannot_be_read_offers_to_clean_up() {
+        let ours = marker(Some(OURS));
+        let another = [seen(ANOTHER, false, true)];
+        for told in [
+            told_apart(true, Err(()), Ok(&[])),
+            told_apart(true, Err(()), Ok(&another)),
+            told_apart(true, Ok(None), Err(())),
+            told_apart(true, Ok(Some(&ours)), Err(())),
+            told_apart(true, Err(()), Err(())),
+        ] {
+            assert_eq!(told, Driver::Unfinished);
+        }
+        assert_eq!(told_apart(false, Err(()), Err(())), Driver::Unsupported);
+    }
+
+    #[test]
+    fn only_a_device_of_ours_without_a_driver_lets_an_install_go_on() {
+        let ours = marker(Some(OURS));
+        let unbound = seen(OURS, true, false);
+        let in_the_way = |marker, devices: &[Seen]| stands_in_the_way(marker, devices);
+        assert!(!in_the_way(Some(&ours), &[]));
+        // It goes on to find the record there, which is what stops it.
+        assert!(!in_the_way(Some(&ours), std::slice::from_ref(&unbound)));
+        assert!(in_the_way(Some(&ours), &[seen(OURS, true, true)]));
+        assert!(in_the_way(Some(&ours), &[seen(OURS, false, false)]));
+        assert!(in_the_way(None, std::slice::from_ref(&unbound)));
+        let both = [unbound, seen(ANOTHER, false, false)];
+        assert!(in_the_way(Some(&ours), &both));
+    }
+
+    fn removal(failed: Option<Problem>, restart: bool, screens_left: bool) -> Removal {
+        Removal {
+            failed,
+            restart,
+            screens_left,
+        }
+    }
+
+    #[test]
+    fn a_removal_ends_with_what_matters_most() {
+        let failed = Some(Problem::Failed(5));
+        let cases = [
+            (removal(None, false, false), Ok(Installed::Done)),
+            (removal(None, true, false), Ok(Installed::Restart)),
+            (removal(failed, true, false), Ok(Installed::Restart)),
+            (removal(failed, false, false), Err(Problem::Failed(5))),
+            (removal(failed, false, true), Err(Problem::Failed(5))),
+            (removal(None, false, true), Err(Problem::Screens)),
+            // Only one code: the screens are what the user has to look at.
+            (removal(None, true, true), Err(Problem::Screens)),
+        ];
+        for (removal, ends) in cases {
+            assert_eq!(removal.outcome(), ends, "{removal:?}");
+        }
+    }
+
+    #[test]
+    fn a_rollback_that_leaves_something_is_told() {
+        use Problem::*;
+        let why = Declined;
+        let after = |rollback| after_rollback(why, rollback);
+        assert_eq!(after(Ok(removal(None, false, false))), Declined);
+        assert_eq!(after(Ok(removal(None, false, true))), Screens);
+        assert_eq!(after(Ok(removal(None, true, false))), Leftover);
+        assert_eq!(after(Ok(removal(None, true, true))), Leftover);
+        assert_eq!(after(Ok(removal(Some(Failed(5)), false, false))), Leftover);
+        assert_eq!(after(Err(Failed(5))), Leftover);
+    }
+
+    #[test]
+    fn the_record_is_written_whole_over_the_old_one() {
+        let dir = TempDir::new();
+        assert_eq!(read_record(&dir.0).unwrap(), None);
+        write_record(&dir.0, &marker(None)).unwrap();
+        // Left by a write that was cut short.
+        fs::write(dir.0.join(MARKER_TMP), "dev").unwrap();
+        write_record(&dir.0, &marker(Some(OURS))).unwrap();
+        assert_eq!(read_record(&dir.0).unwrap(), Some(marker(Some(OURS))));
+        assert_eq!(dir.files(), [MARKER]);
+    }
+
+    #[test]
+    fn folders_made_for_a_first_write_that_failed_are_taken_away() {
+        let dir = TempDir::new();
+        let folder = dir.0.join("PocketPad").join("display");
+        let fail = |folder: &Path| {
+            in_new_folder(folder, || {
+                fs::create_dir_all(folder)?;
+                fs::write(folder.join(MARKER_TMP), "half")?;
+                Err(io::Error::other("the disk is full"))
+            })
+        };
+        assert!(fail(&folder).is_err());
+        assert!(dir.files().is_empty());
+        // What was there stays.
+        fs::create_dir(dir.0.join("PocketPad")).unwrap();
+        assert!(fail(&folder).is_err());
+        assert_eq!(dir.files(), ["PocketPad"]);
+        assert!(!folder.exists());
+        let made = in_new_folder(&folder, || {
+            fs::create_dir_all(&folder)?;
+            write_record(&folder, &marker(None))
+        });
+        assert!(made.is_ok() && folder.join(MARKER).exists());
+    }
+
+    #[test]
+    fn a_copy_of_the_inf_that_cannot_be_read_is_not_passed_over() {
+        let dir = TempDir::new();
+        for (name, content) in [
+            ("oem1.inf", "ours"),
+            ("OEM2.INF", "ours"),
+            ("oem3.inf", "another"),
+            ("oem4.txt", "ours"),
+            ("usb.inf", "ours"),
+        ] {
+            fs::write(dir.0.join(name), content).unwrap();
+        }
+        let read = || {
+            let (mut names, unread) = copies_of(b"ours", &dir.0).unwrap();
+            names.sort();
+            (names, unread)
+        };
+        let (names, unread) = read();
+        assert_eq!(names, ["OEM2.INF", "oem1.inf"]);
+        assert!(unread.is_none(), "{unread:?}");
+        // A folder cannot be read as a file.
+        fs::create_dir(dir.0.join("oem5.inf")).unwrap();
+        let (names, unread) = read();
+        assert_eq!(names, ["OEM2.INF", "oem1.inf"]);
+        assert!(unread.is_some());
+        assert!(copies_of(b"ours", &dir.0.join("gone")).is_err());
     }
 }

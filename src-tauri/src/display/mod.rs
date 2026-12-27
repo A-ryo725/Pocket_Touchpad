@@ -11,7 +11,10 @@ mod windows;
 
 #[cfg(windows)]
 pub use self::windows::{driver, helper, install, remove};
-pub use layout::{changes, nearest, new_origin, place, Kept, Rate, Setting, Signal, SIZES};
+pub use layout::{
+    changes, mending, nearest, new_origin, place, to_main, ways, Kept, Mending, Rate, Setting,
+    Signal, Way, SIZES,
+};
 #[cfg(not(windows))]
 pub use unsupported::{driver, helper, install, remove};
 

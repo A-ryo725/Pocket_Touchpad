@@ -2,11 +2,24 @@
 
 use std::mem::size_of;
 
-use windows::core::{w, Result, BOOL, PCWSTR};
+use windows::core::{w, Result, BOOL, GUID, PCWSTR};
 use windows::Win32::Devices::DeviceAndDriverInstallation::*;
-use windows::Win32::Foundation::{ERROR_NO_MORE_ITEMS, HWND};
+use windows::Win32::Devices::Properties::{DEVPROPTYPE, DEVPROP_TYPE_BOOLEAN};
+use windows::Win32::Foundation::{
+    DEVPROPKEY, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_DATA, ERROR_NOT_FOUND,
+    ERROR_NO_MORE_ITEMS, HWND,
+};
 
-use crate::display::driver::{has_id, HARDWARE_ID};
+use crate::display::driver::{has_id, Seen, HARDWARE_ID};
+
+/// PocketPad's mark on the device it made, a property of our own. Windows gives
+/// the id of a device that is gone to the next one, so the id alone does not say
+/// whose a device is. The mark goes when the device does.
+const MARK: DEVPROPKEY = DEVPROPKEY {
+    fmtid: GUID::from_u128(0x54986db0_a97e_47dd_b94e_a45188121761),
+    // The first number a property may have.
+    pid: 2,
+};
 
 /// A list of devices as SetupAPI keeps it.
 pub struct List(HDEVINFO);
@@ -20,8 +33,7 @@ impl Drop for List {
 
 pub struct Device {
     data: SP_DEVINFO_DATA,
-    /// The instance id, which no other device has.
-    pub id: String,
+    pub seen: Seen,
 }
 
 fn empty_data() -> SP_DEVINFO_DATA {
@@ -46,8 +58,12 @@ pub fn ours() -> Result<(List, Vec<Device>)> {
             break;
         }
         if has_our_id(&list, &data) {
-            let id = instance_id(&list, &data)?;
-            found.push(Device { data, id });
+            let seen = Seen {
+                id: instance_id(&list, &data)?,
+                marked: has_mark(&list, &data)?,
+                bound: has_driver(&list, &data)?,
+            };
+            found.push(Device { data, seen });
         }
     }
     Ok((list, found))
@@ -74,6 +90,44 @@ fn has_our_id(list: &List, data: &SP_DEVINFO_DATA) -> bool {
         .collect();
     // A device without hardware ids is not the driver's.
     read.is_ok() && has_id(&units, HARDWARE_ID)
+}
+
+/// Needs no administrator, as reading a device's properties does not.
+fn has_mark(list: &List, data: &SP_DEVINFO_DATA) -> Result<bool> {
+    let mut value = [0u8; 1];
+    let mut kind = DEVPROPTYPE::default();
+    // SAFETY: the list and the device are alive, and the buffer is a slice.
+    let read = unsafe {
+        SetupDiGetDevicePropertyW(list.0, data, &MARK, &mut kind, Some(&mut value), None, 0)
+    };
+    match read {
+        Ok(()) => Ok(kind == DEVPROP_TYPE_BOOLEAN && value[0] != 0),
+        // Not there, or something longer than ours.
+        Err(error)
+            if error.code() == ERROR_NOT_FOUND.to_hresult()
+                || error.code() == ERROR_INSUFFICIENT_BUFFER.to_hresult() =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether the device got a driver: Windows notes the service that runs it.
+/// Without one, as when an install was stopped at the publisher's prompt, the
+/// device does nothing.
+fn has_driver(list: &List, data: &SP_DEVINFO_DATA) -> Result<bool> {
+    let mut bytes = [0u8; 512];
+    // SAFETY: the list and the device are alive, and the buffer is a slice.
+    let read = unsafe {
+        SetupDiGetDeviceRegistryPropertyW(list.0, data, SPDRP_SERVICE, None, Some(&mut bytes), None)
+    };
+    match read {
+        // At least one character, which takes two bytes.
+        Ok(()) => Ok(bytes[..2] != [0, 0]),
+        Err(error) if error.code() == ERROR_INVALID_DATA.to_hresult() => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 fn instance_id(list: &List, data: &SP_DEVINFO_DATA) -> Result<String> {
@@ -120,10 +174,10 @@ pub fn is_our_interface(path: PCWSTR) -> Result<bool> {
     }
 }
 
-/// Makes the device that the driver is for, as `devcon install` does. `note` is
-/// told its number before Windows keeps the device, so that what is kept is
-/// always on record.
-pub fn create(note: impl FnOnce(&str) -> Result<()>) -> Result<()> {
+/// Makes the device that the driver is for, as `devcon install` does, with our
+/// mark if `ours`. `note` is told its number before Windows keeps the device, so
+/// that what is kept is always on record, and marked.
+pub fn create(ours: bool, note: impl FnOnce(&str) -> Result<()>) -> Result<()> {
     // SAFETY: a class Windows knows. The list is destroyed by `List`.
     let list = List(unsafe { SetupDiCreateDeviceInfoList(Some(&GUID_DEVCLASS_DISPLAY), None) }?);
     let mut data = empty_data();
@@ -148,6 +202,17 @@ pub fn create(note: impl FnOnce(&str) -> Result<()>) -> Result<()> {
     // SAFETY: the device is alive and the bytes are a slice.
     unsafe {
         SetupDiSetDeviceRegistryPropertyW(list.0, &mut data, SPDRP_HARDWAREID, Some(&ids))?;
+        if ours {
+            // DEVPROP_TRUE.
+            SetupDiSetDevicePropertyW(
+                list.0,
+                &data,
+                &MARK,
+                DEVPROP_TYPE_BOOLEAN,
+                Some(&[0xFF]),
+                0,
+            )?;
+        }
         SetupDiCallClassInstaller(DIF_REGISTERDEVICE, list.0, Some(&data))
     }
 }

@@ -118,6 +118,39 @@ jobs:
               throw "$name is not loaded late"
             }
           }
+      # The exe takes its libraries from System32 alone, as the helper runs as
+      # administrator. The app has to start all the same.
+      - name: Check where libraries are loaded from, and that the app starts
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path src-tauri/target/release/PocketPad.exe).Path
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -products * -find '**\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          $flag = (& $dumpbin /nologo /loadconfig $exe) | Select-String 'Dependent Load Flag'
+          Write-Host "$flag"
+          if ("$flag" -notmatch '\b0800\b') { throw 'the dependent load flag is not 0800' }
+          $app = Start-Process $exe -PassThru
+          try {
+            $until = (Get-Date).AddSeconds(60)
+            do {
+              Start-Sleep -Seconds 2
+              $app.Refresh()
+              $answers = try {
+                (Invoke-WebRequest http://127.0.0.1:47800/ -TimeoutSec 2).StatusCode -eq 200
+              } catch { $false }
+              $shown = -not $app.HasExited -and $app.MainWindowTitle -eq 'PocketPad'
+            } until ($app.HasExited -or ($answers -and $shown) -or (Get-Date) -gt $until)
+            # It is to stay, too.
+            Start-Sleep -Seconds 5
+            $app.Refresh()
+            if ($app.HasExited) { throw "the app ended with $($app.ExitCode)" }
+            Write-Host "running, window '$($app.MainWindowTitle)', local server answers: $answers"
+            if (-not $answers) { throw 'the local server does not answer' }
+            if ($app.MainWindowTitle -ne 'PocketPad') { throw 'no window' }
+          } finally {
+            if (-not $app.HasExited) { Stop-Process -Id $app.Id }
+          }
       - uses: actions/upload-artifact@v7
         with:
           name: PocketPad
@@ -175,15 +208,10 @@ jobs:
         env:
           POCKETPAD_EXE: ${{ runner.temp }}\exe\PocketPad.exe
         run: |
-          [Console]::OutputEncoding = [Text.Encoding]::UTF8
-          $failed = @()
-          foreach ($name in 'config::tests::a_changed_screen_is_put_back',
-              'install::tests::a_driver_that_was_there_already_is_left_alone') {
-            $text = & $env:DISPLAY_TEST "display::windows::$name" --exact --ignored --nocapture 2>&1 | Out-String
-            Write-Host $text
-            if ($LASTEXITCODE -ne 0 -or $text -notmatch 'result: ok\. 1 passed') { $failed += $name }
-          }
-          if ($failed) { throw "failed: $($failed -join ', ')" }
+          . ./.github/display.ps1
+          Own-Test 'config::tests::a_changed_screen_is_put_back'
+          Own-Test 'install::tests::a_driver_that_was_there_already_is_left_alone'
+          Finish
       # ONLY for this disposable machine, where nobody is there to answer the
       # question whether to trust the driver's publisher. NEVER do this on a
       # user's PC, and PocketPad itself never touches certificates: there the
@@ -255,6 +283,24 @@ jobs:
           Same-Screens 'after the removal' $before $after
           Helper '--remove-display' 0
           Finish
+      # Windows gives the id of a device that is gone to the next one, which
+      # may be someone else's.
+      - name: Leave a device alone that took the id of ours
+        if: ${{ !cancelled() }}
+        timeout-minutes: 8
+        shell: pwsh
+        env:
+          POCKETPAD_EXE: ${{ runner.temp }}\exe\PocketPad.exe
+        run: |
+          . ./.github/display.ps1
+          $before = Screens 'before'
+          Helper '--install-display' 0
+          # The app itself is no administrator, and has to read the mark.
+          Read-Without-Administrator 'driver: Ours'
+          Own-Test 'install::tests::a_device_that_took_our_id_is_not_taken_for_ours'
+          Expect-Nothing 'after the test cleared up'
+          Same-Screens 'after the test cleared up' $before (Screens 'after')
+          Finish
       # Saying no is a path anyone can take. With the trust taken back, Windows
       # asks, and the step answers "Don't Install" as a person would. Twice, as
       # after a refusal it has to be possible to try again.
@@ -273,6 +319,38 @@ jobs:
             Expect-Nothing "after $time"
             Same-Screens "after $time" $before (Screens "after $time")
           }
+          Finish
+      # Ended while Windows asks, the helper leaves a device without a driver.
+      # While it waits there, a second one must not start.
+      - name: Clean up after a helper that was ended at the prompt
+        if: ${{ !cancelled() }}
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          . ./.github/display.ps1
+          $before = Screens 'before'
+          Expect-Nothing 'before'
+          Write-Host '===== PocketPad.exe --install-display, to be ended at the prompt ====='
+          $process = Start-Process $exe '--install-display' -PassThru -RedirectStandardError "$env:RUNNER_TEMP\ended.txt"
+          Check 'Windows asked about the publisher' ($null -ne (Find-Prompt 90))
+          Helper '--install-display' 16
+          Helper '--remove-display' 16
+          Stop-Process -Id $process.Id
+          $process.WaitForExit()
+          Get-Content -Encoding utf8 "$env:RUNNER_TEMP\ended.txt" | Write-Host
+          Check 'a device was left' ((Devices) -eq 1)
+          Check 'it counts as unfinished' ((Screens 'after the helper was ended') -contains 'driver: Unfinished')
+          Helper '--install-display' 12
+          Write-Host "the prompt is still open: $($null -ne (Find-Prompt 1))"
+          Helper '--remove-display' 0
+          Expect-Nothing 'after removing what was left'
+          # A prompt that outlived the helper is answered with no.
+          if (Find-Prompt 1) {
+            $null = Press-Refusal
+            Start-Sleep -Seconds 10
+          }
+          Expect-Nothing 'after the old prompt was gone'
+          Same-Screens 'after all that' $before (Screens 'after')
           Finish
       - name: What Windows noted about the driver
         if: ${{ !cancelled() }}

@@ -16,8 +16,9 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
     SetupUninstallOEMInfW, UpdateDriverForPlugAndPlayDevicesW, INSTALLFLAG_FORCE,
 };
 use windows::Win32::Foundation::{
-    ERROR_ELEVATION_REQUIRED, ERROR_FILE_NOT_FOUND, ERROR_NOT_SUPPORTED, ERROR_SUCCESS,
-    ERROR_UNSUPPORTED_TYPE, ERROR_WRITE_FAULT, WIN32_ERROR,
+    CloseHandle, ERROR_ELEVATION_REQUIRED, ERROR_FILE_NOT_FOUND, ERROR_NOT_SUPPORTED,
+    ERROR_SUCCESS, ERROR_UNSUPPORTED_TYPE, ERROR_WRITE_FAULT, HANDLE, WAIT_ABANDONED,
+    WAIT_OBJECT_0, WIN32_ERROR,
 };
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 use windows::Win32::System::Com::CoTaskMemFree;
@@ -25,6 +26,7 @@ use windows::Win32::System::LibraryLoader::{
     SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32,
 };
 use windows::Win32::System::Registry::*;
+use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
@@ -32,10 +34,11 @@ use windows::Win32::UI::Shell::{
     FOLDERID_ProgramFiles, FOLDERID_Windows, IsUserAnAdmin, SHGetKnownFolderPath, KF_FLAG_DEFAULT,
 };
 
-use super::config::{self, Active, Config};
+use super::config::{self, Snapshot};
 use super::{devices, note, number, x64};
 use crate::display::driver::{
-    self, file, Installed, Marker, Problem, Task, FILES, HARDWARE_ID, MARKER,
+    self, file, Installed, Marker, Problem, Removal, Seen, Task, FILES, HARDWARE_ID, MARKER,
+    MARKER_TMP,
 };
 
 /// Where the driver looks for the folder of its settings.
@@ -48,17 +51,19 @@ const UMDF: PCWSTR = w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\WUDF\\
 /// ERROR_INTERNAL_ERROR, for a fault of our own.
 const PANICKED: Problem = Problem::Failed(1359);
 
-/// The screens as they were, and the configuration that gives them.
-type Screens = (Config, Vec<Active>);
+/// Held while a helper installs or removes. `Global`, as another user's session
+/// is the same machine.
+const ONE_AT_A_TIME: PCWSTR = w!("Global\\PocketPadDisplayHelper");
 
 /// Does what a launch with `--install-display` or `--remove-display` asks and
 /// gives the code to end with. Nothing for any other launch.
 pub fn helper(args: impl Iterator<Item = OsString>) -> Option<i32> {
     let outcome = driver::task(args)?.and_then(|task| {
         harden();
+        let _alone = Alone::take()?;
         let done = catch_unwind(|| match task {
             Task::Install => install(),
-            Task::Remove => remove(),
+            Task::Remove => remove().and_then(Removal::outcome),
         });
         done.unwrap_or(Err(PANICKED))
     });
@@ -77,19 +82,62 @@ fn harden() {
     }
 }
 
+/// This helper's turn, until dropped. Any program may make a mutex of this
+/// name first; all it can do with that is keep the helper from working, as
+/// nothing is done without the turn.
+struct Alone(HANDLE);
+
+impl Alone {
+    fn take() -> Result<Self, Problem> {
+        // SAFETY: a constant string. The handle is closed by `drop`.
+        let made = unsafe { CreateMutexW(None, false, ONE_AT_A_TIME) };
+        let handle = made.map_err(|error| {
+            note(format_args!("順番を取れません: {}", error.message()));
+            Problem::Busy
+        })?;
+        // SAFETY: the handle is open.
+        match unsafe { WaitForSingleObject(handle, 0) } {
+            // Abandoned: the one before was ended without letting go.
+            WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Self(handle)),
+            _ => {
+                // SAFETY: opened above and closed only here.
+                let _ = unsafe { CloseHandle(handle) };
+                Err(Problem::Busy)
+            }
+        }
+    }
+}
+
+impl Drop for Alone {
+    fn drop(&mut self) {
+        // SAFETY: owned by this thread since `take`, and closed only here.
+        unsafe {
+            let _ = ReleaseMutex(self.0);
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
 fn install() -> Result<Installed, Problem> {
     require_admin()?;
     if !x64() {
         return Err(Problem::Failed(ERROR_NOT_SUPPORTED.0));
     }
-    // What is there already is left as it is.
-    let (_, found) = windows_step("デバイスを調べる", devices::ours())?;
-    if !found.is_empty() {
-        return Err(Problem::Existing);
-    }
     let folder = folder()?;
     plain_folders(&folder)?;
-    match fs::read_dir(&folder).map(|mut entries| entries.next().is_some()) {
+    // What is there already is left as it is.
+    let record = step("入れた記録を読む", driver::read_record(&folder))?;
+    let (_, found) = windows_step("デバイスを調べる", devices::ours())?;
+    let found: Vec<Seen> = found.into_iter().map(|device| device.seen).collect();
+    if driver::stands_in_the_way(record.as_ref(), &found) {
+        return Err(Problem::Existing);
+    }
+    // A record that was never finished is all there is if the first write was
+    // cut off, and nothing had been done by then.
+    let taken = |entry: io::Result<fs::DirEntry>| {
+        entry.map_or(true, |entry| entry.file_name() != MARKER_TMP)
+    };
+    match fs::read_dir(&folder).map(|mut entries| entries.any(taken)) {
         Ok(true) => return Err(Problem::Folder),
         Err(error) if error.kind() != io::ErrorKind::NotFound => {
             return step("入れる場所を調べる", Err(error))
@@ -107,21 +155,34 @@ fn install() -> Result<Installed, Problem> {
             )
         }
     }
-    let screens = step("画面の構成を読む", config::current())?;
+    let screens = step("画面の構成を読む", config::snapshot())?;
+    // Every copy there is now has to be known, or one of them could be taken
+    // for ours later.
+    let (before, unread) = copies_of_the_inf()?;
+    if let Some(error) = unread {
+        return step("ドライバの一覧を読む", Err(error));
+    }
     let mut marker = Marker {
         device: None,
-        before: copies_of_the_inf()?,
+        before: Some(before),
         umdf_was_there: key_exists(UMDF),
     };
-    step("フォルダーを作る", fs::create_dir_all(&folder))?;
-    plain_folders(&folder)?;
-    write_marker(&folder, &marker)?;
+    driver::in_new_folder(&folder, || {
+        step("フォルダーを作る", fs::create_dir_all(&folder))?;
+        plain_folders(&folder)?;
+        write_marker(&folder, &marker)
+    })?;
 
     // From here on there is something to take back.
     let done = catch_unwind(AssertUnwindSafe(|| {
         let restart = put_in(&folder, &mut marker)?;
-        settle(&screens)?;
-        Ok(restart)
+        let settled = settle(&screens);
+        // There is one code to end with. The screens are what the user has to
+        // see to now; Windows asks for its restart by itself.
+        if restart && settled.is_err() {
+            note("PCの再起動も必要です");
+        }
+        settled.map(|()| restart)
     }));
     match done.unwrap_or(Err(PANICKED)) {
         Ok(true) => Ok(Installed::Restart),
@@ -129,11 +190,13 @@ fn install() -> Result<Installed, Problem> {
         // The driver is in; only the screens are not as they were.
         Err(Problem::Screens) => Err(Problem::Screens),
         Err(problem) => {
-            note("入れた分を元に戻します");
-            if let Err(left) = take_out(&folder, &marker, Some(screens)) {
-                note(format_args!("元に戻しきれません: {left:?}"));
-            }
-            Err(problem)
+            note(format_args!("入れた分を元に戻します: {problem:?}"));
+            let rollback = catch_unwind(AssertUnwindSafe(|| {
+                take_out(&folder, &marker, Some(screens))
+            }));
+            let rollback = rollback.unwrap_or(Err(PANICKED));
+            note(format_args!("元に戻した結果: {rollback:?}"));
+            Err(driver::after_rollback(problem, rollback))
         }
     }
 }
@@ -148,7 +211,7 @@ fn put_in(folder: &Path, marker: &mut Marker) -> Result<bool, Problem> {
     }
     set_registry_path(folder)?;
     let mut written = Ok(());
-    let created = devices::create(|id| {
+    let created = devices::create(true, |id| {
         marker.device = Some(id.into());
         written = write_marker(folder, marker);
         written.map_err(|_| windows::core::Error::from(ERROR_WRITE_FAULT))
@@ -172,7 +235,7 @@ fn put_in(folder: &Path, marker: &mut Marker) -> Result<bool, Problem> {
 }
 
 /// Takes the new monitor off the desktop and sees to the owner's screens.
-fn settle((original, before): &Screens) -> Result<(), Problem> {
+fn settle(was: &Snapshot) -> Result<(), Problem> {
     // Windows adds a new monitor to the desktop by itself, after a moment.
     for _ in 0..20 {
         // A screen that is just arriving may not be readable yet.
@@ -184,59 +247,71 @@ fn settle((original, before): &Screens) -> Result<(), Problem> {
     if let Err(why) = config::detach() {
         note(why);
     }
-    if config::as_before(before) {
+    if config::as_before(&was.screens) {
         return Ok(());
     }
-    config::restore(original, before).map_err(|why| {
+    config::restore(was).map_err(|why| {
         note(why);
         Problem::Screens
     })
 }
 
-fn remove() -> Result<Installed, Problem> {
+fn remove() -> Result<Removal, Problem> {
     require_admin()?;
     let folder = folder()?;
     plain_folders(&folder)?;
-    let Some(marker) = step("入れた記録を読む", read_marker(&folder))? else {
+    let Some(marker) = step("入れた記録を読む", driver::read_record(&folder))? else {
         // Nothing here is ours to remove.
         let (_, found) = windows_step("デバイスを調べる", devices::ours())?;
         return if found.is_empty() {
-            Ok(Installed::Done)
+            Ok(Removal {
+                failed: None,
+                restart: false,
+                screens_left: false,
+            })
         } else {
             Err(Problem::Existing)
         };
     };
     // Removing is the way out of trouble, so it does not depend on this.
-    let screens = config::current().ok();
+    let screens = config::snapshot().ok();
     take_out(&folder, &marker, screens)
 }
 
 /// Removes what the record says was put there, and nothing else.
-fn take_out(folder: &Path, marker: &Marker, before: Option<Screens>) -> Result<Installed, Problem> {
+fn take_out(folder: &Path, marker: &Marker, before: Option<Snapshot>) -> Result<Removal, Problem> {
     let (list, found) = windows_step("デバイスを調べる", devices::ours())?;
     let (made, others): (Vec<_>, Vec<_>) = found
         .into_iter()
-        .partition(|device| marker.made(&device.id));
+        .partition(|device| marker.owns(&device.seen));
     // Someone else's monitor stays as it is set.
     if !made.is_empty() && others.is_empty() {
         if let Err(why) = config::detach() {
             note(why);
         }
     }
-    let expected = before.map(|(original, screens)| {
-        let had_ours = screens.iter().any(|screen| screen.ours);
+    let expected = before.map(|mut was| {
         // With the virtual screen in it, the old configuration cannot be given
         // back once the device is gone.
-        let now = had_ours.then(config::current).and_then(Result::ok);
-        let original = now.map_or(original, |(config, _)| config);
-        (original, config::without_ours(&screens))
+        if was.screens.iter().any(|screen| screen.ours) {
+            if let Ok((config, _)) = config::current() {
+                was.config = config;
+            }
+        }
+        was
     });
     let mut restart = false;
     for device in &made {
         match windows_step("デバイスを削除する", devices::remove(&list, device)) {
             Ok(reboot) => restart |= reboot,
             // Its driver and settings are still in use, so they stay.
-            Err(_) => return Ok(Installed::Restart),
+            Err(problem) => {
+                return Ok(Removal {
+                    failed: Some(problem),
+                    restart: true,
+                    screens_left: false,
+                })
+            }
         }
     }
     // Everything else is tried, so that one failure does not leave the rest.
@@ -254,27 +329,35 @@ fn take_out(folder: &Path, marker: &Marker, before: Option<Screens>) -> Result<I
         done = remove_files(folder);
     }
     let mut screens_left = false;
-    if let Some((original, screens)) = expected {
+    if let Some(was) = expected {
         // Windows may take a moment to settle after a monitor went.
         sleep(Duration::from_secs(1));
-        if !config::stayed(&screens) {
-            screens_left = !others.is_empty() || config::restore(&original, &screens).is_err();
+        let was = was.without_gone();
+        if !config::stayed(&was.screens) {
+            screens_left = config::restore(&was).map_err(note).is_err();
         }
     }
-    match done {
-        Err(_) if restart => Ok(Installed::Restart),
-        Err(problem) => Err(problem),
-        Ok(()) if screens_left => Err(Problem::Screens),
-        Ok(()) if restart => Ok(Installed::Restart),
-        Ok(()) => Ok(Installed::Done),
-    }
+    Ok(Removal {
+        failed: done.err(),
+        restart,
+        screens_left,
+    })
 }
 
-/// The copies Windows made of our INF, but for those it had before.
+/// The copies Windows made of our INF, but for those it had before. One that
+/// cannot be read is left, as it may be anyone's.
 fn remove_packages(marker: &Marker) -> Result<(), Problem> {
+    let Some(before) = &marker.before else {
+        note("記録が途中で切れているので、ドライバの写しは削除しません");
+        return Ok(());
+    };
+    let (copies, unread) = copies_of_the_inf()?;
+    if let Some(error) = unread {
+        note(format_args!("読めないドライバの一覧があります: {error}"));
+    }
     let mut done = Ok(());
-    for name in copies_of_the_inf()? {
-        if marker.before.contains(&name) {
+    for name in copies {
+        if before.contains(&name) {
             continue;
         }
         // SAFETY: a string that ends in a zero. Without the force flag a
@@ -287,7 +370,7 @@ fn remove_packages(marker: &Marker) -> Result<(), Problem> {
 
 fn remove_files(folder: &Path) -> Result<(), Problem> {
     // The record last.
-    for name in FILES.into_iter().chain([MARKER]) {
+    for name in FILES.into_iter().chain([MARKER_TMP, MARKER]) {
         match fs::remove_file(folder.join(name)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
                 return step(name, Err(error));
@@ -352,34 +435,16 @@ fn plain_folders(folder: &Path) -> Result<(), Problem> {
     Ok(())
 }
 
-/// The `oem*.inf` files of Windows that are byte for byte our INF.
-fn copies_of_the_inf() -> Result<Vec<String>, Problem> {
+/// The `oem*.inf` files of Windows that are byte for byte our INF, and why one
+/// of them could not be read, if one could not.
+fn copies_of_the_inf() -> Result<(Vec<String>, Option<io::Error>), Problem> {
     let ours = file("MttVDD.inf").ok_or(PANICKED)?;
     let folder = known_folder(&FOLDERID_Windows)?.join("INF");
-    let entries = step("ドライバの一覧を読む", fs::read_dir(folder))?;
-    Ok(entries
-        .flatten()
-        .filter(|entry| {
-            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            name.starts_with("oem")
-                && name.ends_with(".inf")
-                && fs::read(entry.path()).is_ok_and(|bytes| bytes == *ours)
-        })
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .collect())
-}
-
-/// The record of an install, if there is one.
-pub fn read_marker(folder: &Path) -> io::Result<Option<Marker>> {
-    match fs::read_to_string(folder.join(MARKER)) {
-        Ok(text) => Ok(Some(Marker::from_text(&text))),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
+    step("ドライバの一覧を読む", driver::copies_of(&ours, &folder))
 }
 
 fn write_marker(folder: &Path, marker: &Marker) -> Result<(), Problem> {
-    step(MARKER, fs::write(folder.join(MARKER), marker.to_text()))
+    step(MARKER, driver::write_record(folder, marker))
 }
 
 fn step<T>(what: &str, result: io::Result<T>) -> Result<T, Problem> {
@@ -555,7 +620,7 @@ mod tests {
     use std::process::Command;
 
     use super::*;
-    use crate::display::driver::Driver;
+    use crate::display::driver::{read_record, Driver};
 
     /// A device of the driver's id that PocketPad did not make, taken away
     /// again however the test ends.
@@ -564,10 +629,33 @@ mod tests {
     impl Drop for Foreign {
         fn drop(&mut self) {
             let (list, found) = devices::ours().unwrap();
-            for device in found.iter().filter(|device| device.id == self.0) {
+            for device in found.iter().filter(|device| device.seen.id == self.0) {
                 devices::remove(&list, device).unwrap();
             }
         }
+    }
+
+    fn run(task: Task) -> Result<Installed, Problem> {
+        let exe = std::env::var_os("POCKETPAD_EXE").expect("the exe to try");
+        // As administrator already, so this is the helper without the prompt.
+        let ended = Command::new(exe).arg(task.flag()).status().unwrap();
+        driver::outcome(ended.code().unwrap() as u32)
+    }
+
+    fn there() -> Vec<String> {
+        let (_, found) = devices::ours().unwrap();
+        found.into_iter().map(|device| device.seen.id).collect()
+    }
+
+    /// Makes a device as someone else's installer would, without our mark.
+    fn foreign() -> Foreign {
+        let mut id = String::new();
+        devices::create(false, |made| {
+            id = made.into();
+            Ok(())
+        })
+        .unwrap();
+        Foreign(id)
     }
 
     #[test]
@@ -577,32 +665,75 @@ mod tests {
             std::env::var_os("POCKETPAD_CI_DISPLAY").is_some(),
             "CI only"
         );
-        let exe = std::env::var_os("POCKETPAD_EXE").expect("the exe to try");
-        assert!(devices::ours().unwrap().1.is_empty(), "not a clean machine");
-        let mut id = String::new();
-        devices::create(|made| {
-            id = made.into();
-            Ok(())
-        })
-        .unwrap();
-        let foreign = Foreign(id.clone());
+        assert!(there().is_empty(), "not a clean machine");
+        let foreign = foreign();
+        let id = foreign.0.clone();
         assert_eq!(super::super::driver(), Driver::Other);
         let folder = folder().unwrap();
-        // As administrator already, so this is the helper without the prompt.
         for task in [Task::Install, Task::Remove] {
-            let ended = Command::new(&exe).arg(task.flag()).status().unwrap();
-            assert_eq!(
-                driver::outcome(ended.code().unwrap() as u32),
-                Err(Problem::Existing),
-                "{task:?}"
-            );
-            let (_, found) = devices::ours().unwrap();
-            let ids: Vec<&str> = found.iter().map(|device| device.id.as_str()).collect();
-            assert_eq!(ids, [id.as_str()], "{task:?}");
+            assert_eq!(run(task), Err(Problem::Existing), "{task:?}");
+            assert_eq!(there(), [id.as_str()], "{task:?}");
             assert!(!folder.exists(), "{task:?}");
             assert_eq!(registry_path(), Ok(None), "{task:?}");
         }
         drop(foreign);
-        assert!(devices::ours().unwrap().1.is_empty());
+        assert!(there().is_empty());
+    }
+
+    /// Someone deletes our device in Device Manager and installs the driver by
+    /// its own installer: Windows gives their device the id that ours had.
+    #[test]
+    #[ignore = "needs the installed driver and makes a device: CI only"]
+    fn a_device_that_took_our_id_is_not_taken_for_ours() {
+        assert!(
+            std::env::var_os("POCKETPAD_CI_DISPLAY").is_some(),
+            "CI only"
+        );
+        assert_eq!(super::super::driver(), Driver::Ours);
+        let folder = folder().unwrap();
+        let marker = read_record(&folder).unwrap().expect("our record");
+        let ours = marker.device.clone().expect("the id of our device");
+        {
+            let (list, found) = devices::ours().unwrap();
+            devices::remove(&list, &found[0]).unwrap();
+        }
+        let foreign = foreign();
+        println!("ours was {ours}, the new one is {}", foreign.0);
+        assert!(foreign.0.eq_ignore_ascii_case(&ours), "another id");
+        let inf = HSTRING::from(folder.join("MttVDD.inf").as_os_str());
+        // SAFETY: the strings end in a zero and outlive the call.
+        unsafe {
+            UpdateDriverForPlugAndPlayDevicesW(
+                None,
+                &HSTRING::from(HARDWARE_ID),
+                &inf,
+                INSTALLFLAG_FORCE,
+                None,
+            )
+        }
+        .unwrap();
+        assert_eq!(super::super::driver(), Driver::Other);
+        let packages = || copies_of_the_inf().unwrap().0;
+        let theirs = packages();
+        assert!(!theirs.is_empty());
+
+        assert_eq!(run(Task::Remove), Ok(Installed::Done));
+        assert_eq!(there(), [foreign.0.as_str()]);
+        assert_eq!(packages(), theirs);
+        // Only our own things went.
+        assert!(!folder.exists());
+        assert_eq!(registry_path(), Ok(None));
+        assert_eq!(super::super::driver(), Driver::Other);
+
+        // Cleared away for the steps that come after.
+        drop(foreign);
+        remove_packages(&Marker {
+            device: None,
+            before: Some(Vec::new()),
+            umdf_was_there: false,
+        })
+        .unwrap();
+        remove_umdf_key().unwrap();
+        assert!(there().is_empty() && packages().is_empty());
     }
 }

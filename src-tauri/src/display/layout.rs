@@ -76,6 +76,85 @@ pub fn new_origin(staying: &[Area]) -> (i32, i32) {
         .unwrap_or((0, 0))
 }
 
+/// Moves `screens` together so that one of them is the main one, which is the
+/// one at (0, 0). Nothing moves while one still is.
+pub fn to_main(screens: &mut [Area]) {
+    let (x, y) = new_origin(screens);
+    for screen in screens {
+        screen.x -= x;
+        screen.y -= y;
+    }
+}
+
+/// What is left to do about screens that were to stay as they were.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mending {
+    Nothing,
+    PutBack,
+    /// Other monitors are there now: nothing of the old arrangement is put
+    /// back, only the virtual screen is kept off.
+    KeepOff,
+}
+
+/// `before` and `now` are the owner's monitors that were plugged in then and are
+/// now.
+pub fn mending(before: &[String], now: &[String], as_before: bool) -> Mending {
+    let sorted = |names: &[String]| {
+        let mut names = names.to_vec();
+        names.sort();
+        names
+    };
+    if sorted(before) != sorted(now) {
+        Mending::KeepOff
+    } else if as_before {
+        Mending::Nothing
+    } else {
+        Mending::PutBack
+    }
+}
+
+/// Which of two lists of paths holds the one to take to a monitor, and where.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    Shown(usize),
+    Any(usize),
+}
+
+/// For each monitor of `wanted`, with where it is to be, the path that brings
+/// it back. `shown` are the paths in use and `every` all there are, each told by
+/// its monitor and its source. Monitors that were at the same place showed the
+/// same, so they share a source. Each other one gets a source of its own: the
+/// one it is on if no monitor before it took that.
+pub fn ways<M: PartialEq, S: PartialEq + Copy>(
+    wanted: &[(M, Area)],
+    shown: &[(M, S)],
+    every: &[(M, S)],
+) -> Vec<Option<Way>> {
+    let mut taken: Vec<(Area, S)> = Vec::new();
+    wanted
+        .iter()
+        .map(|(monitor, at)| {
+            let find = |fits: &dyn Fn(S) -> bool| {
+                let to = |(other, source): &(M, S)| other == monitor && fits(*source);
+                let current = shown.iter().position(to);
+                let current = current.map(|i| (Way::Shown(i), shown[i].1));
+                current.or_else(|| {
+                    let any = every.iter().position(to);
+                    any.map(|i| (Way::Any(i), every[i].1))
+                })
+            };
+            let shared = taken.iter().find(|(other, _)| other == at);
+            let found = shared
+                .and_then(|&(_, same)| find(&|source| source == same))
+                .or_else(|| find(&|source| taken.iter().all(|&(_, other)| other != source)));
+            if let Some((_, source)) = found {
+                taken.push((*at, source));
+            }
+            found.map(|(way, _)| way)
+        })
+        .collect()
+}
+
 /// A frequency as Windows tells it, equal to any other way of writing it.
 #[derive(Clone, Copy, Debug)]
 pub struct Rate(pub u32, pub u32);
@@ -292,6 +371,102 @@ mod tests {
         assert_eq!(new_origin(&[area(-1920, 0, 1920, 1080)]), (-1920, 0));
         let both_away = [area(-3000, 0, 9, 9), area(1440, 100, 9, 9)];
         assert_eq!(new_origin(&both_away), (1440, 100));
+    }
+
+    #[test]
+    fn screens_that_stay_are_moved_only_if_none_is_the_main_one() {
+        let moved = |mut screens: Vec<Area>| {
+            to_main(&mut screens);
+            screens
+        };
+        let stays = vec![area(-9, 0, 9, 9), area(0, 0, 9, 9), area(9, 5, 9, 9)];
+        assert_eq!(moved(stays.clone()), stays);
+        assert_eq!(
+            moved(vec![area(-1920, 100, 9, 9), area(1440, 0, 9, 9)]),
+            [area(-3360, 100, 9, 9), area(0, 0, 9, 9)]
+        );
+        assert_eq!(moved(Vec::new()), []);
+    }
+
+    #[test]
+    fn an_old_arrangement_is_only_for_the_same_monitors() {
+        let of = |names: &[&str]| names.iter().map(|&n| n.to_string()).collect::<Vec<_>>();
+        let (both, one) = (of(&["A", "B"]), of(&["A"]));
+        assert_eq!(mending(&both, &of(&["B", "A"]), true), Mending::Nothing);
+        assert_eq!(mending(&both, &both, false), Mending::PutBack);
+        // Docked or undocked, whatever the screens look like.
+        for as_before in [false, true] {
+            assert_eq!(mending(&both, &one, as_before), Mending::KeepOff);
+            assert_eq!(mending(&one, &both, as_before), Mending::KeepOff);
+            assert_eq!(mending(&one, &of(&["B"]), as_before), Mending::KeepOff);
+        }
+    }
+
+    /// Every way to reach A and B, each over either of two sources.
+    const EVERY: [(char, u8); 4] = [('A', 0), ('A', 1), ('B', 0), ('B', 1)];
+
+    fn sources(
+        wanted: &[(char, Area)],
+        shown: &[(char, u8)],
+        every: &[(char, u8)],
+    ) -> Vec<Option<(char, u8)>> {
+        let found = ways(wanted, shown, every);
+        let path = |way| match way {
+            Way::Shown(index) => shown[index],
+            Way::Any(index) => every[index],
+        };
+        found.into_iter().map(|way| way.map(path)).collect()
+    }
+
+    const LEFT: Area = Area {
+        x: 0,
+        y: 0,
+        width: 9,
+        height: 9,
+    };
+    const RIGHT: Area = Area {
+        x: 9,
+        y: 0,
+        width: 9,
+        height: 9,
+    };
+
+    #[test]
+    fn a_monitor_that_was_dropped_gets_a_source_no_other_takes() {
+        // A was dropped, and Windows moved B to the source A had.
+        let found = sources(&[('A', LEFT), ('B', RIGHT)], &[('B', 0)], &EVERY);
+        assert_eq!(found, [Some(('A', 0)), Some(('B', 1))]);
+    }
+
+    #[test]
+    fn monitors_turned_into_clones_are_apart_again() {
+        let clones = [('A', 0), ('B', 0)];
+        let found = sources(&[('A', LEFT), ('B', RIGHT)], &clones, &EVERY);
+        assert_eq!(found, [Some(('A', 0)), Some(('B', 1))]);
+        // Those that showed the same before do so again.
+        let apart = [('A', 1), ('B', 0)];
+        let found = sources(&[('A', LEFT), ('B', LEFT)], &apart, &EVERY);
+        assert_eq!(found, [Some(('A', 1)), Some(('B', 1))]);
+    }
+
+    #[test]
+    fn a_path_in_use_is_kept_where_it_can_be() {
+        let shown = [('A', 1), ('B', 0)];
+        let found = ways(&[('A', LEFT), ('B', RIGHT)], &shown, &EVERY);
+        assert_eq!(found, [Some(Way::Shown(0)), Some(Way::Shown(1))]);
+    }
+
+    #[test]
+    fn a_monitor_that_cannot_be_reached_is_left_out() {
+        let wanted = [('A', LEFT), ('C', RIGHT), ('B', RIGHT)];
+        let one_source = [('A', 0), ('B', 0)];
+        assert_eq!(
+            sources(&wanted, &[], &one_source),
+            [Some(('A', 0)), None, None]
+        );
+        // Wanted as a clone, but this one cannot show that source.
+        let found = sources(&[('A', LEFT), ('B', LEFT)], &[], &[('A', 0), ('B', 1)]);
+        assert_eq!(found, [Some(('A', 0)), Some(('B', 1))]);
     }
 
     fn main_screen() -> (String, Setting) {
