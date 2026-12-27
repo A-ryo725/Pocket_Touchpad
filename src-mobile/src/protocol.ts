@@ -104,6 +104,9 @@ export interface Shortcut {
 /** `auto` ignores palms on a tablet's screen only. */
 export type PalmRejection = 'auto' | 'on' | 'off';
 
+/** What the PC has the phone or tablet be. */
+export type Mode = 'touchpad' | 'pen' | 'monitor';
+
 export interface ClientConfig {
   showButtons: boolean;
   showShortcutBar: boolean;
@@ -120,8 +123,11 @@ export interface ClientConfig {
   shortcuts: Shortcut[];
   /** The PC drops all input, so the phone sends none. */
   paused: boolean;
-  /** Only a pen works, and it works like one: fingers are ignored. */
-  penMode: boolean;
+  /**
+   * As a pen tablet only a pen works, and it works like one. As a second
+   * monitor the screen fills the frame. In neither do fingers move the cursor.
+   */
+  mode: Mode;
   /** Video of the PC's screen may be shown in the frame. */
   screen: boolean;
   /** Width / height of the screen the pen draws on. */
@@ -146,7 +152,6 @@ export function parseConfig(text: string): ClientConfig | null {
     'swipeNavigation',
     'pinchZoom',
     'paused',
-    'penMode',
     'screen',
   ];
   const valid =
@@ -154,6 +159,7 @@ export function parseConfig(text: string): ClientConfig | null {
     ['top', 'bottom'].includes(config.shortcutBarPosition) &&
     ['auto', 'portrait', 'landscape'].includes(config.orientation) &&
     ['auto', 'on', 'off'].includes(config.palmRejection) &&
+    ['touchpad', 'pen', 'monitor'].includes(config.mode) &&
     Number.isFinite(config.screenAspect) &&
     config.screenAspect > 0 &&
     Array.isArray(config.gestures) &&

@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use super::{InputBackend, InputError, Key, Modifier, MouseButton, PenPhase, PenSample, TargetOs};
-use crate::config::{Action, Gestures, Settings, Shortcut};
+use crate::config::{Action, Gestures, Mode, Settings, Shortcut};
 use crate::protocol::{ButtonState, ClientEvent, Gesture};
 
 /// Feel of the pointer and scroll. Speeds are finger CSS px per ms.
@@ -279,7 +279,7 @@ pub struct InputEngine {
     natural_scroll: bool,
     shortcuts: Vec<Shortcut>,
     gestures: Gestures,
-    pen_mode: bool,
+    mode: Mode,
     motion: Motion,
     session: Option<u64>,
     last_session: u64,
@@ -301,7 +301,7 @@ impl InputEngine {
             natural_scroll: true,
             shortcuts: Vec::new(),
             gestures: Gestures::default(),
-            pen_mode: false,
+            mode: Mode::default(),
             motion: Motion::default(),
             session: None,
             last_session: 0,
@@ -318,9 +318,9 @@ impl InputEngine {
         self.natural_scroll = settings.natural_scroll;
         self.shortcuts = settings.shortcuts;
         self.gestures = settings.gestures;
-        if self.pen_mode != settings.pen_mode {
-            self.pen_mode = settings.pen_mode;
-            // The other mode has no way to let go of these.
+        if self.mode != settings.mode {
+            self.mode = settings.mode;
+            // The new mode may have no way to let go of what the old one held.
             self.release_all();
         }
     }
@@ -375,12 +375,12 @@ impl InputEngine {
         if self.session != Some(session) {
             return None;
         }
-        // Frames of the other mode were sent before the phone heard of this one,
+        // Frames of another mode were sent before the phone heard of this one,
         // and what they press would never be released.
         let wanted = match event {
-            ClientEvent::Pen(_) => self.pen_mode,
+            ClientEvent::Pen(_) => self.mode != Mode::Touchpad,
             ClientEvent::Shortcut { .. } | ClientEvent::Pong { .. } => true,
-            _ => !self.pen_mode,
+            _ => self.mode == Mode::Touchpad,
         };
         if !wanted {
             return None;
@@ -1628,9 +1628,9 @@ mod tests {
         assert_eq!(rig.rec.take(), []);
     }
 
-    fn pen_settings(pen_mode: bool) -> Settings {
+    fn mode_settings(mode: Mode) -> Settings {
         Settings {
-            pen_mode,
+            mode,
             ..settings(0.0)
         }
     }
@@ -1653,7 +1653,7 @@ mod tests {
 
     #[test]
     fn a_pen_hovers_draws_and_leaves() {
-        let mut rig = Rig::new(pen_settings(true));
+        let mut rig = Rig::new(mode_settings(Mode::Pen));
         let hover = sample(PenPhase::Hover, 1);
         let contact = sample(PenPhase::Contact, 2);
         for event in [ClientEvent::Pen(hover), ClientEvent::Pen(contact), LEAVE] {
@@ -1669,16 +1669,15 @@ mod tests {
     }
 
     #[test]
-    fn a_pen_is_ignored_outside_pen_mode() {
-        let mut rig = Rig::new(pen_settings(false));
+    fn a_touchpad_ignores_a_pen() {
+        let mut rig = Rig::new(mode_settings(Mode::Touchpad));
         rig.send(ClientEvent::Pen(sample(PenPhase::Contact, 1)));
         assert!(!rig.engine.pen_active());
         assert_eq!(rig.rec.take(), []);
     }
 
-    #[test]
-    fn only_the_pen_and_shortcuts_work_in_pen_mode() {
-        let mut rig = Rig::new(pen_settings(true));
+    /// Everything a finger on a touchpad sends.
+    fn send_fingers(rig: &mut Rig) {
         rig.send(ClientEvent::Move { dx: 160, dy: 160 });
         rig.send(ClientEvent::Scroll { dx: 160, dy: 160 });
         rig.button(MouseButton::Left, ButtonState::Down);
@@ -1687,18 +1686,29 @@ mod tests {
         rig.send(ClientEvent::Gesture {
             gesture: Gesture::Tap,
         });
-        assert_eq!(rig.rec.take(), []);
-        rig.send(ClientEvent::Shortcut { id: 7 });
-        assert!(rig.rec.take().contains(&T_DOWN));
+    }
+
+    #[test]
+    fn only_the_pen_and_shortcuts_work_as_pen_tablet_and_monitor() {
+        for mode in [Mode::Pen, Mode::Monitor] {
+            let mut rig = Rig::new(mode_settings(mode));
+            send_fingers(&mut rig);
+            assert_eq!(rig.rec.take(), [], "{mode:?}");
+            rig.send(ClientEvent::Shortcut { id: 7 });
+            assert!(rig.rec.take().contains(&T_DOWN), "{mode:?}");
+            let drawing = sample(PenPhase::Contact, 1);
+            rig.send(ClientEvent::Pen(drawing));
+            assert_eq!(rig.rec.take(), [Call::Pen(drawing)], "{mode:?}");
+        }
     }
 
     #[test]
     fn leaving_pen_mode_lifts_the_pen_for_good() {
-        let mut rig = Rig::new(pen_settings(true));
+        let mut rig = Rig::new(mode_settings(Mode::Pen));
         let drawing = ClientEvent::Pen(sample(PenPhase::Contact, 1));
         rig.send(drawing);
         rig.rec.take();
-        rig.engine.apply_settings(&pen_settings(false));
+        rig.engine.apply_settings(&mode_settings(Mode::Touchpad));
         assert_eq!(rig.rec.take(), [Call::PenLeave]);
         // Sent before the phone heard of it.
         rig.send(drawing);
@@ -1706,22 +1716,34 @@ mod tests {
     }
 
     #[test]
-    fn entering_pen_mode_releases_buttons() {
-        let mut rig = Rig::new(pen_settings(false));
-        rig.button(MouseButton::Left, ButtonState::Down);
-        rig.rec.take();
-        rig.engine.apply_settings(&pen_settings(true));
-        assert_eq!(rig.rec.take(), [LEFT_UP]);
+    fn every_change_of_mode_lets_go_of_what_is_held() {
+        let modes = [Mode::Touchpad, Mode::Pen, Mode::Monitor];
+        for from in modes {
+            for to in modes.into_iter().filter(|&to| to != from) {
+                let mut rig = Rig::new(mode_settings(from));
+                // What the mode can hold.
+                let released = if from == Mode::Touchpad {
+                    rig.button(MouseButton::Left, ButtonState::Down);
+                    LEFT_UP
+                } else {
+                    rig.send(ClientEvent::Pen(sample(PenPhase::Contact, 1)));
+                    Call::PenLeave
+                };
+                rig.rec.take();
+                rig.engine.apply_settings(&mode_settings(to));
+                assert_eq!(rig.rec.take(), [released], "{from:?} to {to:?}");
+            }
+        }
     }
 
     #[test]
     fn other_settings_do_not_interrupt_a_stroke() {
-        let mut rig = Rig::new(pen_settings(true));
+        let mut rig = Rig::new(mode_settings(Mode::Pen));
         rig.send(ClientEvent::Pen(sample(PenPhase::Contact, 1)));
         rig.rec.take();
         rig.engine.apply_settings(&Settings {
             haptics: false,
-            ..pen_settings(true)
+            ..mode_settings(Mode::Pen)
         });
         assert_eq!(rig.rec.take(), []);
         assert!(rig.engine.pen_active());
@@ -1729,7 +1751,7 @@ mod tests {
 
     #[test]
     fn release_all_and_the_end_of_a_session_lift_the_pen() {
-        let mut rig = Rig::new(pen_settings(true));
+        let mut rig = Rig::new(mode_settings(Mode::Pen));
         let drawing = ClientEvent::Pen(sample(PenPhase::Contact, 1));
         rig.send(drawing);
         rig.rec.take();
@@ -1744,7 +1766,7 @@ mod tests {
 
     #[test]
     fn refresh_repeats_the_last_sample_while_the_pen_is_there() {
-        let mut rig = Rig::new(pen_settings(true));
+        let mut rig = Rig::new(mode_settings(Mode::Pen));
         let drawing = sample(PenPhase::Contact, 9);
         rig.engine.refresh_pen(rig.session);
         assert_eq!(rig.rec.take(), []);
@@ -1762,7 +1784,7 @@ mod tests {
 
     #[test]
     fn a_refused_pen_has_left() {
-        let mut rig = Rig::new(pen_settings(true));
+        let mut rig = Rig::new(mode_settings(Mode::Pen));
         let drawing = sample(PenPhase::Contact, 9);
         rig.rec.fail(&[Call::Pen(drawing)]);
         rig.send(ClientEvent::Pen(drawing));

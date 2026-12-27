@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
-use pocketpad_lib::config::Settings;
+use pocketpad_lib::config::{Mode, Settings};
 use pocketpad_lib::input::{
     InputBackend, InputEngine, InputError, Key, MouseButton, PenPhase, PenSample,
 };
@@ -935,7 +935,7 @@ async fn start_pen(refresh: Duration) -> Server {
     })
     .await;
     server.hub.update_settings(Settings {
-        pen_mode: true,
+        mode: Mode::Pen,
         ..server.hub.settings()
     });
     server
@@ -976,7 +976,7 @@ async fn repeating_a_pen_does_not_keep_a_silent_tablet_connected() {
     })
     .await;
     server.hub.update_settings(Settings {
-        pen_mode: true,
+        mode: Mode::Pen,
         ..server.hub.settings()
     });
     let mut socket = server.connect("a").await;
@@ -1003,14 +1003,14 @@ async fn turning_pen_mode_off_lifts_the_pen_and_tells_the_tablet() {
     let mut server = start_pen(NEVER).await;
     let mut socket = server.connect("a").await;
     let config = next_config(&mut socket).await;
-    assert_eq!(config["penMode"], true);
+    assert_eq!(config["mode"], "pen");
     assert!(config["screenAspect"].as_f64().unwrap() > 0.0);
     send(&mut socket, &PEN_DOWN).await;
     assert_eq!(server.call().await, PEN);
     server.hub.update_settings(Settings {
-        pen_mode: false,
+        mode: Mode::Touchpad,
         ..server.hub.settings()
     });
     assert_eq!(server.call().await, Call::PenLeave);
-    assert_eq!(next_config(&mut socket).await["penMode"], false);
+    assert_eq!(next_config(&mut socket).await["mode"], "touchpad");
 }

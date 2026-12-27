@@ -144,11 +144,13 @@ export function showSettings(form: HTMLFormElement, settings: Settings): void {
     // anything else here is what the PC really has.
     if (control.type === 'checkbox') {
       (control as HTMLInputElement).checked = value === true;
+    } else if (control.type === 'radio') {
+      (control as HTMLInputElement).checked = control.value === value;
     } else {
       control.value = String(value);
     }
-    // The screen goes into the frame of pen tablet mode.
-    if (control.dataset.setting === 'mirrorScreen') control.disabled = !settings.penMode;
+    // A pen tablet may show the screen in its frame; a second monitor always does.
+    if (control.dataset.setting === 'mirrorScreen') control.disabled = settings.mode !== 'pen';
     showAmount(control);
   }
 }

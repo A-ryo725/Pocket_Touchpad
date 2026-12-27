@@ -98,7 +98,7 @@ describe('parseConfig', () => {
     gestures: [1, 5],
     shortcuts: [{ id: 3, label: 'コピー' }],
     paused: false,
-    penMode: false,
+    mode: 'touchpad',
     screen: false,
     screenAspect: 1.6,
   };
@@ -109,6 +109,9 @@ describe('parseConfig', () => {
     expect(parseConfig(frame({ paused: true }))).toEqual({ ...config, paused: true });
     for (const palmRejection of ['on', 'off']) {
       expect(parseConfig(frame({ palmRejection }))).toEqual({ ...config, palmRejection });
+    }
+    for (const mode of ['pen', 'monitor']) {
+      expect(parseConfig(frame({ mode }))).toEqual({ ...config, mode });
     }
   });
 
@@ -125,7 +128,9 @@ describe('parseConfig', () => {
     expect(parseConfig(frame({ paused: undefined }))).toBeNull();
     expect(parseConfig(frame({ palmRejection: undefined }))).toBeNull();
     expect(parseConfig(frame({ palmRejection: true }))).toBeNull();
-    expect(parseConfig(frame({ penMode: undefined }))).toBeNull();
+    for (const mode of [undefined, 'extend', true]) {
+      expect(parseConfig(frame({ mode }))).toBeNull();
+    }
     expect(parseConfig(frame({ screen: undefined }))).toBeNull();
     for (const screenAspect of [undefined, 0, -1, '1.6']) {
       expect(parseConfig(frame({ screenAspect }))).toBeNull();

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
-use pocketpad_lib::config::Settings;
+use pocketpad_lib::config::{Mode, Settings};
 use pocketpad_lib::input::{InputBackend, InputEngine, InputError, Key, MouseButton, PenSample};
 use pocketpad_lib::screen::{Picture, Pictures, Source, Wanted};
 use pocketpad_lib::server::{self, Hub, Timing};
@@ -113,7 +113,7 @@ struct Server {
 
 async fn start() -> Server {
     let settings = Settings {
-        pen_mode: true,
+        mode: Mode::Pen,
         mirror_screen: true,
         ..Settings::default()
     };
@@ -244,7 +244,10 @@ async fn it_runs_only_while_everything_asks_for_it() {
     let mut id = offer["id"].as_u64().unwrap();
     type Switch = fn(&Server, bool);
     let switches: [Switch; 3] = [
-        |server, on| server.change(|settings| settings.pen_mode = on),
+        |server, on| {
+            let mode = if on { Mode::Pen } else { Mode::Touchpad };
+            server.change(|settings| settings.mode = mode);
+        },
         |server, on| server.change(|settings| settings.mirror_screen = on),
         |server, on| server.hub.set_paused(!on),
     ];
@@ -270,6 +273,33 @@ async fn nothing_is_offered_while_it_is_off() {
     assert_eq!(next(&mut socket, "config").await["screen"], false);
     let offered = timeout(Duration::from_millis(300), next(&mut socket, "offer")).await;
     assert!(offered.is_err());
+}
+
+#[tokio::test]
+async fn a_second_monitor_is_shown_without_the_switch_and_through_a_pause() {
+    let server = start().await;
+    server.change(|settings| {
+        settings.mode = Mode::Monitor;
+        settings.mirror_screen = false;
+    });
+    let mut socket = server.connect().await;
+    let offer = next(&mut socket, "offer").await;
+    let _video = watch(&mut socket, &offer).await;
+    server.camera.until_running(1).await;
+
+    server.hub.set_paused(true);
+    let told = loop {
+        let config = next(&mut socket, "config").await;
+        if config["paused"] == true {
+            break config;
+        }
+    };
+    assert_eq!(told["screen"], true);
+    // Neither stopped nor begun anew.
+    let again = timeout(Duration::from_millis(300), next(&mut socket, "offer")).await;
+    assert!(again.is_err());
+    assert_eq!(server.camera.running(), 1);
+    assert_eq!(server.camera.started.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

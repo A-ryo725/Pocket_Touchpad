@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use pocketpad_lib::config::{BarPosition, PalmRejection, Settings};
+use pocketpad_lib::config::{BarPosition, Mode, PalmRejection, Settings};
 use pocketpad_lib::input::{
     InputBackend, InputEngine, InputError, Key, MouseButton, PenPhase, PenSample,
 };
@@ -123,7 +123,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--show-bar" => settings.show_shortcut_bar = true,
             "--bar-top" => settings.shortcut_bar_position = BarPosition::Top,
             "--ignore-palms" => settings.palm_rejection = PalmRejection::Auto,
-            "--pen" => settings.pen_mode = true,
+            "--pen" => settings.mode = Mode::Pen,
             "--screen" => {
                 let file = args.next().ok_or("--screen needs a file")?;
                 screen = Some(film(&std::fs::read(file)?));
