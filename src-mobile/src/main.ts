@@ -29,11 +29,12 @@ const link = new Connection(
         lostLifts.clear();
         lostPenLift.clear();
         // But what was sent just before it let go may have reached it after, and
-        // been taken. These arrive behind that: the pen is said to be away and
-        // the fingers are cancelled, which the PC ignores where nothing is.
+        // been taken. These arrive behind that: the pen is said to be away, the
+        // fingers are cancelled and the buttons let go, which the PC ignores
+        // where nothing is.
         sender.penAway();
         touch.cancelAll();
-        arbiter.clear();
+        arbiter.releaseAll();
         pen.reset();
       }
       if (switched) machine.reset();

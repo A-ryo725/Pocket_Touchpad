@@ -32,6 +32,15 @@ export class ButtonArbiter {
     return [...this.holders.values()].some((holders) => holders.has(holder));
   }
 
+  /** Sends Up for each button that is held, and forgets who held it. */
+  releaseAll(): void {
+    for (const [button, holders] of this.holders) {
+      if (holders.size > 0) this.send(button, ButtonState.Up);
+    }
+    this.clear();
+  }
+
+  /** Forgets the holders without a word, as when there is no one to tell. */
   clear(): void {
     this.holders.clear();
   }
