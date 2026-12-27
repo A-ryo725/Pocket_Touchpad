@@ -40,6 +40,7 @@ use crate::display::driver::{
     self, file, Installed, Marker, Problem, Removal, Seen, Task, FILES, HARDWARE_ID, MARKER,
     MARKER_TMP,
 };
+use crate::display::retried;
 
 /// Where the driver looks for the folder of its settings.
 const PARENT_KEY: PCWSTR = w!("SOFTWARE\\MikeTheTech");
@@ -246,7 +247,9 @@ fn settle(was: &Snapshot, marker: &Marker) -> Result<(), Problem> {
     }
     // Another device of the driver may have come while Windows was asking, and
     // its screen is not ours to take off.
-    let only_ours = devices::ours()
+    let listed = retried(devices::ours, || sleep(Duration::from_millis(500)));
+    let only_ours = listed
+        .as_ref()
         .is_ok_and(|(_, found)| found.iter().all(|device| marker.owns(&device.seen)));
     if only_ours {
         if let Err(why) = config::detach() {
@@ -255,11 +258,16 @@ fn settle(was: &Snapshot, marker: &Marker) -> Result<(), Problem> {
     } else {
         note("ほかの機器があるので、仮想モニターは外しません");
     }
-    if config::as_before(&was.screens) {
-        return Ok(());
+    if !config::as_before(&was.screens) {
+        config::restore(was, only_ours).map_err(|why| {
+            note(why);
+            Problem::Screens
+        })?;
     }
-    config::restore(was, only_ours).map_err(|why| {
-        note(why);
+    // Not knowing whose devices are there, the virtual screen may have been left
+    // on the desktop, which is no success.
+    listed.map(drop).map_err(|error| {
+        note(format_args!("機器を調べられません: {}", error.message()));
         Problem::Screens
     })
 }
@@ -342,10 +350,14 @@ fn take_out(folder: &Path, marker: &Marker, before: Option<Snapshot>) -> Result<
         // Windows may take a moment to settle after a monitor went.
         sleep(Duration::from_secs(1));
         match config::read() {
-            // Not read is not gone, so nothing is made of it.
-            Err(error) => note(format_args!(
-                "画面の構成を読めないので、ほかの画面は確かめていません: {error}"
-            )),
+            // Not read is not gone, so nothing is made of it but that the
+            // screens are for the user to see to.
+            Err(error) => {
+                note(format_args!(
+                    "画面の構成を読めないので、ほかの画面は確かめていません: {error}"
+                ));
+                screens_left = true;
+            }
             Ok((_, now)) => {
                 let was = was.without_gone(&now);
                 if !config::stayed(&was.screens, &now) {
