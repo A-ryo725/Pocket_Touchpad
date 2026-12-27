@@ -176,7 +176,7 @@ fn install() -> Result<Installed, Problem> {
     // From here on there is something to take back.
     let done = catch_unwind(AssertUnwindSafe(|| {
         let restart = put_in(&folder, &mut marker)?;
-        let settled = settle(&screens);
+        let settled = settle(&screens, &marker);
         // There is one code to end with. The screens are what the user has to
         // see to now; Windows asks for its restart by itself.
         if restart && settled.is_err() {
@@ -235,7 +235,7 @@ fn put_in(folder: &Path, marker: &mut Marker) -> Result<bool, Problem> {
 }
 
 /// Takes the new monitor off the desktop and sees to the owner's screens.
-fn settle(was: &Snapshot) -> Result<(), Problem> {
+fn settle(was: &Snapshot, marker: &Marker) -> Result<(), Problem> {
     // Windows adds a new monitor to the desktop by itself, after a moment.
     for _ in 0..20 {
         // A screen that is just arriving may not be readable yet.
@@ -244,13 +244,21 @@ fn settle(was: &Snapshot) -> Result<(), Problem> {
         }
         sleep(Duration::from_millis(500));
     }
-    if let Err(why) = config::detach() {
-        note(why);
+    // Another device of the driver may have come while Windows was asking, and
+    // its screen is not ours to take off.
+    let only_ours = devices::ours()
+        .is_ok_and(|(_, found)| found.iter().all(|device| marker.owns(&device.seen)));
+    if only_ours {
+        if let Err(why) = config::detach() {
+            note(why);
+        }
+    } else {
+        note("ほかの機器があるので、仮想モニターは外しません");
     }
     if config::as_before(&was.screens) {
         return Ok(());
     }
-    config::restore(was).map_err(|why| {
+    config::restore(was, only_ours).map_err(|why| {
         note(why);
         Problem::Screens
     })
@@ -285,7 +293,8 @@ fn take_out(folder: &Path, marker: &Marker, before: Option<Snapshot>) -> Result<
         .into_iter()
         .partition(|device| marker.owns(&device.seen));
     // Someone else's monitor stays as it is set.
-    if !made.is_empty() && others.is_empty() {
+    let may_take_off = others.is_empty();
+    if !made.is_empty() && may_take_off {
         if let Err(why) = config::detach() {
             note(why);
         }
@@ -317,7 +326,7 @@ fn take_out(folder: &Path, marker: &Marker, before: Option<Snapshot>) -> Result<
     // Everything else is tried, so that one failure does not leave the rest.
     let mut done = Ok(());
     // Another device of the same driver goes on using these.
-    if others.is_empty() {
+    if may_take_off {
         done = done.and(remove_packages(marker));
         if !marker.umdf_was_there {
             done = done.and(remove_umdf_key());
@@ -332,10 +341,22 @@ fn take_out(folder: &Path, marker: &Marker, before: Option<Snapshot>) -> Result<
     if let Some(was) = expected {
         // Windows may take a moment to settle after a monitor went.
         sleep(Duration::from_secs(1));
-        let was = was.without_gone();
-        if !config::stayed(&was.screens) {
-            screens_left = config::restore(&was).map_err(note).is_err();
+        match config::read() {
+            // Not read is not gone, so nothing is made of it.
+            Err(error) => note(format_args!(
+                "画面の構成を読めないので、ほかの画面は確かめていません: {error}"
+            )),
+            Ok((_, now)) => {
+                let was = was.without_gone(&now);
+                if !config::stayed(&was.screens, &now) {
+                    screens_left = config::restore(&was, may_take_off).map_err(note).is_err();
+                }
+            }
         }
+    }
+    // There is one code to end with, which may be that of the screens.
+    if restart && screens_left {
+        note("PCの再起動も必要です");
     }
     Ok(Removal {
         failed: done.err(),

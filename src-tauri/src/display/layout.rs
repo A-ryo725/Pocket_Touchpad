@@ -96,21 +96,70 @@ pub enum Mending {
     KeepOff,
 }
 
-/// `before` and `now` are the owner's monitors that were plugged in then and are
-/// now.
-pub fn mending(before: &[String], now: &[String], as_before: bool) -> Mending {
-    let sorted = |names: &[String]| {
-        let mut names = names.to_vec();
+/// `may_take_off` says whether every virtual screen there is may be taken off
+/// the desktop. It may not while there is another device of the driver, whose
+/// screens are someone else's.
+pub fn mending(other_monitors: bool, as_before: bool, may_take_off: bool) -> Mending {
+    match (other_monitors, may_take_off) {
+        (true, true) => Mending::KeepOff,
+        // The old arrangement is not for these monitors, and there is nothing
+        // to take off that is ours to.
+        (true, false) => Mending::Nothing,
+        (false, _) if as_before => Mending::Nothing,
+        (false, _) => Mending::PutBack,
+    }
+}
+
+/// Reads again after a moment if reading failed, as Windows may be busy
+/// rearranging screens.
+pub fn retried<T, E>(mut read: impl FnMut() -> Result<T, E>, wait: impl FnOnce()) -> Result<T, E> {
+    read().or_else(|_| {
+        wait();
+        read()
+    })
+}
+
+/// Whether other monitors are plugged in now than `before`. Only if a second
+/// reading says so too: one may fall while Windows is still looking for them.
+pub fn other_monitors<E>(
+    before: &[String],
+    mut now: impl FnMut() -> Result<Vec<String>, E>,
+    wait: impl FnOnce(),
+) -> Result<bool, E> {
+    let sorted = |mut names: Vec<String>| {
         names.sort();
         names
     };
-    if sorted(before) != sorted(now) {
-        Mending::KeepOff
-    } else if as_before {
-        Mending::Nothing
-    } else {
-        Mending::PutBack
+    let before = sorted(before.to_vec());
+    if sorted(now()?) == before {
+        return Ok(false);
     }
+    wait();
+    Ok(sorted(now()?) != before)
+}
+
+/// The screens to rebuild the desktop from where virtual ones are not ours to
+/// take off: the owner's as they were, and every virtual one there is now, as it
+/// is now. One that would then cover another goes to the right of all.
+pub fn with_virtual<T: Clone>(
+    before: &[T],
+    now: &[T],
+    is_virtual: fn(&T) -> bool,
+    at: fn(&mut T) -> &mut Area,
+) -> Vec<T> {
+    let owners = before.iter().filter(|screen| !is_virtual(screen));
+    let mut screens: Vec<T> = owners.cloned().collect();
+    let mut taken: Vec<Area> = screens.iter_mut().map(|s| *at(s)).collect();
+    for theirs in now.iter().filter(|screen| is_virtual(screen)) {
+        let mut theirs = theirs.clone();
+        let area = at(&mut theirs);
+        let size = size(area.width, area.height);
+        // Where it is, if it still fits there.
+        (area.x, area.y) = place(size, &taken, Some((area.x, area.y)));
+        taken.push(*area);
+        screens.push(theirs);
+    }
+    screens
 }
 
 /// Which of two lists of paths holds the one to take to a monitor, and where.
@@ -390,16 +439,100 @@ mod tests {
 
     #[test]
     fn an_old_arrangement_is_only_for_the_same_monitors() {
-        let of = |names: &[&str]| names.iter().map(|&n| n.to_string()).collect::<Vec<_>>();
-        let (both, one) = (of(&["A", "B"]), of(&["A"]));
-        assert_eq!(mending(&both, &of(&["B", "A"]), true), Mending::Nothing);
-        assert_eq!(mending(&both, &both, false), Mending::PutBack);
-        // Docked or undocked, whatever the screens look like.
-        for as_before in [false, true] {
-            assert_eq!(mending(&both, &one, as_before), Mending::KeepOff);
-            assert_eq!(mending(&one, &both, as_before), Mending::KeepOff);
-            assert_eq!(mending(&one, &of(&["B"]), as_before), Mending::KeepOff);
+        use Mending::*;
+        for (other_monitors, as_before, may_take_off, then) in [
+            (false, true, true, Nothing),
+            (false, false, true, PutBack),
+            (false, true, false, Nothing),
+            (false, false, false, PutBack),
+            // Docked or undocked, whatever the screens look like.
+            (true, true, true, KeepOff),
+            (true, false, true, KeepOff),
+            // Someone else's virtual screen is not ours to take off.
+            (true, true, false, Nothing),
+            (true, false, false, Nothing),
+        ] {
+            assert_eq!(
+                mending(other_monitors, as_before, may_take_off),
+                then,
+                "{other_monitors} {as_before} {may_take_off}"
+            );
         }
+    }
+
+    /// What `read` gives, one of `readings` after the other, and how often it
+    /// was asked and waited for.
+    fn in_turn<T: Clone>(
+        readings: &[Result<T, ()>],
+        with: impl FnOnce(&mut dyn FnMut() -> Result<T, ()>, &mut dyn FnMut()) -> Result<bool, ()>,
+    ) -> (Result<bool, ()>, usize, usize) {
+        let (mut read, mut waited) = (0, 0);
+        let found = with(
+            &mut || {
+                read += 1;
+                readings[read - 1].clone()
+            },
+            &mut || waited += 1,
+        );
+        (found, read, waited)
+    }
+
+    #[test]
+    fn a_failed_reading_is_tried_once_more() {
+        for (readings, result, reads, waits) in [
+            (vec![Ok(true)], Ok(true), 1, 0),
+            (vec![Err(()), Ok(true)], Ok(true), 2, 1),
+            (vec![Err(()), Err(())], Err(()), 2, 1),
+        ] {
+            let found = in_turn(&readings, |read, wait| retried(read, wait));
+            assert_eq!(found, (result, reads, waits), "{readings:?}");
+        }
+    }
+
+    #[test]
+    fn other_monitors_are_believed_only_when_read_twice() {
+        let of = |names: &[&str]| Ok(names.iter().map(|&n| n.to_string()).collect::<Vec<_>>());
+        let before = ["A".to_string(), "B".to_string()];
+        for (readings, result, reads, waits) in [
+            (vec![of(&["B", "A"])], Ok(false), 1, 0),
+            // Not yet all found again.
+            (vec![of(&["A"]), of(&["A", "B"])], Ok(false), 2, 1),
+            (vec![of(&["A"]), of(&["A"])], Ok(true), 2, 1),
+            (
+                vec![of(&["A", "B", "C"]), of(&["A", "B", "C"])],
+                Ok(true),
+                2,
+                1,
+            ),
+            (vec![Err(())], Err(()), 1, 0),
+            (vec![of(&["A"]), Err(())], Err(()), 2, 1),
+        ] {
+            let found = in_turn(&readings, |read, wait| other_monitors(&before, read, wait));
+            assert_eq!(found, (result, reads, waits), "{readings:?}");
+        }
+    }
+
+    #[test]
+    fn virtual_screens_that_have_to_stay_are_part_of_what_is_put_back() {
+        type Screen = (char, Area);
+        fn kept(before: &[Screen], now: &[Screen]) -> Vec<Screen> {
+            with_virtual(before, now, |s| s.0.is_lowercase(), |s| &mut s.1)
+        }
+        let owner = ('A', area(0, 0, 100, 100));
+        let shrunk = ('A', area(0, 0, 80, 60));
+        // The owner's screen as it was, theirs as it is now, though it was not
+        // there before.
+        let beside = ('v', area(100, 0, 50, 50));
+        assert_eq!(kept(&[owner], &[shrunk, beside]), [owner, beside]);
+        // One that is not on the desktop now is not brought back.
+        assert_eq!(kept(&[owner, beside], &[shrunk]), [owner]);
+        // It moved in while the owner's screen was smaller.
+        let moved_in = ('v', area(80, 0, 50, 50));
+        assert_eq!(kept(&[owner], &[shrunk, moved_in]), [owner, beside]);
+        let two = [('v', area(80, 0, 50, 50)), ('w', area(130, 0, 50, 50))];
+        // The second would cover where the first went.
+        let apart = [owner, beside, ('w', area(150, 0, 50, 50))];
+        assert_eq!(kept(&[owner], &two), apart);
     }
 
     /// Every way to reach A and B, each over either of two sources.
