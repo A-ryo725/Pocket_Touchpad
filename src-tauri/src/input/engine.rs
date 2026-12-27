@@ -106,6 +106,13 @@ pub enum Navigation {
     Forward,
 }
 
+/// Which of the pen and the fingers the OS heard of through an event.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Said {
+    pub pen: bool,
+    pub touch: bool,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Hold {
     Up,
@@ -127,6 +134,8 @@ struct Device {
     /// Where each finger that is touching is, by its id. Cancelling cannot fail
     /// either.
     touches: [Option<(u16, u16)>; MAX_TOUCHES],
+    /// What the OS has taken since the latest event came in.
+    said: Said,
 }
 
 impl Device {
@@ -193,6 +202,7 @@ impl Device {
             self.pen_leave();
         } else {
             self.pen = self.backend.pen(sample).is_ok().then_some(sample);
+            self.said.pen |= self.pen.is_some();
         }
     }
 
@@ -246,7 +256,10 @@ impl Device {
         if self.backend.touch(&contacts[..count]).is_err() {
             // The backend has let go of them all.
             self.touches = [None; MAX_TOUCHES];
-        } else if let Some(contact) = changed {
+            return;
+        }
+        self.said.touch = true;
+        if let Some(contact) = changed {
             let gone = matches!(contact.phase, TouchPhase::Up | TouchPhase::Cancel);
             self.touches[usize::from(contact.id)] = (!gone).then_some((contact.x, contact.y));
         }
@@ -361,6 +374,7 @@ impl InputEngine {
                 keys: Vec::with_capacity(8),
                 pen: None,
                 touches: [None; MAX_TOUCHES],
+                said: Said::default(),
             },
             tuning: Tuning::default(),
             pointer_speed: 1.0,
@@ -439,6 +453,7 @@ impl InputEngine {
         event: &ClientEvent,
         now: Instant,
     ) -> Option<Navigation> {
+        self.device.said = Said::default();
         self.retry_pending();
         if self.session != Some(session) {
             return None;
@@ -472,6 +487,12 @@ impl InputEngine {
             ClientEvent::Touch(sample) => self.device.touch(sample),
         }
         None
+    }
+
+    /// What the latest event given to `handle` made the OS hear of. A frame
+    /// that was dropped says nothing, so what rests must still be refreshed.
+    pub fn said(&self) -> Said {
+        self.device.said
     }
 
     /// Whether a pen or a finger is there, which the OS wants to keep hearing
@@ -2093,5 +2114,37 @@ mod tests {
         rig.send(LEAVE);
         rig.rec.take();
         assert!(rig.engine.pointer_active(), "the finger is still there");
+    }
+
+    #[test]
+    fn only_what_the_os_was_told_counts_as_said() {
+        let mut rig = Rig::new(mode_settings(Mode::Monitor));
+        let said = |rig: &mut Rig, event| {
+            rig.send(event);
+            rig.engine.said()
+        };
+        let nothing = Said::default();
+        let fingers = Said {
+            touch: true,
+            ..nothing
+        };
+        let pen = Said {
+            pen: true,
+            ..nothing
+        };
+        let drawing = ClientEvent::Pen(sample(PenPhase::Contact, 1));
+        assert_eq!(said(&mut rig, touch(1, Down, 10)), fingers);
+        // Not down, so nothing is told however much it moves.
+        assert_eq!(said(&mut rig, touch(0, Moving, 10)), nothing);
+        assert_eq!(said(&mut rig, drawing), pen);
+        assert_eq!(said(&mut rig, LEAVE), nothing);
+        rig.rec.0.lock().unwrap().touch_refused = true;
+        assert_eq!(said(&mut rig, touch(1, Moving, 20)), nothing);
+        rig.rec.fail(&[Call::Pen(sample(PenPhase::Contact, 1))]);
+        assert_eq!(said(&mut rig, drawing), nothing);
+        rig.rec.fail(&[]);
+        assert_eq!(said(&mut rig, drawing), pen);
+        rig.engine.handle(rig.session + 1, &drawing, rig.start);
+        assert_eq!(rig.engine.said(), nothing, "another session");
     }
 }

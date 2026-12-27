@@ -1,4 +1,6 @@
 mod engine;
+#[cfg(any(target_os = "windows", test))]
+mod fingers;
 mod keys;
 #[cfg(not(target_os = "windows"))]
 mod unsupported;
@@ -7,7 +9,7 @@ mod windows;
 
 use std::fmt;
 
-pub use engine::{InputEngine, Navigation, Tuning};
+pub use engine::{InputEngine, Navigation, Said, Tuning};
 pub use keys::{Key, Modifier, TargetOs};
 
 pub use crate::protocol::{MouseButton, PenPhase, PenSample, TouchPhase, TouchSample, MAX_TOUCHES};

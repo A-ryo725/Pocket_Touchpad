@@ -53,7 +53,7 @@ impl InputBackend for WindowsBackend {
     }
 
     fn touch(&mut self, contacts: &[Contact]) -> Result<(), InputError> {
-        self.touch.send(contacts)
+        self.touch.send(contacts, touch::Device::new)
     }
 
     fn touch_cancel(&mut self) {

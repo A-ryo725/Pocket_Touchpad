@@ -1,7 +1,6 @@
 //! Fingers that Windows takes for real ones, with no driver. Needs Windows 10
 //! 1809 or later.
 
-use ::windows::core::Result;
 use ::windows::Win32::Foundation::RECT;
 use ::windows::Win32::UI::Controls::{
     CreateSyntheticPointerDevice, DestroySyntheticPointerDevice, HSYNTHETICPOINTERDEVICE,
@@ -15,88 +14,31 @@ use ::windows::Win32::UI::Input::Pointer::{
 use ::windows::Win32::UI::WindowsAndMessaging::PT_TOUCH;
 
 use super::{desktop_origin, main_screen, pixel_at};
+use crate::input::fingers::{Fingers, Injector};
 use crate::input::{Contact, InputError, TouchPhase, MAX_TOUCHES};
 
-/// Made with the first finger, as few people have a use for it.
-#[derive(Default)]
-pub struct Touch {
-    device: Option<Device>,
-    /// Where Windows was last told each finger is, while it is touching.
-    last: [Option<(u16, u16)>; MAX_TOUCHES],
-}
+/// What `input::fingers` says which frames to give to.
+pub type Touch = Fingers<Device>;
 
-impl Touch {
-    /// Every finger that is touching. After an error none is.
-    pub fn send(&mut self, contacts: &[Contact]) -> std::result::Result<(), InputError> {
-        self.tell(contacts).map_err(|_| {
-            self.discard();
-            InputError::Rejected
-        })
-    }
-
-    pub fn cancel(&mut self) {
-        let mut contacts = [Contact {
-            id: 0,
-            x: 0,
-            y: 0,
-            phase: TouchPhase::Cancel,
-        }; MAX_TOUCHES];
-        let mut count = 0;
-        for (id, at) in (0..).zip(self.last) {
-            if let Some((x, y)) = at {
-                contacts[count] = Contact {
-                    id,
-                    x,
-                    y,
-                    ..contacts[count]
-                };
-                count += 1;
-            }
-        }
-        if count > 0 && self.tell(&contacts[..count]).is_err() {
-            self.discard();
-        }
-    }
-
-    fn tell(&mut self, contacts: &[Contact]) -> Result<()> {
-        let device = match &self.device {
-            Some(device) => device,
-            None => self.device.insert(Device::new()?),
-        };
-        device.inject(contacts)?;
-        for contact in contacts {
-            if let Some(last) = self.last.get_mut(usize::from(contact.id)) {
-                let gone = matches!(contact.phase, TouchPhase::Up | TouchPhase::Cancel);
-                *last = (!gone).then_some((contact.x, contact.y));
-            }
-        }
-        Ok(())
-    }
-
-    /// Without its device no finger is there, so nothing stays pressed.
-    fn discard(&mut self) {
-        self.device = None;
-        self.last = [None; MAX_TOUCHES];
-    }
-}
-
-struct Device(HSYNTHETICPOINTERDEVICE);
+pub struct Device(HSYNTHETICPOINTERDEVICE);
 
 // SAFETY: the handle has one owner and is not bound to the thread that made it.
 unsafe impl Send for Device {}
 
 impl Device {
-    fn new() -> Result<Self> {
+    pub fn new() -> std::result::Result<Self, InputError> {
         // With Windows' own circles, so that the touches can be seen.
         // SAFETY: takes plain values.
         unsafe {
             CreateSyntheticPointerDevice(PT_TOUCH, MAX_TOUCHES as u32, POINTER_FEEDBACK_DEFAULT)
         }
         .map(Self)
+        .map_err(|_| InputError::Rejected)
     }
+}
 
-    /// One frame holding all of `contacts`.
-    fn inject(&self, contacts: &[Contact]) -> Result<()> {
+impl Injector for Device {
+    fn inject(&self, contacts: &[Contact]) -> std::result::Result<(), InputError> {
         let (screen, origin) = (main_screen(), desktop_origin());
         let mut frame = [POINTER_TYPE_INFO::default(); MAX_TOUCHES];
         let count = contacts.len().min(MAX_TOUCHES);
@@ -105,6 +47,7 @@ impl Device {
         }
         // SAFETY: the device is alive, and each union holds what `type` says.
         unsafe { InjectSyntheticPointerInput(self.0, &frame[..count]) }
+            .map_err(|_| InputError::Rejected)
     }
 }
 
@@ -182,12 +125,5 @@ mod tests {
         assert_eq!(pointer.pointerFlags, flags(TouchPhase::Down));
         let at = pointer.ptPixelLocation;
         assert_eq!((at.x, at.y), (3199, 200));
-    }
-
-    #[test]
-    fn cancelling_without_a_finger_makes_no_device() {
-        let mut touch = Touch::default();
-        touch.cancel();
-        assert!(touch.device.is_none());
     }
 }

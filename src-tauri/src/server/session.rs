@@ -7,7 +7,7 @@ use tokio::time::{interval, sleep, timeout_at, Instant, MissedTickBehavior};
 
 use super::hub::Claim;
 use super::mirror::Show;
-use crate::protocol::{self, ClientEvent};
+use crate::protocol;
 
 /// Ends when the phone goes quiet or away, or loses its claim; dropping the
 /// claim then releases all input.
@@ -40,12 +40,15 @@ pub(super) async fn run(mut socket: WebSocket, mut claim: Claim, phone: IpAddr) 
                     match message {
                         Message::Binary(frame) => {
                             if let Ok(event) = protocol::decode(&frame) {
-                                match event {
-                                    ClientEvent::Pen(_) => pen_said = heard,
-                                    ClientEvent::Touch(_) => touch_said = heard,
-                                    _ => {}
+                                // A frame that was dropped must not keep what
+                                // rests from being said again.
+                                let said = hub.handle(claim.session, event);
+                                if said.pen {
+                                    pen_said = heard;
                                 }
-                                hub.handle(claim.session, event);
+                                if said.touch {
+                                    touch_said = heard;
+                                }
                             }
                         }
                         Message::Text(text) => show.hear(&text),

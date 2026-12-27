@@ -8,7 +8,7 @@ use tokio::sync::{watch, Notify};
 use tokio::time::sleep;
 
 use crate::config::Settings;
-use crate::input::{screen_aspect, InputEngine, Navigation};
+use crate::input::{screen_aspect, InputEngine, Navigation, Said};
 use crate::network::{generate_token, token_matches};
 use crate::protocol::{self, ClientEvent};
 use crate::screen::{platform_source, Source};
@@ -427,24 +427,30 @@ impl Hub {
         })
     }
 
-    /// An event from the connection that was given `session`.
-    pub(super) fn handle(&self, session: u64, event: ClientEvent) {
+    /// An event from the connection that was given `session`. Says which of the
+    /// pen and the fingers the OS heard of through it.
+    pub(super) fn handle(&self, session: u64, event: ClientEvent) -> Said {
         match event {
-            ClientEvent::Pong { timestamp } => self.pong(session, timestamp),
+            ClientEvent::Pong { timestamp } => {
+                self.pong(session, timestamp);
+                Said::default()
+            }
             event => {
-                let navigation = self.update(|state| {
+                let (navigation, said) = self.update(|state| {
                     if state.phone.as_ref().is_some_and(|p| p.session == session) {
                         state.rate.frames = state.rate.frames.saturating_add(1);
                     }
                     if state.paused {
-                        return None;
+                        return Default::default();
                     }
-                    state.engine.handle(session, &event, Instant::now())
+                    let navigation = state.engine.handle(session, &event, Instant::now());
+                    (navigation, state.engine.said())
                 });
                 // Told once the input is out and the state unlocked.
                 if let (Some(navigation), Some(tell)) = (navigation, self.navigated.get()) {
                     tell(navigation);
                 }
+                said
             }
         }
     }
@@ -563,10 +569,11 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     use super::*;
+    use crate::config::Mode;
     use crate::input::{
         Contact, InputBackend, InputError, Key, MouseButton, Navigation, PenSample,
     };
-    use crate::protocol::ButtonState;
+    use crate::protocol::{ButtonState, TouchPhase, TouchSample};
 
     struct Recorder {
         /// Button states, including the refused ones.
@@ -605,10 +612,14 @@ mod tests {
             Ok(())
         }
         fn pen_leave(&mut self) {}
+        /// A touch counts as a press, and cancelling as a release.
         fn touch(&mut self, _: &[Contact]) -> Result<(), InputError> {
+            self.calls.lock().unwrap().push(true);
             Ok(())
         }
-        fn touch_cancel(&mut self) {}
+        fn touch_cancel(&mut self) {
+            self.calls.lock().unwrap().push(false);
+        }
     }
 
     const DOWN: ClientEvent = ClientEvent::Button {
@@ -668,6 +679,35 @@ mod tests {
         drop(new);
         assert_eq!(recorded(&calls), [true, false]);
         assert!(!hub.status().connected);
+    }
+
+    #[test]
+    fn a_takeover_cancels_the_fingers_and_the_old_frames_do_nothing() {
+        let (hub, calls) = hub();
+        hub.update_settings(Settings {
+            mode: Mode::Monitor,
+            ..Settings::default()
+        });
+        let token = hub.token();
+        let old = hub.claim(&token, "a").ok().unwrap();
+        let finger = |phase| {
+            ClientEvent::Touch(TouchSample {
+                id: 0,
+                phase,
+                x: 1,
+                y: 2,
+            })
+        };
+        hub.handle(old.session, finger(TouchPhase::Down));
+
+        let new = hub.claim(&token, "a").ok().unwrap();
+        assert_eq!(recorded(&calls), [true, false]);
+        for phase in [TouchPhase::Move, TouchPhase::Down, TouchPhase::Up] {
+            hub.handle(old.session, finger(phase));
+        }
+        drop(old);
+        drop(new);
+        assert_eq!(recorded(&calls), [true, false]);
     }
 
     #[test]

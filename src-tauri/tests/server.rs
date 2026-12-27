@@ -1029,15 +1029,19 @@ async fn turning_pen_mode_off_lifts_the_pen_and_tells_the_tablet() {
     assert_eq!(next_config(&mut socket).await["mode"], "touchpad");
 }
 
-/// Finger 0 at (258, 515): down, moved, lifted.
+/// Finger 0 at (258, 515): down and lifted.
 const TOUCH_DOWN: [u8; 7] = [10, 0, 1, 2, 1, 3, 2];
 const TOUCH_UP: [u8; 7] = [10, 0, 0, 2, 1, 3, 2];
 
 /// One call of `touch` with that finger alone.
 fn finger(phase: TouchPhase) -> Call {
+    finger_numbered(0, phase)
+}
+
+fn finger_numbered(id: u8, phase: TouchPhase) -> Call {
     let mut all = [None; MAX_TOUCHES];
     all[0] = Some(Contact {
-        id: 0,
+        id,
         x: 258,
         y: 515,
         phase,
@@ -1180,4 +1184,16 @@ async fn a_moving_finger_does_not_keep_a_resting_pen_from_being_repeated() {
     assert_eq!(server.call().await, PEN);
     let moved = [10, 0, 2, 2, 1, 3, 2];
     called_while_sending(&mut server, &mut socket, &moved, PEN).await;
+}
+
+#[tokio::test]
+async fn a_moving_finger_that_is_ignored_does_not_keep_a_resting_one_from_being_repeated() {
+    let mut server = start_monitor(refreshed_every(Duration::from_millis(100))).await;
+    let mut socket = server.connect("a").await;
+    send(&mut socket, &[10, 1, 1, 2, 1, 3, 2]).await;
+    assert_eq!(server.call().await, finger_numbered(1, TouchPhase::Down));
+    // Finger 0 is not down on the PC, as after a refused frame.
+    let moved = [10, 0, 2, 2, 1, 3, 2];
+    let resting = finger_numbered(1, TouchPhase::Move);
+    called_while_sending(&mut server, &mut socket, &moved, resting).await;
 }
