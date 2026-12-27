@@ -25,9 +25,9 @@ pub struct Timing {
     pub idle_timeout: Duration,
     /// Pause between attempts to release what the OS would not let go of.
     pub release_retry: Duration,
-    /// How often a pen that is there is said again: Windows takes one it has
-    /// not heard of for a while to be gone.
-    pub pen_refresh: Duration,
+    /// How often a pen or a finger that is there is said again: Windows takes
+    /// one it has not heard of for a while to be gone.
+    pub pointer_refresh: Duration,
     /// The least between two attempts to show the screen.
     pub screen_restart: Duration,
 }
@@ -38,7 +38,7 @@ impl Default for Timing {
             ping_interval: Duration::from_millis(500),
             idle_timeout: Duration::from_secs(2),
             release_retry: Duration::from_millis(200),
-            pen_refresh: Duration::from_millis(40),
+            pointer_refresh: Duration::from_millis(40),
             screen_restart: Duration::from_secs(1),
         }
     }
@@ -449,14 +449,15 @@ impl Hub {
         }
     }
 
-    /// Whether `session` has a pen there that `refresh_pen` should keep there.
-    pub(super) fn pen_active(&self, session: u64) -> bool {
+    /// Whether `session` has a pen or a finger there that `refresh_pointers`
+    /// should keep there.
+    pub(super) fn pointer_active(&self, session: u64) -> bool {
         let state = self.lock();
-        state.phone.as_ref().is_some_and(|p| p.session == session) && state.engine.pen_active()
+        state.phone.as_ref().is_some_and(|p| p.session == session) && state.engine.pointer_active()
     }
 
-    pub(super) fn refresh_pen(&self, session: u64) {
-        self.lock().engine.refresh_pen(session);
+    pub(super) fn refresh_pointers(&self, session: u64, pen: bool, touch: bool) {
+        self.lock().engine.refresh_pointers(session, pen, touch);
     }
 
     /// The next ping for `session`, which is also when its input is counted.
@@ -562,7 +563,9 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     use super::*;
-    use crate::input::{InputBackend, InputError, Key, MouseButton, Navigation, PenSample};
+    use crate::input::{
+        Contact, InputBackend, InputError, Key, MouseButton, Navigation, PenSample,
+    };
     use crate::protocol::ButtonState;
 
     struct Recorder {
@@ -602,6 +605,10 @@ mod tests {
             Ok(())
         }
         fn pen_leave(&mut self) {}
+        fn touch(&mut self, _: &[Contact]) -> Result<(), InputError> {
+            Ok(())
+        }
+        fn touch_cancel(&mut self) {}
     }
 
     const DOWN: ClientEvent = ClientEvent::Button {
@@ -641,7 +648,7 @@ mod tests {
         assert_eq!(timing.ping_interval, Duration::from_millis(500));
         assert_eq!(timing.idle_timeout, Duration::from_secs(2));
         assert_eq!(timing.release_retry, Duration::from_millis(200));
-        assert_eq!(timing.pen_refresh, Duration::from_millis(40));
+        assert_eq!(timing.pointer_refresh, Duration::from_millis(40));
     }
 
     #[test]

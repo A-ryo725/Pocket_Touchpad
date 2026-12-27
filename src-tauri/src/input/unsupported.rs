@@ -1,4 +1,4 @@
-use super::{InputBackend, InputError, Key, MouseButton, PenSample};
+use super::{Contact, InputBackend, InputError, Key, MouseButton, PenSample};
 
 /// Stands in where no OS backend exists yet; every event is refused.
 pub struct Unsupported;
@@ -29,4 +29,10 @@ impl InputBackend for Unsupported {
     }
 
     fn pen_leave(&mut self) {}
+
+    fn touch(&mut self, _contacts: &[Contact]) -> Result<(), InputError> {
+        Err(InputError::Unsupported)
+    }
+
+    fn touch_cancel(&mut self) {}
 }

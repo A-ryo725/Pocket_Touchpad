@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use pocketpad_lib::config::{Mode, Settings};
-use pocketpad_lib::input::{InputBackend, InputEngine, InputError, Key, MouseButton, PenSample};
+use pocketpad_lib::input::{
+    Contact, InputBackend, InputEngine, InputError, Key, MouseButton, PenSample,
+};
 use pocketpad_lib::screen::{Picture, Pictures, Source, Wanted};
 use pocketpad_lib::server::{self, Hub, Timing};
 use serde_json::{json, Value};
@@ -51,6 +53,10 @@ impl InputBackend for Pens {
         Ok(())
     }
     fn pen_leave(&mut self) {}
+    fn touch(&mut self, _: &[Contact]) -> Result<(), InputError> {
+        Ok(())
+    }
+    fn touch_cancel(&mut self) {}
 }
 
 /// A stand-in for the screen that can be told to fail.

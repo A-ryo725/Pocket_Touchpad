@@ -19,8 +19,11 @@ pub(super) async fn run(mut socket: WebSocket, mut claim: Claim, phone: IpAddr) 
     let mut heard = Instant::now();
     let idle = sleep(timing.idle_timeout);
     tokio::pin!(idle);
+    // When the OS last heard of the pen and of the fingers. Apart, as one that
+    // moves says nothing of the other.
     let mut pen_said = heard;
-    let rest = sleep(timing.pen_refresh);
+    let mut touch_said = heard;
+    let rest = sleep(timing.pointer_refresh);
     tokio::pin!(rest);
     // Send the config that is already there.
     claim.config.mark_changed();
@@ -37,8 +40,10 @@ pub(super) async fn run(mut socket: WebSocket, mut claim: Claim, phone: IpAddr) 
                     match message {
                         Message::Binary(frame) => {
                             if let Ok(event) = protocol::decode(&frame) {
-                                if matches!(event, ClientEvent::Pen(_)) {
-                                    pen_said = heard;
+                                match event {
+                                    ClientEvent::Pen(_) => pen_said = heard,
+                                    ClientEvent::Touch(_) => touch_said = heard,
+                                    _ => {}
                                 }
                                 hub.handle(claim.session, event);
                             }
@@ -63,13 +68,22 @@ pub(super) async fn run(mut socket: WebSocket, mut claim: Claim, phone: IpAddr) 
             }
             offer = show.next() => Message::text(offer),
             _ = ping.tick() => Message::binary(hub.ping_frame(claim.session)),
-            () = &mut rest, if hub.pen_active(claim.session) => {
-                // As with `idle`: a pen that moves does not touch the timer.
-                if pen_said.elapsed() >= timing.pen_refresh {
-                    hub.refresh_pen(claim.session);
-                    pen_said = Instant::now();
+            () = &mut rest, if hub.pointer_active(claim.session) => {
+                // As with `idle`: what moves does not touch the timer.
+                let pen = pen_said.elapsed() >= timing.pointer_refresh;
+                let touch = touch_said.elapsed() >= timing.pointer_refresh;
+                if pen || touch {
+                    hub.refresh_pointers(claim.session, pen, touch);
+                    let now = Instant::now();
+                    if pen {
+                        pen_said = now;
+                    }
+                    if touch {
+                        touch_said = now;
+                    }
                 }
-                rest.as_mut().reset(pen_said + timing.pen_refresh);
+                rest.as_mut()
+                    .reset(pen_said.min(touch_said) + timing.pointer_refresh);
                 continue;
             }
             () = &mut idle => {

@@ -1,19 +1,23 @@
 mod pen;
+mod touch;
 
 use std::mem::size_of;
 
+use ::windows::Win32::Foundation::{POINT, RECT};
 use ::windows::Win32::UI::Input::KeyboardAndMouse::*;
 use ::windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN, XBUTTON1, XBUTTON2,
+    GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, XBUTTON1,
+    XBUTTON2,
 };
 
-use super::{InputBackend, InputError, Key, MouseButton, PenSample};
+use super::{Contact, InputBackend, InputError, Key, MouseButton, PenSample};
 
-/// Input through `SendInput`, one event per call but for a zoom, and a pen of
-/// its own.
+/// Input through `SendInput`, one event per call but for a zoom, and a pen and
+/// fingers of its own.
 #[derive(Default)]
 pub struct WindowsBackend {
     pen: pen::Pen,
+    touch: touch::Touch,
 }
 
 impl InputBackend for WindowsBackend {
@@ -47,12 +51,55 @@ impl InputBackend for WindowsBackend {
     fn pen_leave(&mut self) {
         self.pen.leave();
     }
+
+    fn touch(&mut self, contacts: &[Contact]) -> Result<(), InputError> {
+        self.touch.send(contacts)
+    }
+
+    fn touch_cancel(&mut self) {
+        self.touch.cancel();
+    }
 }
 
 /// Of the primary screen, in pixels.
 pub fn screen_size() -> (i32, i32) {
     // SAFETY: only reads a value.
     unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
+}
+
+fn main_screen() -> RECT {
+    let (width, height) = screen_size();
+    RECT {
+        left: 0,
+        top: 0,
+        right: width,
+        bottom: height,
+    }
+}
+
+/// The top left corner of the desktop all screens make up, counted from that of
+/// the main one.
+fn desktop_origin() -> (i32, i32) {
+    // SAFETY: only reads values.
+    unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+        )
+    }
+}
+
+/// A place on `screen`, 0 to 65535 across and down it, as an injected pointer
+/// takes it: in pixels from `origin`, the corner of the whole desktop.
+fn pixel_at(x: u16, y: u16, screen: RECT, origin: (i32, i32)) -> POINT {
+    let along = |at: u16, from: i32, to: i32| {
+        let last = f64::from(to - from - 1);
+        from + (f64::from(at) / f64::from(u16::MAX) * last).round() as i32
+    };
+    POINT {
+        x: along(x, screen.left, screen.right) - origin.0,
+        y: along(y, screen.top, screen.bottom) - origin.1,
+    }
 }
 
 fn send(input: INPUT) -> Result<(), InputError> {
@@ -295,6 +342,45 @@ mod tests {
         // SAFETY: a keyboard input holds `ki`.
         let ki = unsafe { input.Anonymous.ki };
         (ki.wVk.0, ki.wScan, ki.dwFlags)
+    }
+
+    /// 1920 by 1080.
+    const MAIN: RECT = RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    };
+
+    fn at(x: u16, y: u16, origin: (i32, i32)) -> (i32, i32) {
+        let point = pixel_at(x, y, MAIN, origin);
+        (point.x, point.y)
+    }
+
+    #[test]
+    fn the_edges_are_the_first_and_last_pixel() {
+        assert_eq!(at(0, 0, (0, 0)), (0, 0));
+        assert_eq!(at(u16::MAX, u16::MAX, (0, 0)), (1919, 1079));
+        assert_eq!(at(32768, 32768, (0, 0)), (960, 540));
+    }
+
+    #[test]
+    fn places_are_counted_from_the_corner_of_the_whole_desktop() {
+        // Screens left of and above the main one.
+        assert_eq!(at(0, 0, (-1280, -200)), (1280, 200));
+        assert_eq!(at(u16::MAX, u16::MAX, (-1280, -200)), (3199, 1279));
+    }
+
+    #[test]
+    fn a_screen_away_from_the_corner_of_the_desktop_keeps_its_place() {
+        let right = RECT {
+            left: 1920,
+            top: 100,
+            right: 3200,
+            bottom: 900,
+        };
+        let point = pixel_at(0, u16::MAX, right, (-1280, 0));
+        assert_eq!((point.x, point.y), (3200, 899));
     }
 
     #[test]

@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 
 use pocketpad_lib::config::{BarPosition, Mode, PalmRejection, Settings};
 use pocketpad_lib::input::{
-    InputBackend, InputEngine, InputError, Key, MouseButton, PenPhase, PenSample,
+    Contact, InputBackend, InputEngine, InputError, Key, MouseButton, PenPhase, PenSample,
+    TouchPhase, MAX_TOUCHES,
 };
 use pocketpad_lib::network::candidates;
 use pocketpad_lib::screen::{Picture, Source};
@@ -61,7 +62,11 @@ fn film(bytes: &[u8]) -> Source {
     })
 }
 
-struct Printer;
+#[derive(Default)]
+struct Printer {
+    /// Where each finger was last said to be.
+    fingers: [Option<(u16, u16)>; MAX_TOUCHES],
+}
 
 impl InputBackend for Printer {
     fn move_rel(&mut self, dx: i32, dy: i32) -> Result<(), InputError> {
@@ -108,6 +113,29 @@ impl InputBackend for Printer {
     fn pen_leave(&mut self) {
         line(format_args!("pen leave"));
     }
+
+    /// Only the fingers that did something: the rest are there on every call.
+    fn touch(&mut self, contacts: &[Contact]) -> Result<(), InputError> {
+        for &Contact { id, x, y, phase } in contacts {
+            let finger = &mut self.fingers[usize::from(id)];
+            let name = match phase {
+                TouchPhase::Down => "down",
+                TouchPhase::Move if *finger == Some((x, y)) => continue,
+                TouchPhase::Move => "move",
+                TouchPhase::Up => "up",
+                TouchPhase::Cancel => "cancel",
+            };
+            let gone = matches!(phase, TouchPhase::Up | TouchPhase::Cancel);
+            *finger = (!gone).then_some((x, y));
+            line(format_args!("touch {id} {name} {x} {y}"));
+        }
+        Ok(())
+    }
+
+    fn touch_cancel(&mut self) {
+        self.fingers = Default::default();
+        line(format_args!("touch cancel"));
+    }
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -145,7 +173,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .and_then(|list| list.first().map(|c| c.ip));
         best.unwrap_or(Ipv4Addr::LOCALHOST).into()
     });
-    let engine = InputEngine::new(Box::new(Printer), &settings);
+    let engine = InputEngine::new(Box::<Printer>::default(), &settings);
     let hub = Hub::new(engine, settings);
     if let Some(screen) = screen {
         hub.set_screen_source(screen);
