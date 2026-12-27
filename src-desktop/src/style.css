@@ -1216,6 +1216,10 @@ dialog {
     border-color: ButtonText;
     background: ButtonFace;
 
+    &:hover {
+      background: ButtonFace;
+    }
+
     &:checked {
       border-color: Highlight;
       background: HighlightText;

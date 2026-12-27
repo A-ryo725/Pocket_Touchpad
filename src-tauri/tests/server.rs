@@ -1105,15 +1105,16 @@ async fn a_first_finger_is_repeated_soon_and_then_at_the_refresh() {
 
 #[tokio::test]
 async fn a_move_does_not_put_the_first_repeat_off() {
-    let mut server = start_monitor(repeated(millis(300), NEVER)).await;
-    let sent = Instant::now();
+    let mut server = start_monitor(repeated(millis(1000), NEVER)).await;
     let mut socket = touching(&mut server).await;
-    sleep(millis(200)).await;
+    sleep(millis(700)).await;
+    let moved = Instant::now();
     send(&mut socket, &[10, 0, 2, 2, 1, 3, 2]).await;
     assert_eq!(server.call().await, finger(TouchPhase::Move));
     assert_eq!(server.call().await, finger(TouchPhase::Move));
-    let repeated = sent.elapsed();
-    assert!(repeated < millis(450), "repeated after {repeated:?}");
+    // Due 300ms after the move at the latest; put off by it, 1000ms after.
+    let waited = moved.elapsed();
+    assert!(waited < millis(650), "repeated {waited:?} after the move");
     server.no_call().await;
 }
 

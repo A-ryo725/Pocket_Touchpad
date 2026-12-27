@@ -1090,7 +1090,13 @@ async function main(browser, binary, host) {
     cinema,
   );
 
-  const second = await startServer(binary, host, ['--monitor', '--ignore-palms', '--show-bar']);
+  const second = await startServer(binary, host, [
+    '--monitor',
+    '--ignore-palms',
+    '--show-bar',
+    '--screen',
+    film,
+  ]);
   let monitor;
   /** The id and phase of every touch from `from` on. */
   const touched = (from) =>
@@ -1144,6 +1150,47 @@ async function main(browser, binary, host) {
       }
     },
     second,
+  );
+
+  await monitorStep(
+    'the picture is there whatever the screen switch says, and a tap touches without a click',
+    async (from, middle) => {
+      const video = monitor.page.locator('#sheet video');
+      await video.waitFor({ state: 'visible', timeout: WAIT_MS });
+      assert.deepEqual(await video.boundingBox(), await monitor.page.locator('#sheet').boundingBox());
+      // 「PCの画面を映す」is for the pen tablet; a second monitor shows the screen without it.
+      second.tell('screen off');
+      // Longer than the picture would take to go.
+      await sleep(300);
+      assert.equal(await video.isVisible(), true);
+      second.tell('screen on');
+
+      await monitor.tap(middle);
+      await second.wait(from, touchLine(0, 'up'));
+      // Every line, so no click button and no move of the cursor either.
+      assert.deepEqual(
+        second.since(from).map((line) => line.split(' ').slice(0, 3).join(' ')),
+        ['touch 0 down', 'touch 0 up'],
+      );
+    },
+  );
+
+  await monitorStep(
+    'two fingers are two touches, and one goes on after the other lifts',
+    async (from, [x, y]) => {
+      const [first, other] = [
+        [x - 200, y, 1],
+        [x + 200, y, 2],
+      ];
+      await monitor.start(first);
+      await monitor.start(first, other);
+      await monitor.end(first);
+      await second.wait(from, touchLine(0, 'up'));
+      await monitor.move([x + 300, y, 2]);
+      await monitor.end();
+      await second.wait(from, touchLine(1, 'up'));
+      assert.deepEqual(touched(from), ['0 down', '1 down', '0 up', '1 move', '1 up']);
+    },
   );
 
   await monitorStep(
@@ -1233,7 +1280,70 @@ async function main(browser, binary, host) {
     const at = await second.wait(resumed, (text) => text.startsWith('pen '), 'the pen resumed');
     assert.match(second.lines[at].text, /^pen hover /);
     await pen('mouseReleased', [x + 100, y]);
+  });
+
+  await monitorStep(
+    'a pause keeps the picture and takes no touch, and forgets the fingers held over it',
+    async (from, [x, y]) => {
+      const [held, landed, next] = [
+        [x - 200, y, 1],
+        [x, y, 2],
+        [x + 200, y, 3],
+      ];
+      // Gone with the connection that the steps before broke off, and back by now or soon.
+      const video = monitor.page.locator('#sheet video');
+      await video.waitFor({ state: 'visible', timeout: WAIT_MS });
+      await monitor.start(held);
+      await second.wait(from, touchLine(0, 'down'));
+      second.tell('pause');
+      await monitor.status('一時停止中');
+      // Pictures still arrive, so it is not the last one left standing.
+      await video.evaluate(
+        (video) =>
+          new Promise((resolve, reject) => {
+            setTimeout(reject, 1000, new Error('no picture while paused'));
+            video.requestVideoFrameCallback(() => video.requestVideoFrameCallback(() => resolve()));
+          }),
+      );
+      // This one lands during the pause, and stays.
+      await monitor.start(held, landed);
+      second.tell('resume');
+      await monitor.status('');
+      // Neither is known to the PC or the phone, so the next one is the first.
+      await monitor.start(held, landed, next);
+      await monitor.end();
+      await monitor.tap(next);
+      await until(() => touched(from).filter((t) => t === '0 up')[1], 'the second lift');
+      assert.deepEqual(touched(from), ['0 down', 'cancel', '0 down', '0 up', '0 down', '0 up']);
+    },
+  );
+
+  await monitorStep('a finger held over a disconnect is forgotten', async (from, [x, y]) => {
+    const [held, next] = [
+      [x - 200, y, 1],
+      [x, y, 2],
+    ];
+    await monitor.start(held);
+    await second.wait(from, touchLine(0, 'down'));
+    await monitor.setHidden(true);
+    await monitor.status('接続中…');
+    await second.wait(from, 'touch cancel');
+    await monitor.setHidden(false);
+    await monitor.status('');
+    await monitor.start(held, next);
+    await monitor.end();
+    await monitor.tap(next);
+    await until(() => touched(from).filter((t) => t === '0 up')[1], 'the second lift');
+    assert.deepEqual(touched(from), ['0 down', 'cancel', '0 down', '0 up', '0 down', '0 up']);
+  });
+
+  await monitorStep('closing the page lets go of a finger at once', async (from, middle) => {
+    await monitor.start(middle);
+    await second.wait(from, touchLine(0, 'down'));
     assert.deepEqual(monitor.errors, []);
+    await monitor.page.close();
+    await second.wait(from, 'touch cancel', 'the release on closing', RELEASE_AT_ONCE_MS);
+    assert.deepEqual(touched(from), ['0 down', 'cancel']);
     await monitor.context.close();
   });
 
