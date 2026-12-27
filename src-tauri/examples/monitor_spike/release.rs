@@ -16,9 +16,9 @@ use windows::Win32::UI::Controls::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::Input::Pointer::{
-    GetPointerInfo, InjectSyntheticPointerInput, POINTER_FLAGS, POINTER_FLAG_DOWN,
-    POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE, POINTER_FLAG_UP, POINTER_FLAG_UPDATE,
-    POINTER_INFO, POINTER_PEN_INFO, POINTER_TOUCH_INFO,
+    GetPointerInfo, InjectSyntheticPointerInput, POINTER_FLAGS, POINTER_FLAG_CANCELED,
+    POINTER_FLAG_DOWN, POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE, POINTER_FLAG_UP,
+    POINTER_FLAG_UPDATE, POINTER_INFO, POINTER_PEN_INFO, POINTER_TOUCH_INFO,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetSystemMetrics, PeekMessageW,
@@ -233,10 +233,14 @@ impl Device {
         }
     }
 
-    fn inject(&self, what: &str, frame: &[POINTER_TYPE_INFO]) {
+    fn inject(&self, what: &str, frame: &[POINTER_TYPE_INFO]) -> bool {
         // SAFETY: the device is alive, and each union holds what `type` says.
-        if let Err(error) = unsafe { InjectSyntheticPointerInput(self.0, frame) } {
-            println!("  REFUSED {what}: {error}");
+        match unsafe { InjectSyntheticPointerInput(self.0, frame) } {
+            Ok(()) => true,
+            Err(error) => {
+                println!("  REFUSED {what}: {error}");
+                false
+            }
         }
     }
 }
@@ -449,11 +453,32 @@ fn contact(id: u8, x: i32, phase: TouchPhase) -> Contact {
 pub fn real() -> Outcome {
     use TouchPhase::{Cancel, Down, Move, Up};
     cover()?;
+    cancels()?;
+    refusals()?;
     /// `None` is `touch_cancel`.
     type Calls = Vec<Option<Vec<Contact>>>;
     let down = || Some(vec![contact(0, 300, Down)]);
     let both = || Some(vec![contact(0, 300, Move), contact(1, 500, Down)]);
-    let cases: [(&str, Calls); 7] = [
+    let rest = || Some(vec![contact(0, 300, Move)]);
+    let cases: [(&str, Calls); 13] = [
+        ("touch_cancel with one resting", vec![down(), rest(), None]),
+        (
+            "a resting finger cancelled by its frame",
+            vec![down(), rest(), Some(vec![contact(0, 300, Cancel)])],
+        ),
+        ("refused?: no contacts", vec![down(), rest(), Some(vec![])]),
+        (
+            "refused?: contact 255",
+            vec![down(), both(), Some(vec![contact(255, 500, Down)])],
+        ),
+        (
+            "refused?: an up of a finger never down",
+            vec![down(), both(), Some(vec![contact(5, 500, Up)])],
+        ),
+        (
+            "refused?: a down of a finger already down",
+            vec![down(), rest(), down()],
+        ),
         (
             "down, move, up",
             vec![
@@ -551,5 +576,139 @@ pub fn real() -> Outcome {
     show("pen", since);
     state("at the end");
     tap_after("the pen")?;
+    Ok(())
+}
+
+/// Which frame tells a window that a finger was cancelled rather than lifted,
+/// and does the device take the next finger afterwards?
+fn cancels() -> Outcome {
+    const C: u32 = POINTER_FLAG_CANCELED.0;
+    let variants: [(&str, Option<POINTER_FLAGS>); 6] = [
+        ("control: UP", Some(POINTER_FLAG_UP)),
+        ("UP|CANCELED", Some(POINTER_FLAGS(POINTER_FLAG_UP.0 | C))),
+        (
+            "UPDATE|CANCELED",
+            Some(POINTER_FLAGS(POINTER_FLAG_UPDATE.0 | C)),
+        ),
+        (
+            "INRANGE|INCONTACT|UPDATE|CANCELED",
+            Some(POINTER_FLAGS(DRAW.0 | C)),
+        ),
+        ("INRANGE|UP|CANCELED", Some(POINTER_FLAGS(PEN_UP.0 | C))),
+        ("left out of the frame", None),
+    ];
+    for (name, flags) in variants {
+        // One finger, resting: a lift would be a click.
+        println!("CASE d: one resting finger, {name}");
+        let device = Device::new(false)?;
+        let since = Instant::now();
+        device.inject("down", &[device.info(0, (200, 300), DOWN)]);
+        pump(30);
+        device.inject("rest", &[device.info(0, (200, 300), DRAW)]);
+        pump(60);
+        show("before", since);
+        match flags {
+            Some(flags) => {
+                device.inject("cancel", &[device.info(0, (200, 300), flags)]);
+            }
+            // Alone there is no frame left to send.
+            None => {
+                device.inject("an empty frame", &[]);
+            }
+        }
+        pump(150);
+        show("cancel", since);
+        device.inject("next down", &[device.info(0, (600, 300), DOWN)]);
+        pump(30);
+        device.inject("next up", &[device.info(0, (600, 300), POINTER_FLAG_UP)]);
+        pump(150);
+        show("next finger on the same device", since);
+        state("at the end");
+        drop(device);
+        pump(200);
+        show("after destroying", since);
+
+        // Two fingers, the second cancelled, the first goes on.
+        println!("CASE d: two fingers, the second {name}");
+        let device = Device::new(false)?;
+        let since = Instant::now();
+        let first = |x, flags| device.info(0, (x, 300), flags);
+        let second = |flags| device.info(1, (500, 300), flags);
+        device.inject("down 0", &[first(200, DOWN)]);
+        pump(30);
+        device.inject("down 1", &[first(200, DRAW), second(DOWN)]);
+        pump(30);
+        device.inject("rest", &[first(200, DRAW), second(DRAW)]);
+        pump(60);
+        show("before", since);
+        match flags {
+            Some(flags) => device.inject("cancel", &[first(220, DRAW), second(flags)]),
+            None => device.inject("cancel", &[first(220, DRAW)]),
+        };
+        pump(100);
+        show("cancel", since);
+        device.inject("first goes on", &[first(260, DRAW)]);
+        pump(60);
+        device.inject("first up", &[first(260, POINTER_FLAG_UP)]);
+        pump(100);
+        show("first goes on", since);
+        state("at the end");
+        drop(device);
+        pump(200);
+        show("after destroying", since);
+    }
+    Ok(())
+}
+
+/// Which frames are refused, and whether the others can still be cancelled on
+/// that device afterwards.
+fn refusals() -> Outcome {
+    for name in [
+        "no contacts",
+        "contact 255",
+        "up of a finger never down",
+        "cancel of a finger never down",
+        "down of a finger already down",
+        "eleven contacts",
+    ] {
+        println!("CASE e: two down, then {name}");
+        let device = Device::new(false)?;
+        let since = Instant::now();
+        let at = |id: u32, flags| device.info(id, (200 + 40 * id as i32, 300), flags);
+        device.inject("down 0", &[at(0, DOWN)]);
+        pump(30);
+        device.inject("down 1", &[at(0, DRAW), at(1, DOWN)]);
+        pump(30);
+        let frame = match name {
+            "no contacts" => vec![],
+            "contact 255" => vec![at(0, DRAW), at(1, DRAW), at(255, DOWN)],
+            "up of a finger never down" => vec![at(5, POINTER_FLAG_UP)],
+            "cancel of a finger never down" => {
+                vec![at(
+                    5,
+                    POINTER_FLAGS(POINTER_FLAG_UP.0 | POINTER_FLAG_CANCELED.0),
+                )]
+            }
+            "down of a finger already down" => vec![at(0, DOWN), at(1, DRAW)],
+            _ => (0..11)
+                .map(|id| at(id, if id < 2 { DRAW } else { DOWN }))
+                .collect(),
+        };
+        let taken = device.inject("the frame", &frame);
+        println!("  taken {taken}");
+        pump(60);
+        show("the frame", since);
+        if !taken {
+            let cancel = POINTER_FLAGS(POINTER_FLAG_UP.0 | POINTER_FLAG_CANCELED.0);
+            let cancelled = device.inject("cancel after it", &[at(0, cancel), at(1, cancel)]);
+            println!("  cancel after the refusal taken {cancelled}");
+            pump(100);
+            show("cancel after it", since);
+        }
+        drop(device);
+        pump(200);
+        show("after destroying", since);
+        tap_after(name)?;
+    }
     Ok(())
 }

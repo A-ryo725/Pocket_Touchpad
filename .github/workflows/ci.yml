@@ -425,9 +425,6 @@ jobs:
         run: |
           [Console]::OutputEncoding = [Text.Encoding]::UTF8
           $exe = (Resolve-Path 'target/debug/examples/monitor_spike.exe').Path
-          Write-Host '===== release ====='
-          & $exe release
-          Write-Host "exit code: $LASTEXITCODE"
           Write-Host '===== real ====='
           & $exe real
           Write-Host "exit code: $LASTEXITCODE"
