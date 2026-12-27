@@ -25,6 +25,12 @@ pub(super) async fn run(mut socket: WebSocket, mut claim: Claim, phone: IpAddr) 
     let mut touch_said = heard;
     let rest = sleep(timing.pointer_refresh);
     tokio::pin!(rest);
+    // Once, soon after a first finger went down, as Windows holds its down back
+    // until it hears of the finger again. What the phone says meanwhile does
+    // not put it off.
+    let first_repeat = sleep(timing.first_touch_repeat);
+    tokio::pin!(first_repeat);
+    let mut repeat_due = false;
     // Send the config that is already there.
     claim.config.mark_changed();
     // Ends with this function, and the video with it.
@@ -48,6 +54,14 @@ pub(super) async fn run(mut socket: WebSocket, mut claim: Claim, phone: IpAddr) 
                                 }
                                 if said.touch {
                                     touch_said = heard;
+                                }
+                                if said.first_touch {
+                                    // From now: the finger was injected after
+                                    // `heard`, and must not be followed sooner.
+                                    first_repeat
+                                        .as_mut()
+                                        .reset(Instant::now() + timing.first_touch_repeat);
+                                    repeat_due = true;
                                 }
                             }
                         }
@@ -87,6 +101,13 @@ pub(super) async fn run(mut socket: WebSocket, mut claim: Claim, phone: IpAddr) 
                 }
                 rest.as_mut()
                     .reset(pen_said.min(touch_said) + timing.pointer_refresh);
+                continue;
+            }
+            () = &mut first_repeat, if repeat_due => {
+                repeat_due = false;
+                // Says nothing if the finger has gone.
+                hub.refresh_pointers(claim.session, false, true);
+                touch_said = Instant::now();
                 continue;
             }
             () = &mut idle => {

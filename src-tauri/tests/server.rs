@@ -1068,10 +1068,72 @@ async fn touching(server: &mut Server) -> Socket {
 }
 
 fn refreshed_every(refresh: Duration) -> Timing {
+    repeated(refresh, refresh)
+}
+
+/// A finger is said again `first` after it went down where none was, and then
+/// every `refresh`.
+fn repeated(first: Duration, refresh: Duration) -> Timing {
     Timing {
+        first_touch_repeat: first,
         pointer_refresh: refresh,
         ..patient()
     }
+}
+
+const fn millis(milliseconds: u64) -> Duration {
+    Duration::from_millis(milliseconds)
+}
+
+#[tokio::test]
+async fn a_first_finger_is_repeated_soon_and_then_at_the_refresh() {
+    let mut server = start_monitor(repeated(millis(10), millis(400))).await;
+    let mut socket = server.connect("a").await;
+    let sent = Instant::now();
+    send(&mut socket, &TOUCH_DOWN).await;
+    assert_eq!(server.call().await, finger(TouchPhase::Down));
+    assert_eq!(server.call().await, finger(TouchPhase::Move));
+    let soon = sent.elapsed();
+    assert!(
+        soon >= millis(10) && soon < millis(250),
+        "repeated after {soon:?}"
+    );
+    assert_eq!(server.call().await, finger(TouchPhase::Move));
+    let next = sent.elapsed() - soon;
+    assert!(next >= millis(300), "and again {next:?} later");
+}
+
+#[tokio::test]
+async fn a_move_does_not_put_the_first_repeat_off() {
+    let mut server = start_monitor(repeated(millis(300), NEVER)).await;
+    let sent = Instant::now();
+    let mut socket = touching(&mut server).await;
+    sleep(millis(200)).await;
+    send(&mut socket, &[10, 0, 2, 2, 1, 3, 2]).await;
+    assert_eq!(server.call().await, finger(TouchPhase::Move));
+    assert_eq!(server.call().await, finger(TouchPhase::Move));
+    let repeated = sent.elapsed();
+    assert!(repeated < millis(450), "repeated after {repeated:?}");
+    server.no_call().await;
+}
+
+#[tokio::test]
+async fn a_finger_lifted_before_the_first_repeat_is_not_repeated() {
+    let mut server = start_monitor(repeated(millis(50), NEVER)).await;
+    let mut socket = touching(&mut server).await;
+    send(&mut socket, &TOUCH_UP).await;
+    assert_eq!(server.call().await, finger(TouchPhase::Up));
+    server.no_call().await;
+}
+
+#[tokio::test]
+async fn a_finger_joining_another_is_not_repeated_early() {
+    let mut server = start_monitor(repeated(millis(50), NEVER)).await;
+    let mut socket = touching(&mut server).await;
+    assert_eq!(server.call().await, finger(TouchPhase::Move));
+    send(&mut socket, &[10, 1, 1, 2, 1, 3, 2]).await;
+    server.call().await;
+    server.no_call().await;
 }
 
 #[tokio::test]
