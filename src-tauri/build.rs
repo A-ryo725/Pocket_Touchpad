@@ -11,6 +11,7 @@ fn main() {
         );
     }
     load_late();
+    load_from_windows();
     tauri_build::build();
 }
 
@@ -23,5 +24,15 @@ fn load_late() {
             println!("cargo:rustc-link-arg=/DELAYLOAD:{name}");
         }
         println!("cargo:rustc-link-arg=delayimp.lib");
+    }
+}
+
+/// The exe also runs as administrator, from wherever it was put. The DLLs it
+/// imports come from Windows only, so that none lying beside it is loaded.
+fn load_from_windows() {
+    let target = |name: &str| std::env::var(format!("CARGO_CFG_TARGET_{name}"));
+    if target("OS").as_deref() == Ok("windows") && target("ENV").as_deref() == Ok("msvc") {
+        // LOAD_LIBRARY_SEARCH_SYSTEM32.
+        println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
     }
 }

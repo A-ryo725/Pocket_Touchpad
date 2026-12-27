@@ -123,3 +123,152 @@ jobs:
           name: PocketPad
           path: src-tauri/target/release/PocketPad.exe
           if-no-files-found: error
+
+  # Installs and removes the bundled driver for real, on a machine that is
+  # thrown away afterwards. Steps here run as administrator, so the helper is
+  # started without Windows' prompt for that.
+  display:
+    needs: app
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      # Without it the tests that change the machine refuse to run.
+      POCKETPAD_CI_DISPLAY: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          # A release reads no pnpm cache, so that it saves none.
+          cache: ${{ github.ref_type != 'tag' && 'pnpm' || '' }}
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          shared-key: debug
+          save-if: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:web
+      - name: Build the tests that change the machine
+        timeout-minutes: 15
+        shell: pwsh
+        working-directory: src-tauri
+        run: |
+          $built = cargo test --locked --lib --no-run --message-format=json |
+            ForEach-Object { $_ | ConvertFrom-Json } |
+            Where-Object { $_.reason -eq 'compiler-artifact' -and $_.profile.test -and $_.executable } |
+            Select-Object -Last 1
+          if (-not $built) { throw 'no test executable' }
+          "DISPLAY_TEST=$($built.executable)" >> $env:GITHUB_ENV
+      # The exe that is released, as the app job built it.
+      - uses: actions/download-artifact@v8
+        with:
+          name: PocketPad
+          path: ${{ runner.temp }}\exe
+      - name: Put screens back, and leave a device that was there alone
+        timeout-minutes: 5
+        shell: pwsh
+        env:
+          POCKETPAD_EXE: ${{ runner.temp }}\exe\PocketPad.exe
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $failed = @()
+          foreach ($name in 'config::tests::a_changed_screen_is_put_back',
+              'install::tests::a_driver_that_was_there_already_is_left_alone') {
+            $text = & $env:DISPLAY_TEST "display::windows::$name" --exact --ignored --nocapture 2>&1 | Out-String
+            Write-Host $text
+            if ($LASTEXITCODE -ne 0 -or $text -notmatch 'result: ok\. 1 passed') { $failed += $name }
+          }
+          if ($failed) { throw "failed: $($failed -join ', ')" }
+      # ONLY for this disposable machine, where nobody is there to answer the
+      # question whether to trust the driver's publisher. NEVER do this on a
+      # user's PC, and PocketPad itself never touches certificates: there the
+      # person reads the prompt and decides. Only the publisher's own
+      # certificate goes in, none of those that issued it.
+      - name: Trust the publisher, on this disposable machine only
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          $signer = (Get-AuthenticodeSignature src-tauri/driver/MttVDD.cat).SignerCertificate
+          if ($signer.GetNameInfo('SimpleName', $false) -ne 'SignPath Foundation') {
+            throw "unexpected signer: $($signer.Subject)"
+          }
+          $store = [Security.Cryptography.X509Certificates.X509Store]::new('TrustedPublisher', 'LocalMachine')
+          $store.Open('ReadWrite')
+          $store.Add($signer)
+          $store.Close()
+          Write-Host "trusted publisher: $($signer.Subject) [$($signer.Thumbprint)]"
+      - name: Install and remove the driver
+        if: ${{ !cancelled() }}
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          . ./.github/display.ps1
+          $before = Screens 'before'
+          Expect-Nothing 'before the install'
+
+          Helper '--install-display' 0
+          $installed = State
+          Write-Host $installed
+          Check 'one device was made' ((Devices) -eq 1)
+          Check 'one driver package is there' ((Packages) -eq 1)
+          Check 'VDDPATH names our folder' ((Get-ItemProperty $vddKey -ErrorAction SilentlyContinue).VDDPATH -eq $folder)
+          foreach ($name in 'MttVDD.inf', 'MttVDD.dll', 'MttVDD.cat', 'vdd_settings.xml', 'LICENSE') {
+            Check "$name is in place as bundled" ((Test-Path "$folder\$name") -and
+              (Get-FileHash "$folder\$name").Hash -eq (Get-FileHash "src-tauri/driver/$name").Hash)
+          }
+          Check 'the record is there' (Test-Path "$folder\installed-by-pocketpad.txt")
+          Get-Content "$folder\installed-by-pocketpad.txt" -ErrorAction SilentlyContinue | Write-Host
+          $after = Screens 'after the install'
+          Check 'the driver is ours' ($after -contains 'driver: Ours')
+          Check 'the virtual screen is not attached' (-not ($after -match '^virtual '))
+          Same-Screens 'after the install' $before $after
+
+          $installed = State
+          Helper '--install-display' 11
+          Check 'a second install changes nothing' ((State) -eq $installed)
+
+          Own-Test 'config::tests::the_virtual_screen_is_taken_away_even_when_it_is_the_main_one'
+
+          Helper '--remove-display' 0
+          Expect-Nothing 'after the removal'
+          $after = Screens 'after the removal'
+          Check 'no driver is left' ($after -contains 'driver: None')
+          Same-Screens 'after the removal' $before $after
+          Helper '--remove-display' 0
+          Finish
+      # Saying no is the one path a person can take at any time. With the trust
+      # taken back, and nobody to answer, Windows refuses as a person would.
+      - name: Take back everything when the publisher is refused
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          . ./.github/display.ps1
+          Get-ChildItem Cert:\LocalMachine\TrustedPublisher |
+            Where-Object Subject -match 'SignPath Foundation' |
+            ForEach-Object { Remove-Item $_.PSPath; Write-Host "no longer trusted: $($_.Subject)" }
+          $before = Screens 'before'
+          Helper '--install-display' 14
+          Expect-Nothing 'after the refusal'
+          Same-Screens 'after the refusal' $before (Screens 'after the refusal')
+          Finish
+      - name: What Windows noted about the driver
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          Write-Host '--- the signature of the catalog ---'
+          Get-AuthenticodeSignature src-tauri/driver/MttVDD.cat |
+            Format-List Status, @{ n = 'Signer'; e = { $_.SignerCertificate.Subject } } |
+            Out-String | Write-Host
+          Write-Host '--- pnputil /enum-drivers, MttVDD ---'
+          pnputil /enum-drivers | Select-String -Pattern 'mttvdd' -Context 1, 7 | Out-String | Write-Host
+          Write-Host '--- setupapi.dev.log, about the driver ---'
+          Select-String -Path C:\Windows\INF\setupapi.dev.log -Pattern 'mttvdd|Signer Score|0xe00002|ROOT\\DISPLAY' |
+            Select-Object -Last 80 | ForEach-Object { Write-Host $_.Line }

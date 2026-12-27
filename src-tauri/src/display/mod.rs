@@ -1,10 +1,19 @@
 //! The extra monitor: when it is there, how large and where. What of that
 //! needs no OS is here.
 
+pub mod driver;
 pub mod keeper;
 mod layout;
+#[cfg(not(windows))]
+mod unsupported;
+#[cfg(windows)]
+mod windows;
 
+#[cfg(windows)]
+pub use self::windows::{driver, helper, install, remove};
 pub use layout::{changes, nearest, new_origin, place, Kept, Rate, Setting, Signal, SIZES};
+#[cfg(not(windows))]
+pub use unsupported::{driver, helper, install, remove};
 
 /// Width and height in pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
