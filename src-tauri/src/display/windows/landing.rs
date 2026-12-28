@@ -33,10 +33,30 @@ enum Heard {
 }
 
 thread_local! {
+    static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static HEARD: RefCell<Vec<Heard>> = const { RefCell::new(Vec::new()) };
 }
 
 unsafe extern "system" fn receive(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if (0x245..=0x24C).contains(&message) {
+        let id = (w.0 & 0xFFFF) as u32;
+        let mut info = POINTER_INFO::default();
+        // SAFETY: the pointer outlives the call.
+        let read = unsafe { GetPointerInfo(id, &mut info) };
+        let text = match read {
+            Ok(()) => format!(
+                "{message:#x} id {id} kind {} flags {:#x} at ({}, {})",
+                info.pointerType.0,
+                info.pointerFlags.0,
+                info.ptPixelLocation.x,
+                info.ptPixelLocation.y
+            ),
+            Err(error) => format!("{message:#x} id {id} no info: {error}"),
+        };
+        LOG.with_borrow_mut(|log| log.push(text));
+    } else if (0x201..=0x205).contains(&message) || message == 0x215 {
+        LOG.with_borrow_mut(|log| log.push(format!("mouse {message:#x}")));
+    }
     let heard = match message {
         WM_POINTERDOWN | WM_POINTERUP => {
             let mut info = POINTER_INFO::default();
@@ -264,4 +284,63 @@ pub fn held_through(backend: &mut dyn InputBackend, from: Aim, to: Aim) {
         .iter()
         .any(|told| matches!(told, Heard::Mouse { down: false }));
     assert!(!clicked, "a mouse button came up: {after:?}");
+}
+
+/// Temporary: which order of destroying keeps both cancels.
+pub fn probe(backend: &mut dyn InputBackend, from: Aim, to: Aim) {
+    let screen = from.screen;
+    let (width, height) = (screen.width as i32, screen.height as i32);
+    let _window = Cover::over(screen);
+    let places = [(width / 4, height / 2), (width * 3 / 4, height / 2)];
+    let [touched, drawn] = places.map(|place| said(from, place));
+    let cases = [
+        ("both, aim only", true, true, 0),
+        ("both, touch_cancel then aim", true, true, 1),
+        ("both, touch_cancel, 100 ms, aim", true, true, 2),
+        (
+            "both, pen_leave first is not used: aim, then nothing",
+            true,
+            true,
+            0,
+        ),
+        ("finger only, aim", true, false, 0),
+        ("pen only, aim", false, true, 0),
+    ];
+    for (name, finger_too, pen_too, how) in cases {
+        backend.aim(Some(from));
+        pump(300);
+        LOG.take();
+        if finger_too {
+            finger(backend, touched, TouchPhase::Down);
+            pump(40);
+            finger(backend, touched, TouchPhase::Move);
+            pump(40);
+        }
+        if pen_too {
+            pen_down(backend, drawn);
+            pump(40);
+        }
+        if finger_too {
+            finger(backend, touched, TouchPhase::Move);
+        }
+        if pen_too {
+            pen_down(backend, drawn);
+        }
+        pump(40);
+        println!("PROBE {name}: before {:#?}", LOG.take());
+        if how >= 1 {
+            backend.touch_cancel();
+        }
+        if how == 2 {
+            pump(100);
+        }
+        backend.aim(Some(to));
+        pump(1500);
+        println!("PROBE {name}: after {:#?}", LOG.take());
+        finger(backend, touched, TouchPhase::Down);
+        pump(40);
+        finger(backend, touched, TouchPhase::Up);
+        pump(300);
+        println!("PROBE {name}: a tap afterwards {:#?}", LOG.take());
+    }
 }

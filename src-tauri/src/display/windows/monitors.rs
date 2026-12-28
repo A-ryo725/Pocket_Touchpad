@@ -332,6 +332,7 @@ mod tests {
         assert_eq!(main.origin, (-1440, 0));
         landing::lands(backend.as_mut(), main);
         // A change of screen while both are down, and the next taps after it.
+        landing::probe(backend.as_mut(), main, extra);
         landing::held_through(backend.as_mut(), main, extra);
         landing::lands(backend.as_mut(), extra);
         desktop.detach().unwrap();
