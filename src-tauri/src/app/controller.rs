@@ -387,6 +387,8 @@ impl Controller {
         let _turn = self.take_turn()?;
         let done = self.holding_the_screens(|| self.installer.install());
         let driver = self.read_driver();
+        // Turning the use to widening asks for the monitor by itself.
+        let mut turned = false;
         let done = done.and_then(|ended| {
             let note = match ended {
                 Ok(Installed::Done | Installed::Restart) => None,
@@ -398,6 +400,7 @@ impl Controller {
                 Err(Problem::Declined) => return Err(NOT_INSTALLED.to_string()),
                 Err(problem) => return Err(problem.text()),
             };
+            turned = !self.hub.settings().extends();
             self.apply(Settings {
                 mode: Mode::Monitor,
                 monitor_kind: MonitorKind::Extend,
@@ -405,7 +408,7 @@ impl Controller {
             });
             Ok((ended == Ok(Installed::Restart), note))
         });
-        self.came_of_it(done)
+        self.came_of_it(done, turned)
     }
 
     /// Takes out what `install_display` put there, or what was left of it.
@@ -433,10 +436,11 @@ impl Controller {
             Err(problem) => Err(problem.text()),
         });
         // Nothing was taken out, so the use is as it was again.
-        if done.is_err() && in_use && driver == Driver::Ours {
+        let turned = done.is_err() && in_use && driver == Driver::Ours;
+        if turned {
             self.use_kind(MonitorKind::Extend);
         }
-        self.came_of_it(done)
+        self.came_of_it(done, turned)
     }
 
     /// The turn of one install or removal, unless one is at work.
@@ -465,8 +469,14 @@ impl Controller {
     }
 
     /// Keeps for the window whether Windows has to restart and what there is to
-    /// say, and has a tablet that waits for a monitor asked for again.
-    fn came_of_it(&self, done: Result<(bool, Option<&str>), String>) -> Result<(), String> {
+    /// say, and has a tablet that waits for a monitor asked for again, unless
+    /// the use has just been `turned` to widening, which has asked already: a
+    /// second wish would have a failing attach tried twice.
+    fn came_of_it(
+        &self,
+        done: Result<(bool, Option<&str>), String>,
+        turned: bool,
+    ) -> Result<(), String> {
         {
             let mut display = lock(&self.display);
             match &done {
@@ -477,7 +487,9 @@ impl Controller {
                 Err(why) => display.message = Some(why.clone()),
             }
         }
-        self.hub.want_again();
+        if !turned {
+            self.hub.want_again();
+        }
         done.map(drop)
     }
 
@@ -1277,6 +1289,8 @@ mod tests {
         gate: Option<Receiver<()>>,
         /// So does attaching.
         attach_gate: Option<Receiver<()>>,
+        /// Attaching is refused, once it has waited.
+        attach_fails: bool,
     }
 
     #[derive(Clone)]
@@ -1298,6 +1312,7 @@ mod tests {
                 next: None,
                 gate: None,
                 attach_gate: None,
+                attach_fails: false,
             })))
         }
 
@@ -1364,13 +1379,17 @@ mod tests {
 
     impl Monitors for Desk {
         fn attach(&mut self, _: Size, _: Option<(i32, i32)>) -> Result<Shown, String> {
-            let (gate, driver) = {
+            let (gate, fails, driver) = {
                 let mut machine = self.pc.machine();
                 machine.done.push("attach");
-                (machine.attach_gate.take(), machine.driver)
+                let fails = machine.attach_fails;
+                (machine.attach_gate.take(), fails, machine.driver)
             };
             if let Some(gate) = gate {
                 let _ = gate.recv_timeout(PATIENCE);
+            }
+            if fails {
+                return Err("仮想モニターを加えられません。".into());
             }
             if !matches!(driver, Driver::Ours | Driver::Other) {
                 return Err("ドライバがありません。".into());
@@ -1671,6 +1690,39 @@ mod tests {
             assert_eq!(app.install_display(), Ok(()));
             eventually("widened", || app.hub.settings().monitor_at.is_some());
             assert_eq!(app.hub.status().screen_problem, None);
+        }
+    }
+
+    /// Turning the use to widening asks for the monitor already. Asked for again
+    /// while that attach is failing, it would be tried, and fail, twice.
+    #[test]
+    fn a_use_turned_to_widening_asks_for_the_monitor_once() {
+        // By an install, and by a removal that was not allowed.
+        for before in [used_as(Mode::Touchpad), mirrored(), used_as(Mode::Monitor)] {
+            let removal = before.extends();
+            let dir = TempDir::new();
+            let pc = Pc::with(if removal { Driver::Ours } else { Driver::None });
+            let app = on_pc(&dir, &pc, before, Timing::default());
+            let _tablet = app.hub.pretend_tablet(TABLET);
+            if removal {
+                eventually("widened", || app.hub.settings().monitor_at.is_some());
+                pc.machine().next = Some((Err(Problem::Declined), Driver::Ours));
+            }
+            let attached = pc.count("attach");
+
+            let (release, gate) = channel();
+            pc.machine().attach_gate = Some(gate);
+            pc.machine().attach_fails = true;
+            let done = match removal {
+                true => app.remove_display().is_err(),
+                false => app.install_display().is_ok(),
+            };
+            assert!(done, "removal: {removal}");
+            eventually("attaching", || pc.count("attach") == attached + 1);
+            release.send(()).unwrap();
+            eventually("said", || app.hub.status().screen_problem.is_some());
+            thread::sleep(Duration::from_millis(200));
+            assert_eq!(pc.count("attach"), attached + 1, "{:?}", pc.done());
         }
     }
 
