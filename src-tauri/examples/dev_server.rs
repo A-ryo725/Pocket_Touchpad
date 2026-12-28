@@ -1,12 +1,16 @@
 //! Runs the server with a backend that prints instead of injecting input.
 //!
-//! cargo run --example dev_server -- [--show-buttons] [--show-bar] [--bar-top] [--ignore-palms] [--pen] [--monitor] [--screen FILE] [--port N] [--host IP]
+//! cargo run --example dev_server -- [--show-buttons] [--show-bar] [--bar-top] [--ignore-palms] [--pen] [--monitor] [--extend] [--screen FILE] [--port N] [--host IP]
 //!
 //! The first line of output is `URL http://...`, then one line per injected call.
 //! Typing `pause` or `resume` does what the hotkey of the app does,
 //! `screen on` or `screen off` what the switch for showing the screen does, and
 //! `mode pen` or `mode monitor` what the choice of use does. A `screen`
 //! command is followed by the line `set screen ...` once it is in.
+//!
+//! `--monitor` is the second monitor that shows the same as the main screen, and
+//! `--extend` the one that widens the desktop: of a pretend PC with a 1920x1080
+//! screen, which prints `display attach WxH at X,Y` and `display detach`.
 //!
 //! FILE holds H.264 to be shown in place of a screen, each picture after an
 //! access unit delimiter. With it the screen is shown from the start.
@@ -17,7 +21,8 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use pocketpad_lib::config::{BarPosition, Mode, PalmRejection, Settings};
+use pocketpad_lib::config::{BarPosition, Mode, MonitorKind, PalmRejection, Settings};
+use pocketpad_lib::display::{nearest, place, Area, Layout, Look, Monitors, Shown, Size, SIZES};
 use pocketpad_lib::input::{
     Aim, Contact, InputBackend, InputEngine, InputError, Key, MouseButton, PenPhase, PenSample,
     TouchPhase, MAX_TOUCHES,
@@ -142,12 +147,69 @@ impl InputBackend for Printer {
     }
 }
 
+/// The screens of a PC with one of 1920x1080, which can take one more.
+#[derive(Default)]
+struct Desk(Option<Shown>);
+
+const MAIN: Area = Area {
+    x: 0,
+    y: 0,
+    width: 1920,
+    height: 1080,
+};
+
+impl Monitors for Desk {
+    fn attach(&mut self, view: Size, at: Option<(i32, i32)>) -> Result<Shown, String> {
+        let size = nearest(view, &SIZES).ok_or("大きさがありません")?;
+        let (x, y) = place(size, &[MAIN], at);
+        let Size { width, height } = size;
+        line(format_args!("display attach {width}x{height} at {x},{y}"));
+        let shown = Shown {
+            name: Some(r"\\.\DISPLAY2".into()),
+            area: Area {
+                x,
+                y,
+                width,
+                height,
+            },
+        };
+        self.0 = Some(shown.clone());
+        Ok(shown)
+    }
+
+    fn detach(&mut self) -> Result<(), String> {
+        if self.0.take().is_some() {
+            line(format_args!("display detach"));
+        }
+        Ok(())
+    }
+
+    fn tidy(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn look(&self) -> Option<Look> {
+        let at = self.0.as_ref().map_or((0, 0), |e| (e.area.x, e.area.y));
+        Some(Look {
+            layout: Layout {
+                main: MAIN,
+                origin: (at.0.min(0), at.1.min(0)),
+                extra: self.0.clone(),
+            },
+            ours: self.0.is_some(),
+        })
+    }
+
+    fn watch(&mut self, _: Box<dyn Fn() + Send>) {}
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut settings = Settings::default();
     let mut port: Option<u16> = None;
     let mut screen = None;
     let mut host: Option<IpAddr> = None;
+    let mut extend = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -156,7 +218,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--bar-top" => settings.shortcut_bar_position = BarPosition::Top,
             "--ignore-palms" => settings.palm_rejection = PalmRejection::Auto,
             "--pen" => settings.mode = Mode::Pen,
-            "--monitor" => settings.mode = Mode::Monitor,
+            "--monitor" => {
+                settings.mode = Mode::Monitor;
+                settings.monitor_kind = MonitorKind::Mirror;
+            }
+            "--extend" => {
+                settings.mode = Mode::Monitor;
+                settings.monitor_kind = MonitorKind::Extend;
+                extend = true;
+            }
             "--screen" => {
                 let file = args.next().ok_or("--screen needs a file")?;
                 screen = Some(film(&std::fs::read(file)?));
@@ -180,6 +250,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     let engine = InputEngine::new(Box::<Printer>::default(), &settings);
     let hub = Hub::new(engine, settings);
+    if extend {
+        hub.set_monitors(Box::new(Desk::default()));
+    }
     if let Some(screen) = screen {
         hub.set_screen_source(screen);
     }

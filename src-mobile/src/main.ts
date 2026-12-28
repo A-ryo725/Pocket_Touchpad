@@ -46,6 +46,7 @@ const link = new Connection(
       lockOrientation();
     },
     offer: (offer) => void screenView.offer(offer),
+    size: () => screen,
     closed() {
       screenView.stop();
       lostLifts.clear();

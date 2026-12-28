@@ -35,7 +35,7 @@ pub(super) async fn run(mut socket: WebSocket, mut claim: Claim, phone: IpAddr) 
     claim.config.mark_changed();
     // Ends with this function, and the video with it.
     let mut show = Show::new(hub.clone(), claim.session, phone);
-    show.set(*claim.screen.borrow_and_update());
+    show.set(claim.screen.borrow_and_update().clone());
 
     loop {
         let outgoing = tokio::select! {
@@ -80,7 +80,7 @@ pub(super) async fn run(mut socket: WebSocket, mut claim: Claim, phone: IpAddr) 
                 Message::text(config)
             }
             Ok(()) = claim.screen.changed() => {
-                show.set(*claim.screen.borrow_and_update());
+                show.set(claim.screen.borrow_and_update().clone());
                 continue;
             }
             offer = show.next() => Message::text(offer),

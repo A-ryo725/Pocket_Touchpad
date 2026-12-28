@@ -36,6 +36,7 @@ use self::hotkey::{PluginHotkeys, Role};
 use self::saver::Saver;
 use self::view::AppState;
 use crate::config::{Hotkey, Settings, SettingsStore};
+use crate::display::platform_monitors;
 use crate::input::{platform_backend, InputEngine};
 use crate::network::candidates;
 use crate::server::{self, Hub, Status};
@@ -324,6 +325,8 @@ fn start(app: &tauri::App, launch: Opening) -> Result<(), Box<dyn Error>> {
         autohide: Mutex::default(),
     });
     app.manage(shared.clone());
+    // Before serving, so the first tablet finds it.
+    shared.controller.set_monitors(platform_monitors());
     let pause_item = build_tray(app)?;
     // After `manage`, which the hotkeys' handler reads.
     shared

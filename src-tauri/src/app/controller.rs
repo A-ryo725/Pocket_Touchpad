@@ -9,6 +9,7 @@ use super::saver::Saver;
 use super::startup::{Autostart, LaunchState, Startup, BLOCKED};
 use super::view::{self, AppState, HotkeyState, Hotkeys as HotkeyStates, Launch, QrCache};
 use crate::config::{default_shortcuts, Hotkey, KeyCombo, Settings};
+use crate::display::Monitors;
 use crate::input::TargetOs;
 use crate::network::Candidate;
 use crate::server::Hub;
@@ -334,6 +335,19 @@ impl Controller {
         });
     }
 
+    /// Has the desktop widened by `monitors`, and saves where the monitor is
+    /// moved to.
+    pub fn set_monitors(&self, monitors: Box<dyn Monitors>) {
+        // Weakly, as the hub holds what is told.
+        let (hub, saver) = (Arc::downgrade(&self.hub), self.saver.clone());
+        self.hub.on_monitor_moved(move |_| {
+            if let Some(hub) = hub.upgrade() {
+                saver.schedule(|| hub.settings());
+            }
+        });
+        self.hub.set_monitors(monitors);
+    }
+
     /// Releases all input and writes what is still unsaved.
     pub fn shutdown(&self) {
         self.hub.shutdown();
@@ -341,9 +355,10 @@ impl Controller {
     }
 
     fn apply(&self, settings: Settings) {
-        let settings = settings.sanitized();
-        self.hub.update_settings(settings.clone());
-        self.saver.schedule(settings);
+        self.hub.update_settings(settings);
+        // Read back, as the hub keeps what only it knows, such as where the
+        // monitor is.
+        self.saver.schedule(|| self.hub.settings());
     }
 }
 
@@ -386,7 +401,8 @@ mod tests {
 
     use super::*;
     use crate::app::startup::tests::Fake as Windows;
-    use crate::config::{Hotkey, KeyCombo, SettingsStore};
+    use crate::config::{Hotkey, KeyCombo, Mode, SettingsStore};
+    use crate::display::{Area, Layout, Look, Shown, Size};
     use crate::input::{platform_backend, InputEngine, Key, Modifier};
     use crate::testing::TempDir;
 
@@ -1049,5 +1065,87 @@ mod tests {
         app.set_network(Ok(vec![address()]));
         app.server_failed("stopped".into());
         assert_eq!(app.state().connection.url, None);
+    }
+
+    /// A PC whose monitor, once attached, is at the right of the main screen.
+    #[derive(Default)]
+    struct Desk(Option<Shown>);
+
+    impl Desk {
+        fn area(x: i32, width: u32) -> Area {
+            Area {
+                x,
+                y: 0,
+                width,
+                height: 1080,
+            }
+        }
+    }
+
+    impl Monitors for Desk {
+        fn attach(&mut self, _: Size, _: Option<(i32, i32)>) -> Result<Shown, String> {
+            let shown = Shown {
+                name: None,
+                area: Self::area(1920, 1440),
+            };
+            self.0 = Some(shown.clone());
+            Ok(shown)
+        }
+
+        fn detach(&mut self) -> Result<(), String> {
+            self.0 = None;
+            Ok(())
+        }
+
+        fn tidy(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn look(&self) -> Option<Look> {
+            Some(Look {
+                layout: Layout {
+                    main: Self::area(0, 1920),
+                    origin: (0, 0),
+                    extra: self.0.clone(),
+                },
+                ours: self.0.is_some(),
+            })
+        }
+
+        fn watch(&mut self, _: Box<dyn Fn() + Send>) {}
+    }
+
+    #[test]
+    fn where_the_monitor_is_moved_to_is_saved_and_the_window_leaves_it() {
+        let dir = TempDir::new();
+        let app = controller(&dir);
+        app.set_monitors(Box::<Desk>::default());
+        app.update_settings(Settings {
+            mode: Mode::Monitor,
+            ..app.hub.settings()
+        });
+        let _tablet = app.hub.pretend_tablet(Size {
+            width: 1024,
+            height: 768,
+        });
+        let saved = || {
+            app.saver.flush();
+            SettingsStore::load(dir.0.join("settings.json"))
+                .1
+                .monitor_at
+        };
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while saved() != Some((1920, 0)) {
+            assert!(std::time::Instant::now() < until, "not saved");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        // The window does not say where it was.
+        app.update_settings(Settings {
+            monitor_at: None,
+            pointer_speed: 2.0,
+            ..app.hub.settings()
+        });
+        assert_eq!(saved(), Some((1920, 0)));
+        assert_eq!(app.hub.settings().monitor_at, Some((1920, 0)));
     }
 }

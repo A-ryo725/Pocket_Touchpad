@@ -57,6 +57,17 @@ pub enum Mode {
     Monitor,
 }
 
+/// What a second monitor shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MonitorKind {
+    /// A monitor of its own, which widens the desktop.
+    #[default]
+    Extend,
+    /// The same as the main screen.
+    Mirror,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -78,6 +89,9 @@ pub struct Settings {
     pub mode: Mode,
     /// As a pen tablet, it shows the main screen in its frame.
     pub mirror_screen: bool,
+    pub monitor_kind: MonitorKind,
+    /// The top left of the extra monitor, where it was last.
+    pub monitor_at: Option<(i32, i32)>,
     /// What three fingers do.
     pub gestures: Gestures,
     pub shortcuts: Vec<Shortcut>,
@@ -111,6 +125,8 @@ impl Default for Settings {
             palm_rejection: PalmRejection::Off,
             mode: Mode::Touchpad,
             mirror_screen: false,
+            monitor_kind: MonitorKind::Extend,
+            monitor_at: None,
             gestures: Gestures::default(),
             shortcuts: default_shortcuts(TargetOs::current()),
             preferred_ip: None,
@@ -166,6 +182,11 @@ impl Settings {
         self
     }
 
+    /// Whether the tablet is to be a monitor of its own.
+    pub fn extends(&self) -> bool {
+        self.mode == Mode::Monitor && self.monitor_kind == MonitorKind::Extend
+    }
+
     /// Whether the tablet is to show the screen while it is connected.
     pub fn shows_screen(&self, paused: bool) -> bool {
         match self.mode {
@@ -179,6 +200,11 @@ impl Settings {
     /// The config text frame sent to the phone, which is also told whether the
     /// PC is taking its input and of the shape of the screen a pen draws on.
     pub fn client_config_json(&self, paused: bool, screen_aspect: f64) -> String {
+        self.config_json(paused, screen_aspect, self.shows_screen(paused))
+    }
+
+    /// As `client_config_json`, with `screen` false while there is none to show.
+    pub fn config_json(&self, paused: bool, screen_aspect: f64, screen: bool) -> String {
         let config = ClientConfig {
             kind: "config",
             show_buttons: self.show_buttons,
@@ -206,7 +232,7 @@ impl Settings {
                 .collect(),
             paused,
             mode: self.mode,
-            screen: self.shows_screen(paused),
+            screen,
             screen_aspect,
         };
         serde_json::to_string(&config).expect("plain data serializes")
@@ -214,12 +240,16 @@ impl Settings {
 }
 
 /// Reads a settings file. One from before `mode` says `penMode` instead, which
-/// is carried over before the rest is looked at.
+/// is carried over before the rest is looked at. One that has chosen the second
+/// monitor and says no kind is from when it could only mirror, and stays so.
 fn parse(json: &[u8]) -> serde_json::Result<Settings> {
     let mut file: Value = serde_json::from_slice(json)?;
     if let Some(fields) = file.as_object_mut() {
         if !fields.contains_key("mode") && fields.get("penMode") == Some(&Value::Bool(true)) {
             fields.insert("mode".into(), "pen".into());
+        }
+        if fields.get("mode").is_some_and(|mode| mode == "monitor") {
+            fields.entry("monitorKind").or_insert("mirror".into());
         }
     }
     serde_json::from_value(file)
@@ -394,6 +424,8 @@ mod tests {
             palm_rejection: PalmRejection::Auto,
             mode: Mode::Pen,
             mirror_screen: true,
+            monitor_kind: MonitorKind::Mirror,
+            monitor_at: Some((-1440, 120)),
             gestures: Gestures {
                 swipe_up: Action::Nothing,
                 swipe_down: Action::MiddleClick,
@@ -566,6 +598,76 @@ mod tests {
                 let sent: Value = serde_json::from_str(&text).unwrap();
                 assert_eq!(sent["screen"], json!(expected), "{case}");
             }
+        }
+    }
+
+    /// Only mirroring was to be had when such a file was written.
+    #[test]
+    fn a_file_with_a_sub_monitor_and_no_kind_stays_a_mirror() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        fs::write(&path, r#"{"mode":"monitor"}"#).unwrap();
+        let (mut store, settings) = SettingsStore::load(&path);
+        assert_eq!(settings.monitor_kind, MonitorKind::Mirror);
+        assert!(!settings.extends());
+        store.save(&settings).unwrap();
+        assert_eq!(SettingsStore::load(&path).1, settings);
+    }
+
+    #[test]
+    fn a_new_file_extends() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        let extending = |json: Option<&str>| {
+            if let Some(json) = json {
+                fs::write(&path, json).unwrap();
+            }
+            let settings = SettingsStore::load(&path).1;
+            assert_eq!(settings.monitor_kind, MonitorKind::Extend, "{json:?}");
+            settings
+        };
+        assert!(!extending(None).extends(), "a touchpad shows no screen");
+        // Chosen later, by someone who never had the second monitor.
+        for file in [r#"{}"#, r#"{"mode":"pen"}"#, r#"{"penMode":true}"#] {
+            let chosen = Settings {
+                mode: Mode::Monitor,
+                ..extending(Some(file))
+            };
+            assert!(chosen.extends(), "{file}");
+        }
+        let kind = r#"{"mode":"monitor","monitorKind":"extend"}"#;
+        assert!(extending(Some(kind)).extends());
+    }
+
+    #[test]
+    fn where_the_monitor_was_is_saved_and_read_again() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        let (mut store, settings) = SettingsStore::load(&path);
+        assert_eq!(settings.monitor_at, None);
+        let moved = Settings {
+            monitor_at: Some((-1544, -20)),
+            ..settings
+        };
+        store.save(&moved).unwrap();
+        assert_eq!(SettingsStore::load(&path).1, moved);
+        let value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(value["monitorAt"], json!([-1544, -20]));
+        assert_eq!(value["monitorKind"], json!("extend"));
+    }
+
+    /// The phone takes the last picture away when told there is no screen.
+    #[test]
+    fn the_phone_is_told_of_no_screen_while_there_is_none_to_show() {
+        let settings = Settings {
+            mode: Mode::Monitor,
+            ..Settings::default()
+        };
+        for screen in [false, true] {
+            let text = settings.config_json(false, 1.6, screen);
+            let sent: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(sent["screen"], json!(screen));
+            assert_eq!(sent["screenAspect"], json!(1.6));
         }
     }
 

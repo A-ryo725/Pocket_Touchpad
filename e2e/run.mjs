@@ -10,7 +10,8 @@ import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
-const TIME_LIMIT_MS = 60_000;
+// One step sits out the 10s the PC keeps an extra monitor for a lost tablet.
+const TIME_LIMIT_MS = 75_000;
 const WAIT_MS = 5_000;
 const CLOSE_MS = 5_000;
 /** The phone is dropped after 2s of silence, which would release as well. */
@@ -1472,6 +1473,51 @@ async function main(browser, binary, host) {
     assert.deepEqual(touched(from), ['0 down', 'cancel']);
     await monitor.context.close();
   });
+
+  const wider = await startServer(binary, host, ['--extend', '--screen', film]);
+  await step(
+    'as a wider desktop the monitor comes with the tablet, takes its touches and goes after it',
+    async (from) => {
+      const context = await newContext(browser, { width: 1024, height: 768 });
+      const tablet = await openPhone(context, wider.url);
+      const video = tablet.page.locator('#sheet video');
+      const shown = () => video.waitFor({ state: 'visible', timeout: WAIT_MS });
+      const displays = () => wider.since(from).filter((text) => text.startsWith('display '));
+      // 4:3, so the 1440x1080 one, to the right of the main screen.
+      const attach = 'display attach 1440x1080 at 1920,0';
+      await wider.wait(from, attach);
+      await shown();
+      const box = await tablet.page.locator('#sheet').boundingBox();
+      assert.ok(Math.abs(box.width / box.height - 4 / 3) < 0.01, `${box.width}x${box.height}`);
+      await tablet.tap(await tablet.center('#sheet'));
+      await wider.wait(from, (text) => text.startsWith('touch 0 up '));
+
+      // Back before the time is up, it stays. Long enough apart that the first
+      // wait, were it still running, would end well before the second.
+      await tablet.setHidden(true);
+      await tablet.status('接続中…');
+      await tablet.setHidden(false);
+      await shown();
+      await sleep(1000);
+      const lost = performance.now();
+      await tablet.setHidden(true);
+      const gone = await wider.wait(from, 'display detach', 'the detach', 12_000);
+      const after = wider.lines[gone].at - lost;
+      assert.ok(after >= 9900, `detached after ${after.toFixed(0)}ms`);
+      assert.deepEqual(displays(), [attach, 'display detach']);
+
+      const again = wider.mark();
+      await tablet.setHidden(false);
+      await wider.wait(again, attach);
+      await shown();
+      // Another use takes it away at once.
+      wider.tell('mode pen');
+      await wider.wait(again, 'display detach', 'the detach at once', 1000);
+      assert.deepEqual(tablet.errors, []);
+      await context.close();
+    },
+    wider,
+  );
 
   const plain = await startServer(binary, host, []);
   await step(

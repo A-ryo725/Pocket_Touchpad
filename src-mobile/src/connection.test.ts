@@ -456,6 +456,7 @@ describe('Connection', () => {
         config: (c) => configs.push(c),
         offer: (o) => offers.push(o),
         closed: () => closes++,
+        size: () => ({ width: 1024.4, height: 768 }),
       },
       () => hidden,
     );
@@ -502,6 +503,43 @@ describe('Connection', () => {
       }),
     );
     expect(configs).toHaveLength(1);
+  });
+
+  it('tells the size of its screen once per connection, when first told what it is', async () => {
+    const config = JSON.stringify({ type: 'config' });
+    const full = JSON.stringify({
+      type: 'config',
+      showButtons: false,
+      showShortcutBar: false,
+      shortcutBarPosition: 'top',
+      orientation: 'auto',
+      tapClick: true,
+      dragLock: true,
+      haptics: true,
+      swipeNavigation: true,
+      pinchZoom: true,
+      palmRejection: 'auto',
+      gestures: [1, 2, 3, 4, 5],
+      shortcuts: [],
+      paused: false,
+      mode: 'monitor',
+      screen: false,
+      screenAspect: 1.6,
+    });
+    const view = '{"type":"view","width":1024,"height":768}';
+    last().open();
+    last().receive(config);
+    expect(last().texts).toEqual([]);
+    last().receive(full);
+    last().receive(full);
+    expect(last().texts).toEqual([view]);
+
+    last().drop();
+    await wait(250);
+    last().open();
+    last().receive(full);
+    expect(sockets).toHaveLength(2);
+    expect(last().texts).toEqual([view]);
   });
 
   it('passes on offers of video, and sends text only while open', () => {
