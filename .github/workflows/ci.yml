@@ -210,6 +210,7 @@ jobs:
         run: |
           . ./.github/display.ps1
           Own-Test 'config::tests::a_changed_screen_is_put_back'
+          Own-Test 'landing::held_pointers_end_when_their_devices_go'
           Own-Test 'install::tests::a_driver_that_was_there_already_is_left_alone'
           Finish
       # ONLY for this disposable machine, where nobody is there to answer the
@@ -282,6 +283,8 @@ jobs:
           Check 'without an administrator too: the monitor comes and goes' ([bool] ($text -match 'result: ok\. 1 passed'))
           Own-Test 'monitors::tests::the_worker_drives_the_real_monitors'
           Own-Test 'monitors::tests::a_driver_installed_otherwise_keeps_its_monitor'
+          Own-Test 'monitors::tests::a_resolution_that_only_holds_for_now_is_not_saved'
+          Own-Test 'monitors::tests::the_owners_monitor_comes_back_when_the_virtual_one_is_alone'
           $left = Screens 'after the monitors came and went'
           Check 'the virtual screen is left off' (-not ($left -match '^virtual '))
           Check 'the driver is ours still' ($left -contains 'driver: Ours')

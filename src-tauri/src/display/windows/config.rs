@@ -805,6 +805,108 @@ pub fn rearrange(to: impl Fn(&Active) -> (i32, i32)) {
     apply(&config, Default::default()).unwrap();
 }
 
+/// For CI's tests: the owner's screens in 800x600 and nothing saved, as a game
+/// that fills the screen leaves them.
+#[cfg(test)]
+pub fn shrink_owners() {
+    let (mut smaller, screens) = current().unwrap();
+    for (path, screen) in smaller.paths.iter_mut().zip(&screens) {
+        if !screen.ours {
+            // SAFETY: without virtual modes the union holds the number.
+            let source = unsafe { path.sourceInfo.Anonymous.modeInfoIdx };
+            let mode = &mut smaller.modes[source as usize];
+            mode.Anonymous.sourceMode.width = 800;
+            mode.Anonymous.sourceMode.height = 600;
+            path.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+        }
+    }
+    apply(&smaller, SDC_ALLOW_CHANGES).unwrap();
+    sleep(Duration::from_secs(1));
+}
+
+/// For CI's tests: saves the screens as they are, as Windows' settings page does.
+#[cfg(test)]
+pub fn save_current() {
+    let (config, _) = current().unwrap();
+    apply(&config, SDC_SAVE_TO_DATABASE).unwrap();
+    sleep(Duration::from_secs(1));
+}
+
+/// For CI's tests: the virtual screen as the only one, and saved so, which is
+/// what Win+P "Second screen only" comes to where the second one is virtual.
+#[cfg(test)]
+pub fn only_ours_saved() {
+    let (original, screens) = current().unwrap();
+    let mut kept = Kept::new();
+    let mut paths = Vec::new();
+    for (path, _) in original.paths.iter().zip(&screens).filter(|(_, s)| s.ours) {
+        let mut path = *path;
+        // SAFETY: without virtual modes both unions hold the number.
+        let (source, target) = unsafe {
+            (
+                path.sourceInfo.Anonymous.modeInfoIdx,
+                path.targetInfo.Anonymous.modeInfoIdx,
+            )
+        };
+        path.sourceInfo.Anonymous.modeInfoIdx = kept.take(&original.modes, source);
+        path.targetInfo.Anonymous.modeInfoIdx = kept.take(&original.modes, target);
+        paths.push(path);
+    }
+    assert_eq!(paths.len(), 1, "{screens:?}");
+    for mode in &mut kept.modes {
+        if mode.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE {
+            mode.Anonymous.sourceMode.position = POINTL { x: 0, y: 0 };
+        }
+    }
+    let alone = Config {
+        paths,
+        modes: kept.modes,
+    };
+    apply(&alone, SDC_SAVE_TO_DATABASE).unwrap();
+    sleep(Duration::from_secs(2));
+}
+
+/// Temporary: what Windows says it has saved.
+#[cfg(test)]
+pub fn probe(what: &str) {
+    let (mut count, mut modes_count) = (0, 0);
+    // SAFETY: the counts outlive the call.
+    let sizes =
+        unsafe { GetDisplayConfigBufferSizes(QDC_DATABASE_CURRENT, &mut count, &mut modes_count) };
+    let mut paths: Vec<DISPLAYCONFIG_PATH_INFO> = vec![Default::default(); count as usize];
+    let mut modes: Vec<DISPLAYCONFIG_MODE_INFO> = vec![Default::default(); modes_count as usize];
+    let mut topology = DISPLAYCONFIG_TOPOLOGY_ID::default();
+    // SAFETY: the arrays are as long as the counts say.
+    let code = unsafe {
+        QueryDisplayConfig(
+            QDC_DATABASE_CURRENT,
+            &mut count,
+            paths.as_mut_ptr(),
+            &mut modes_count,
+            modes.as_mut_ptr(),
+            Some(&mut topology),
+        )
+    };
+    println!("probe {what}: sizes {sizes:?} query {code:?} topology {topology:?}");
+    for path in paths.iter().take(count as usize) {
+        println!(
+            "probe   saved: flags {:#x} adapter {:?} target {} ours {:?} {}",
+            path.flags,
+            path.targetInfo.adapterId,
+            path.targetInfo.id,
+            is_ours(path.targetInfo.adapterId),
+            monitor_path(path),
+        );
+    }
+    for screen in current().map(|c| c.1).unwrap_or_default() {
+        println!(
+            "probe   on: ours {} {:?} {}",
+            screen.ours, screen.setting.at, screen.monitor
+        );
+    }
+    println!("probe   plugged: {:?}", plugged());
+}
+
 /// Run by CI only, on its disposable machine: they change its screens.
 #[cfg(test)]
 mod tests {

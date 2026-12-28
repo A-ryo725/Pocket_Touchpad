@@ -84,6 +84,18 @@ impl InputBackend for WindowsBackend {
     }
 }
 
+/// For CI's tests: one device is destroyed, and nothing else is done.
+#[cfg(test)]
+impl WindowsBackend {
+    pub fn drop_pen(&mut self) {
+        self.pen.cancel();
+    }
+
+    pub fn drop_touch(&mut self) {
+        self.touch.cancel();
+    }
+}
+
 /// Of the primary screen, in pixels.
 pub fn screen_size() -> (i32, i32) {
     // SAFETY: only reads a value.

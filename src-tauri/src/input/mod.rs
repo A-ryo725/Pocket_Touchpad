@@ -11,6 +11,9 @@ use std::fmt;
 
 pub use engine::{InputEngine, Navigation, Said, Tuning};
 pub use keys::{Key, Modifier, TargetOs};
+/// For CI's tests, which take its devices away by hand.
+#[cfg(all(test, target_os = "windows"))]
+pub use windows::WindowsBackend;
 
 use crate::display::Area;
 

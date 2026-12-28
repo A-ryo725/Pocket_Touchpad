@@ -461,6 +461,83 @@ mod tests {
         gone(&before);
     }
 
+    /// The screens as they were, and saved so, should the test fail.
+    struct Back(config::Snapshot);
+
+    impl Drop for Back {
+        fn drop(&mut self) {
+            if !std::thread::panicking() {
+                return;
+            }
+            // SAFETY: no arrays go with these flags.
+            let _ = unsafe { SetDisplayConfig(None, None, SDC_APPLY | SDC_TOPOLOGY_EXTEND) };
+            sleep(Duration::from_secs(2));
+            println!("put back: {:?}", config::restore(&self.0, true));
+        }
+    }
+
+    #[test]
+    #[ignore = "needs the installed driver and changes the screens: CI only"]
+    fn a_resolution_that_only_holds_for_now_is_not_saved() {
+        let before = begin(Driver::Ours);
+        let _back = Back(config::snapshot().unwrap());
+        let mut desktop = Desktop::default();
+        config::probe("before");
+
+        // As when a game fills the screen while the monitor goes.
+        desktop.attach(SIZES[0], None).unwrap();
+        config::probe("attached");
+        config::shrink_owners();
+        let during = screens();
+        assert!(!config::stayed(&before, &during), "nothing was changed");
+        desktop.detach().unwrap();
+        config::probe("detached while shrunk");
+        assert_eq!(virtual_one(), None);
+        as_saved();
+        gone(&before);
+
+        // Saved with the monitor on, as after a change in Windows' settings: it
+        // is saved off all the same.
+        desktop.attach(SIZES[0], None).unwrap();
+        config::save_current();
+        config::probe("saved with the monitor on");
+        desktop.detach().unwrap();
+        config::probe("detached after that");
+        gone(&before);
+        as_saved();
+        gone(&before);
+    }
+
+    /// Windows saves "Second screen only", so a restart does not end it.
+    #[test]
+    #[ignore = "needs the installed driver and changes the screens: CI only"]
+    fn the_owners_monitor_comes_back_when_the_virtual_one_is_alone() {
+        let before = begin(Driver::Ours);
+        let _back = Back(config::snapshot().unwrap());
+        type TakeOff = fn(&mut Desktop) -> Result<(), String>;
+        let ways: [(&str, TakeOff); 2] = [
+            ("at the start", <Desktop as Monitors>::tidy),
+            ("when the tablet goes", <Desktop as Monitors>::detach),
+        ];
+        for (what, take_off) in ways {
+            Desktop::default().attach(SIZES[0], None).unwrap();
+            config::only_ours_saved();
+            config::probe("alone");
+            as_saved();
+            let alone = screens();
+            assert!(
+                !alone.is_empty() && alone.iter().all(|screen| screen.ours),
+                "{alone:?}"
+            );
+            assert_eq!(take_off(&mut Desktop::default()), Ok(()), "{what}");
+            println!("{what}: {:#?}", screens());
+            config::probe("brought back");
+            gone(&before);
+            as_saved();
+            gone(&before);
+        }
+    }
+
     /// Puts our record back however the test ends.
     struct Aside(PathBuf, PathBuf);
 

@@ -8,6 +8,9 @@ use std::time::{Duration, Instant};
 
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
 use windows::Win32::UI::Input::Pointer::{GetPointerInfo, POINTER_FLAG_CANCELED, POINTER_INFO};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, PeekMessageW, RegisterClassW,
@@ -15,8 +18,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_POINTERDOWN, WM_POINTERUP, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
 
+use crate::config::{Mode, Settings};
 use crate::display::Area;
-use crate::input::{Aim, Contact, InputBackend, PenPhase, PenSample, TouchPhase};
+use crate::input::{
+    main_aim, Aim, Contact, InputBackend, InputEngine, PenPhase, PenSample, TouchPhase,
+    TouchSample, WindowsBackend,
+};
+use crate::protocol::ClientEvent;
 
 /// What the window was told.
 #[derive(Clone, Copy, Debug)]
@@ -25,6 +33,8 @@ enum Heard {
     Pointer {
         down: bool,
         kind: POINTER_INPUT_TYPE,
+        /// Windows' own number for the contact.
+        id: u32,
         at: (i32, i32),
         cancelled: bool,
     },
@@ -39,12 +49,14 @@ thread_local! {
 unsafe extern "system" fn receive(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let heard = match message {
         WM_POINTERDOWN | WM_POINTERUP => {
+            let id = (w.0 & 0xFFFF) as u32;
             let mut info = POINTER_INFO::default();
             // SAFETY: the pointer outlives the call.
-            let read = unsafe { GetPointerInfo((w.0 & 0xFFFF) as u32, &mut info) };
+            let read = unsafe { GetPointerInfo(id, &mut info) };
             read.is_ok().then(|| Heard::Pointer {
                 down: message == WM_POINTERDOWN,
                 kind: info.pointerType,
+                id,
                 at: (info.ptPixelLocation.x, info.ptPixelLocation.y),
                 cancelled: (info.pointerFlags & POINTER_FLAG_CANCELED).0 != 0,
             })
@@ -197,6 +209,7 @@ pub fn lands(backend: &mut dyn InputBackend, aim: Aim) {
                         kind,
                         at,
                         cancelled,
+                        ..
                     } if down == wanted => Some((kind, at, cancelled)),
                     _ => None,
                 })
@@ -218,6 +231,50 @@ pub fn lands(backend: &mut dyn InputBackend, aim: Aim) {
     }
 }
 
+/// Where on a screen of this size each kind is held.
+fn place(screen: Area, kind: POINTER_INPUT_TYPE) -> (i32, i32) {
+    let (width, height) = (screen.width as i32, screen.height as i32);
+    match kind {
+        PT_TOUCH => (width / 4, height / 2),
+        _ => (width * 3 / 4, height / 2),
+    }
+}
+
+/// Puts down what `kinds` names on the screen of `aim`, and leaves it there.
+/// Gives what the window heard of that.
+fn hold(backend: &mut dyn InputBackend, aim: Aim, kinds: &[POINTER_INPUT_TYPE]) -> Vec<Heard> {
+    // Said twice: Windows tells of a first finger once a second frame has come,
+    // and ends what it has not heard of for a while.
+    for phase in [TouchPhase::Down, TouchPhase::Move] {
+        for &kind in kinds {
+            let to = said(aim, place(aim.screen, kind));
+            if kind == PT_TOUCH {
+                finger(backend, to, phase);
+            } else {
+                pen_down(backend, to);
+            }
+        }
+        pump(40);
+    }
+    HEARD.take()
+}
+
+/// How each contact of `kind` went down or came up: its number, where, and
+/// whether cancelled.
+fn of(heard: &[Heard], wanted: bool, kind: POINTER_INPUT_TYPE) -> Vec<(u32, (i32, i32), bool)> {
+    let found = heard.iter().filter_map(|&told| match told {
+        Heard::Pointer {
+            down,
+            kind: of,
+            id,
+            at,
+            cancelled,
+        } if of == kind && down == wanted => Some((id, at, cancelled)),
+        _ => None,
+    });
+    found.collect()
+}
+
 /// Holds what `kinds` names down on the screen of `from`, changes to `to` as the
 /// engine does, and sees each end as cancelled where it was, with no click.
 pub fn held_through(
@@ -227,27 +284,9 @@ pub fn held_through(
     kinds: &[POINTER_INPUT_TYPE],
 ) {
     let screen = from.screen;
-    let (width, height) = (screen.width as i32, screen.height as i32);
     let _window = Cover::over(screen);
     backend.aim(Some(from));
-    let place = |kind| match kind {
-        PT_TOUCH => (width / 4, height / 2),
-        _ => (width * 3 / 4, height / 2),
-    };
-    // Said twice: Windows tells of a first finger once a second frame has come,
-    // and ends what it has not heard of for a while.
-    for phase in [TouchPhase::Down, TouchPhase::Move] {
-        for &kind in kinds {
-            let to = said(from, place(kind));
-            if kind == PT_TOUCH {
-                finger(backend, to, phase);
-            } else {
-                pen_down(backend, to);
-            }
-        }
-        pump(40);
-    }
-    let before = HEARD.take();
+    let before = hold(backend, from, kinds);
     println!("held before the change: {before:?}");
 
     backend.touch_cancel();
@@ -258,27 +297,154 @@ pub fn held_through(
     println!("after the change: {after:?}");
 
     for &kind in kinds {
-        let (x, y) = place(kind);
+        let (x, y) = place(screen, kind);
         let held = (screen.x + x, screen.y + y);
-        let of_it = |heard: &[Heard], wanted| -> Vec<((i32, i32), bool)> {
-            let found = heard.iter().filter_map(|&told| match told {
-                Heard::Pointer {
-                    down,
-                    kind: of,
-                    at,
-                    cancelled,
-                } if of == kind && down == wanted => Some((at, cancelled)),
-                _ => None,
-            });
-            found.collect()
-        };
-        assert_eq!(of_it(&before, true).len(), 1, "{kind:?} went down");
-        assert_eq!(of_it(&before, false).len(), 0, "{kind:?} stayed down");
-        let ups = of_it(&after, false);
+        assert_eq!(of(&before, true, kind).len(), 1, "{kind:?} went down");
+        assert_eq!(of(&before, false, kind).len(), 0, "{kind:?} stayed down");
+        let ups = of(&after, false, kind);
         assert!(
-            matches!(ups[..], [(at, true)] if near(at, held)),
+            matches!(ups[..], [(_, at, true)] if near(at, held)),
             "{kind:?} held at {held:?} ended {ups:?}"
         );
     }
     assert!(!clicked(&after), "a mouse button came up: {after:?}");
+}
+
+/// Whether Windows still knows a contact by this number.
+fn known(id: u32) -> Option<u32> {
+    let mut info = POINTER_INFO::default();
+    // SAFETY: the pointer outlives the call.
+    let read = unsafe { GetPointerInfo(id, &mut info) };
+    read.is_ok().then_some(info.pointerFlags.0)
+}
+
+/// What is wrong with how a held pen and finger ended. With `pen_lifts` the pen
+/// is let go as usual, which is a lift and so a click.
+fn ended_badly(before: &[Heard], after: &[Heard], screen: Area, pen_lifts: bool) -> Vec<String> {
+    let mut wrong = Vec::new();
+    for kind in [PT_TOUCH, PT_PEN] {
+        let (x, y) = place(screen, kind);
+        let held = (screen.x + x, screen.y + y);
+        let downs = of(before, true, kind);
+        let [(id, _, _)] = downs[..] else {
+            wrong.push(format!("{kind:?} went down {downs:?}"));
+            continue;
+        };
+        let cancelled = !(pen_lifts && kind == PT_PEN);
+        let ups = of(after, false, kind);
+        if !matches!(ups[..], [(of, at, how)] if of == id && how == cancelled && near(at, held)) {
+            wrong.push(format!("{kind:?} {id} held at {held:?} ended {ups:?}"));
+        }
+        if let Some(flags) = known(id) {
+            wrong.push(format!("{kind:?} {id} is still known, flags {flags:#x}"));
+        }
+    }
+    if !pen_lifts && clicked(after) {
+        wrong.push("a mouse button came up".into());
+    }
+    wrong
+}
+
+/// A pen and a finger are held at once, and lose their devices one right after
+/// the other, however that comes about. Each has to end.
+#[test]
+#[ignore = "puts a window over the screen and injects input: CI only"]
+fn held_pointers_end_when_their_devices_go() {
+    assert!(
+        std::env::var_os("POCKETPAD_CI_DISPLAY").is_some(),
+        "this injects input into the PC it runs on, so it is for CI only"
+    );
+    // As the app is, so that places are in pixels.
+    // SAFETY: a plain value.
+    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let aim = main_aim().expect("a main screen");
+    let screen = aim.screen;
+    let kinds = [PT_TOUCH, PT_PEN];
+    let _window = Cover::over(screen);
+    let mut wrong = Vec::new();
+    let mut check = |what: &str, before: &[Heard], after: &[Heard], pen_lifts: bool| {
+        println!("{what}\n  held: {before:?}\n  then: {after:?}");
+        let found = ended_badly(before, after, screen, pen_lifts);
+        println!("  wrong: {found:?}");
+        wrong.extend(found.into_iter().map(|why| format!("{what}: {why}")));
+    };
+
+    // As when a connection goes.
+    {
+        let settings = Settings {
+            mode: Mode::Monitor,
+            ..Settings::default()
+        };
+        let backend = Box::<WindowsBackend>::default();
+        let mut engine = InputEngine::new(backend, &settings);
+        engine.aim(Some(aim));
+        let session = engine.begin_session();
+        for phase in [TouchPhase::Down, TouchPhase::Move] {
+            let (x, y) = said(aim, place(screen, PT_TOUCH));
+            let touch = ClientEvent::Touch(TouchSample { id: 0, phase, x, y });
+            engine.handle(session, &touch, Instant::now());
+            let (x, y) = said(aim, place(screen, PT_PEN));
+            let pen = ClientEvent::Pen(PenSample {
+                phase: PenPhase::Contact,
+                pressure: 512,
+                x,
+                y,
+            });
+            engine.handle(session, &pen, Instant::now());
+            pump(40);
+        }
+        let before = HEARD.take();
+        assert!(engine.release_all());
+        pump(1500);
+        check("release_all", &before, &HEARD.take(), true);
+    }
+
+    // As when both devices are destroyed, whichever goes first.
+    for (what, pen_first) in [
+        ("the pen's device first", true),
+        ("the finger's first", false),
+    ] {
+        let mut backend = WindowsBackend::default();
+        backend.aim(Some(aim));
+        let before = hold(&mut backend, aim, &kinds);
+        if pen_first {
+            backend.drop_pen();
+            backend.drop_touch();
+        } else {
+            backend.drop_touch();
+            backend.drop_pen();
+        }
+        pump(1500);
+        check(what, &before, &HEARD.take(), false);
+    }
+
+    // As when Windows refuses a frame of the fingers and the pen goes at once.
+    {
+        let mut backend = WindowsBackend::default();
+        backend.aim(Some(aim));
+        let before = hold(&mut backend, aim, &kinds);
+        let (x, y) = said(aim, place(screen, PT_TOUCH));
+        let never_down = Contact {
+            id: 5,
+            x,
+            y,
+            phase: TouchPhase::Move,
+        };
+        let refused = backend.touch(&[never_down]);
+        backend.drop_pen();
+        println!("the frame: {refused:?}");
+        assert!(
+            refused.is_err(),
+            "Windows took a move of a finger never put down"
+        );
+        pump(1500);
+        check(
+            "a refused frame, then the pen",
+            &before,
+            &HEARD.take(),
+            false,
+        );
+    }
+
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
