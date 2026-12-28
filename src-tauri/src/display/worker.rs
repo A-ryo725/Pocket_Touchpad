@@ -127,6 +127,7 @@ impl Display {
             ours: false,
             extra: None,
             asked: false,
+            unseen: false,
             changed: false,
             reread: None,
             missing: None,
@@ -222,10 +223,14 @@ struct Worker {
     seen: Option<Layout>,
     /// Whether, as last read, a monitor is on the desktop that can be taken off.
     ours: bool,
-    /// The monitor that was told of, until it is asked or seen to be gone.
+    /// The monitor that is there, until it is asked or seen to be gone. Told
+    /// of at once, or once the screens have been read with it on them.
     extra: Option<Shown>,
     /// A `want` has had no answer yet.
     asked: bool,
+    /// The screens have not had `extra` on them at any look since it was
+    /// attached.
+    unseen: bool,
     /// The screens may have changed since they were last looked at.
     changed: bool,
     /// When to read the screens again, after they could not be.
@@ -381,8 +386,10 @@ impl Worker {
                 break;
             }
         }
-        if self.asked && self.missing.is_none() {
-            // It was there already, so no order told of it.
+        // Only once the screens have been read with it on them, so that the
+        // `Moved` that holds it comes first.
+        if self.asked && self.missing.is_none() && self.reread.is_none() {
+            // It was there already, or could not be told of when it came.
             if let Some(shown) = self.extra.clone() {
                 self.asked = false;
                 (self.tell)(News::Extra(shown));
@@ -405,9 +412,15 @@ impl Worker {
         match attached {
             Ok(shown) => {
                 self.extra = Some(shown.clone());
-                self.asked = false;
                 self.retries.done();
-                (self.tell)(News::Extra(shown));
+                self.unseen = now.is_none_or(|now| now.layout.extra.is_none());
+                if self.unseen {
+                    // Told by `settle`, once a look has it.
+                    self.changed = true;
+                } else {
+                    self.asked = false;
+                    (self.tell)(News::Extra(shown));
+                }
                 self.answer(Input::Attached);
             }
             Err(why) => {
@@ -501,6 +514,7 @@ impl Worker {
         }
         if now.layout.extra.is_some() {
             self.extra = now.layout.extra;
+            self.unseen = false;
             self.missing = None;
             return;
         }
@@ -517,6 +531,11 @@ impl Worker {
         self.missing = None;
         (self.tell)(News::Failed(TAKEN_AWAY.into()));
         self.feed(Input::Removed);
+        // One that never showed has had its answer: another attach would only
+        // go the same way, over and over.
+        if std::mem::take(&mut self.unseen) {
+            self.asked = false;
+        }
         // A tablet that has had no answer yet still wants one.
         if let (true, Some(view)) = (self.asked, self.view) {
             self.feed(Input::Wanted(view));
@@ -585,6 +604,10 @@ mod tests {
         /// The monitor on the desktop is the owner's, not to be taken off.
         theirs: bool,
         unreadable: bool,
+        /// The screens cannot be read from the end of the next attach.
+        unreadable_after_attach: bool,
+        /// The next attach is followed by the monitor dropping out for a moment.
+        drops_out_after_attach: bool,
         /// How often it is there again right after it was taken off.
         comes_back: u32,
         /// Why attaching fails, and whether the monitor is left there. Once.
@@ -635,6 +658,10 @@ mod tests {
                 return Err(why);
             }
             desk.extra = Some(shown(1920));
+            desk.unreadable |= std::mem::take(&mut desk.unreadable_after_attach);
+            if std::mem::take(&mut desk.drops_out_after_attach) {
+                desk.extra = None;
+            }
             Ok(shown(1920))
         }
 
@@ -897,6 +924,51 @@ mod tests {
         assert_eq!(heard.next(), News::Extra(shown(1920)));
         heard.nothing_more();
         assert_eq!(fake.calls(), ["tidy", "attach 1024x768 Some((-1440, 0))"]);
+    }
+
+    #[test]
+    fn an_extra_waits_until_the_screens_can_be_read() {
+        let fake = Fake::default();
+        let (display, heard) = timed(&fake, retrying());
+        heard.next();
+        fake.desk().unreadable_after_attach = true;
+        display.want(SQUARE, None);
+        heard.nothing_more();
+        fake.desk().unreadable = false;
+        // Whoever hears of it knows where it is.
+        assert_eq!(heard.next(), News::Moved(layout(Some(shown(1920)))));
+        assert_eq!(heard.next(), News::Extra(shown(1920)));
+        heard.nothing_more();
+        assert_eq!(fake.calls(), ["tidy", "attach 1024x768 None"]);
+    }
+
+    #[test]
+    fn an_extra_waits_for_a_layout_that_has_it() {
+        let fake = Fake::default();
+        let (display, heard) = started(&fake, LONG);
+        fake.desk().drops_out_after_attach = true;
+        display.want(SQUARE, None);
+        sleep(Duration::from_millis(100));
+        fake.changes(Some(shown(-1440)));
+        assert_eq!(heard.next(), News::Moved(layout(Some(shown(-1440)))));
+        assert_eq!(heard.next(), News::Extra(shown(-1440)));
+        heard.nothing_more();
+        assert_eq!(fake.calls(), ["tidy", "attach 1024x768 None"]);
+    }
+
+    #[test]
+    fn a_monitor_that_never_shows_is_not_attached_over_and_over() {
+        let fake = Fake::default();
+        let (display, heard) = started(&fake, LONG);
+        fake.desk().drops_out_after_attach = true;
+        display.want(SQUARE, None);
+        assert_eq!(heard.next(), News::Failed(TAKEN_AWAY.into()));
+        sleep(GONE_AFTER);
+        assert_eq!(fake.calls(), ["tidy", "attach 1024x768 None"]);
+        // The next connection asks anew.
+        display.want(SQUARE, None);
+        assert_eq!(heard.next(), News::Moved(layout(Some(shown(1920)))));
+        assert_eq!(heard.next(), News::Extra(shown(1920)));
     }
 
     #[test]
