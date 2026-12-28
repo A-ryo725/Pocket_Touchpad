@@ -187,6 +187,14 @@ pub fn retried<T, E>(mut read: impl FnMut() -> Result<T, E>, wait: impl FnOnce()
     })
 }
 
+/// Whether to have Windows widen the desktop where virtual screens are all that
+/// is on it. Only with a monitor of the owner's `plugged` in to widen it to,
+/// and not with the same ones as when that last did not help, as every try moves
+/// the screens about. Both lists are in the same order.
+pub fn worth_widening(plugged: &[String], unhelped: Option<&[String]>) -> bool {
+    !plugged.is_empty() && unhelped != Some(plugged)
+}
+
 /// Whether other monitors are plugged in now than `before`. Only if a second
 /// reading says so too: one may fall while Windows is still looking for them.
 pub fn other_monitors<E>(
@@ -802,5 +810,18 @@ mod tests {
         let numbers = [2, 3, 2, u32::MAX, 0].map(|index| kept.take(&all, index));
         assert_eq!(numbers, [0, 1, 0, u32::MAX, 2]);
         assert_eq!(kept.modes, ['c', 'd', 'a']);
+    }
+
+    #[test]
+    fn the_desktop_is_widened_only_to_a_monitor_of_the_owners() {
+        let names = |of: &[&str]| of.iter().map(|&name| name.to_string()).collect::<Vec<_>>();
+        let one = names(&["a"]);
+        assert!(!worth_widening(&[], None), "nothing to widen it to");
+        assert!(worth_widening(&one, None));
+        // Not again while the same monitors are all there is.
+        assert!(!worth_widening(&one, Some(&one)));
+        assert!(worth_widening(&names(&["a", "b"]), Some(&one)));
+        assert!(worth_widening(&names(&["b"]), Some(&one)));
+        assert!(!worth_widening(&[], Some(&one)));
     }
 }

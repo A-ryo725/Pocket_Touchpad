@@ -19,7 +19,8 @@ pub use worker::{Display, Hold, News};
 pub use self::windows::{driver, helper, install, platform_monitors, remove};
 pub use layout::{
     changes, fitting, laid_out, mending, nearest, new_origin, other_monitors, place, retried,
-    to_main, ways, with_virtual, Kept, Listed, Mending, Rate, Setting, Signal, Way, SIZES,
+    to_main, ways, with_virtual, worth_widening, Kept, Listed, Mending, Rate, Setting, Signal, Way,
+    SIZES,
 };
 #[cfg(not(windows))]
 pub use unsupported::{driver, helper, install, platform_monitors, remove};
