@@ -607,14 +607,19 @@ fn widened() -> Option<(Config, Vec<Active>)> {
 pub fn detach_where(which: impl Fn(&Active) -> bool) -> Result<(), String> {
     let goes = |screen: &Active| screen.ours && which(screen);
     let (mut original, mut screens) = read().map_err(|_| UNREADABLE)?;
+    let mut was_widened = false;
     if screens.iter().any(|screen| !screen.ours) {
         widening().forget();
     } else if !screens.is_empty() && screens.iter().all(goes) {
         if let Some(now) = widened() {
             (original, screens) = now;
+            was_widened = true;
         }
     }
-    if !screens.iter().any(goes) {
+    // Widening may have left the virtual screen off by itself, while what is
+    // saved still has it on: what is on is then saved as after taking it off.
+    let going = screens.iter().any(goes);
+    if !going && !(was_widened && saved_with_virtual()) {
         return Ok(());
     }
     let expected = remaining(&screens, |screen| !goes(screen));
@@ -659,10 +664,12 @@ pub fn detach_where(which: impl Fn(&Active) -> bool) -> Result<(), String> {
         paths,
         modes: kept.modes,
     };
-    apply(&without, Default::default()).map_err(|_| {
-        "Windowsが仮想モニターを外すのを受け付けませんでした。\
-         Windowsの設定のディスプレイで一番端に動かしてから、もう一度試してください。"
-    })?;
+    if going {
+        apply(&without, Default::default()).map_err(|_| {
+            "Windowsが仮想モニターを外すのを受け付けませんでした。\
+             Windowsの設定のディスプレイで一番端に動かしてから、もう一度試してください。"
+        })?;
+    }
     // The configuration that was checked, to be saved.
     let checked = || match read() {
         Err(_) => Err(UNREADABLE),
