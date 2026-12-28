@@ -93,9 +93,12 @@ impl Monitors for Desktop {
             match driver() {
                 // Ours, with another device of the driver beside it.
                 Driver::Ours | Driver::Other => self.attach_theirs(view, at),
-                Driver::None => Err("ドライバがありません。設定画面から入れてください。".into()),
+                // Read in the settings window itself, below the buttons named.
+                Driver::None => {
+                    Err("ドライバがありません。［ドライバを入れる］を押してください。".into())
+                }
                 Driver::Unfinished => Err("ドライバが使える状態ではありません。\
-                     設定画面で片付けてから、入れ直してください。"
+                     ［片付ける］を押してから、入れ直してください。"
                     .into()),
                 Driver::Unsupported => Err("このPCでは画面を広げられません。\
                      「メイン画面と同じ」を選んでください。"
@@ -379,7 +382,8 @@ mod tests {
             let _ = tell.send(told);
         };
         let linger = Duration::from_secs(1);
-        let display = Display::start(platform_monitors(), linger, Box::new(tell));
+        let hold = Duration::from_secs(10);
+        let display = Display::start(platform_monitors(), linger, hold, Box::new(tell));
         let mut layout = None;
         let mut until = |what: &str, wanted: &dyn Fn(&News) -> bool| loop {
             let told = news.recv_timeout(Duration::from_secs(20)).expect(what);

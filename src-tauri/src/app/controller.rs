@@ -7,12 +7,47 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use super::hotkey::{Hotkeys, Role};
 use super::saver::Saver;
 use super::startup::{Autostart, LaunchState, Startup, BLOCKED};
-use super::view::{self, AppState, HotkeyState, Hotkeys as HotkeyStates, Launch, QrCache};
-use crate::config::{default_shortcuts, Hotkey, KeyCombo, Settings};
-use crate::display::Monitors;
+use super::view::{
+    self, AppState, DisplayState, HotkeyState, Hotkeys as HotkeyStates, Launch, QrCache,
+};
+use crate::config::{default_shortcuts, Hotkey, KeyCombo, Mode, MonitorKind, Settings};
+use crate::display::driver::{Driver, Installed, Problem};
+use crate::display::{self, Monitors};
 use crate::input::TargetOs;
 use crate::network::Candidate;
 use crate::server::Hub;
+
+/// The install was not allowed, in a prompt of Windows.
+const NOT_INSTALLED: &str = "ドライバを入れませんでした。使い方は前のままです。";
+const ALREADY_THERE: &str = "同じドライバがすでに入っています。そのまま使います。";
+const SCREENS_CHANGED: &str = "ドライバは入りましたが、ほかの画面の設定が変わりました。\
+                               Windowsの設定の「ディスプレイ」で確かめてください。";
+const REMOVED: &str = "ドライバを削除しました。";
+const TIDIED: &str = "途中の分を片付けました。";
+
+/// The driver of the extra monitor, as the OS has it. Every call blocks, the
+/// last two while Windows asks the user.
+pub trait Installer: Send + Sync {
+    fn driver(&self) -> Driver;
+    fn install(&self) -> Result<Installed, Problem>;
+    fn remove(&self) -> Result<Installed, Problem>;
+}
+
+pub struct PlatformInstaller;
+
+impl Installer for PlatformInstaller {
+    fn driver(&self) -> Driver {
+        display::driver()
+    }
+
+    fn install(&self) -> Result<Installed, Problem> {
+        display::install()
+    }
+
+    fn remove(&self) -> Result<Installed, Problem> {
+        display::remove()
+    }
+}
 
 pub struct Controller {
     pub hub: Arc<Hub>,
@@ -29,6 +64,12 @@ pub struct Controller {
     launch: Mutex<LaunchState>,
     /// What could not be repaired at the start.
     launch_problems: Mutex<Vec<String>>,
+    installer: Box<dyn Installer>,
+    /// The driver as last read, and what was last done with it.
+    display: Mutex<DisplayState>,
+    /// Held while the driver is read and the answer kept, so that an older
+    /// answer cannot come after a newer one.
+    reading: Mutex<()>,
 }
 
 /// What the OS has been asked for.
@@ -109,6 +150,7 @@ impl Controller {
         saver: Arc<Saver>,
         server: Result<u16, String>,
         startup: Startup,
+        installer: Box<dyn Installer>,
     ) -> Self {
         let launch = startup.state();
         Self {
@@ -121,6 +163,9 @@ impl Controller {
             startup,
             launch: Mutex::new(launch),
             launch_problems: Mutex::default(),
+            installer,
+            display: Mutex::default(),
+            reading: Mutex::default(),
         }
     }
 
@@ -149,6 +194,7 @@ impl Controller {
             os: TargetOs::current(),
             notices,
             hotkeys: self.hotkey_states(),
+            display: lock(&self.display).clone(),
         }
     }
 
@@ -307,12 +353,135 @@ impl Controller {
         *lock(&self.server) = Err(error);
     }
 
+    /// Reads what there is of the driver. True if that has changed. Blocks.
+    pub fn refresh_driver(&self) -> bool {
+        let before = {
+            let display = lock(&self.display);
+            // Half done is not something to show, and it is read once done.
+            if display.busy {
+                return false;
+            }
+            display.driver
+        };
+        self.read_driver() != before
+    }
+
+    fn read_driver(&self) -> Driver {
+        let _reading = lock(&self.reading);
+        let found = self.installer.driver();
+        lock(&self.display).driver = found;
+        found
+    }
+
+    /// Installs the driver and then widens the desktop. Only for the user's
+    /// press of the button. Blocks while Windows asks the user and installs, so
+    /// not for the main thread. The error is what the window says.
+    pub fn install_display(&self) -> Result<(), String> {
+        let _turn = self.take_turn()?;
+        let done = self.holding_the_screens(|| self.installer.install());
+        let driver = self.read_driver();
+        let done = done.and_then(|ended| {
+            let note = match ended {
+                Ok(Installed::Done | Installed::Restart) => None,
+                Err(Problem::Existing) => Some(ALREADY_THERE),
+                // The one code says both; what is there tells them apart.
+                Err(Problem::Screens) if matches!(driver, Driver::Ours | Driver::Other) => {
+                    Some(SCREENS_CHANGED)
+                }
+                Err(Problem::Declined) => return Err(NOT_INSTALLED.to_string()),
+                Err(problem) => return Err(problem.text()),
+            };
+            self.apply(Settings {
+                mode: Mode::Monitor,
+                monitor_kind: MonitorKind::Extend,
+                ..self.hub.settings()
+            });
+            Ok((ended == Ok(Installed::Restart), note))
+        });
+        self.came_of_it(done)
+    }
+
+    /// Takes out what `install_display` put there, or what was left of it.
+    /// Blocks as that does.
+    pub fn remove_display(&self) -> Result<(), String> {
+        let _turn = self.take_turn()?;
+        let before = self.read_driver();
+        // Turned to the main screen first, which takes the monitor off.
+        let in_use = before == Driver::Ours && self.hub.settings().extends();
+        if in_use {
+            self.use_kind(MonitorKind::Mirror);
+        }
+        let done = self.holding_the_screens(|| self.installer.remove());
+        let driver = self.read_driver();
+        let done = done.and_then(|ended| match ended {
+            Ok(Installed::Done) if before == Driver::Unfinished => Ok((false, Some(TIDIED))),
+            Ok(Installed::Done) => Ok((false, Some(REMOVED))),
+            Ok(Installed::Restart) => Ok((true, None)),
+            Err(problem) => Err(problem.text()),
+        });
+        // Nothing was taken out, so the use is as it was again.
+        if done.is_err() && in_use && driver == Driver::Ours {
+            self.use_kind(MonitorKind::Extend);
+        }
+        self.came_of_it(done)
+    }
+
+    /// The turn of one install or removal, unless one is at work.
+    fn take_turn(&self) -> Result<Turn<'_>, String> {
+        let mut display = lock(&self.display);
+        if display.busy {
+            return Err(Problem::Busy.text());
+        }
+        display.busy = true;
+        display.message = None;
+        Ok(Turn(self))
+    }
+
+    /// Runs `work` while the app leaves the screens alone, or says why it could
+    /// not and does not run it.
+    fn holding_the_screens<T>(&self, work: impl FnOnce() -> T) -> Result<T, String> {
+        let _hold = self.hub.hold_display()?;
+        Ok(work())
+    }
+
+    fn use_kind(&self, monitor_kind: MonitorKind) {
+        self.apply(Settings {
+            monitor_kind,
+            ..self.hub.settings()
+        });
+    }
+
+    /// Keeps for the window whether Windows has to restart and what there is to
+    /// say, and has a tablet that waits for a monitor asked for again.
+    fn came_of_it(&self, done: Result<(bool, Option<&str>), String>) -> Result<(), String> {
+        {
+            let mut display = lock(&self.display);
+            match &done {
+                Ok((restart, note)) => {
+                    display.restart = *restart;
+                    display.message = note.map(Into::into);
+                }
+                Err(why) => display.message = Some(why.clone()),
+            }
+        }
+        self.hub.want_again();
+        done.map(drop)
+    }
+
     /// Settings sent by the window.
     pub fn update_settings(&self, settings: Settings) {
         // The address is chosen with `select_ip` only, the hotkeys with
         // `set_hotkey`.
         let current = self.hub.settings();
+        // While the driver is worked on, its choices are not to be had in the
+        // window, so another one is from before the work turned it.
+        let monitor_kind = if lock(&self.display).busy {
+            current.monitor_kind
+        } else {
+            settings.monitor_kind
+        };
         self.apply(Settings {
+            monitor_kind,
             preferred_ip: current.preferred_ip,
             pause_hotkey: current.pause_hotkey,
             open_hotkey: current.open_hotkey,
@@ -362,6 +531,15 @@ impl Controller {
     }
 }
 
+/// See `Controller::take_turn`. Dropped on every way out, a panic too.
+struct Turn<'a>(&'a Controller);
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.display).busy = false;
+    }
+}
+
 fn wanted(hotkey: &Hotkey) -> Option<KeyCombo> {
     hotkey.enabled.then(|| hotkey.combo.clone())
 }
@@ -398,12 +576,17 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::sync::mpsc::{channel, Receiver};
+    use std::sync::Arc;
+    use std::thread;
+    use std::time::{Duration, Instant};
 
     use super::*;
     use crate::app::startup::tests::Fake as Windows;
-    use crate::config::{Hotkey, KeyCombo, Mode, SettingsStore};
+    use crate::config::{Hotkey, KeyCombo, Mode, MonitorKind, SettingsStore};
     use crate::display::{Area, Layout, Look, Shown, Size};
     use crate::input::{platform_backend, InputEngine, Key, Modifier};
+    use crate::server::Timing;
     use crate::testing::TempDir;
 
     fn controller(dir: &TempDir) -> Controller {
@@ -411,7 +594,8 @@ mod tests {
         let engine = InputEngine::new(platform_backend(), &settings);
         let hub = Hub::new(engine, settings);
         let startup = Windows::default().startup(EXE);
-        Controller::new(hub, Saver::new(Some(store)), Ok(47800), startup)
+        let pc = Box::new(Pc::default());
+        Controller::new(hub, Saver::new(Some(store)), Ok(47800), startup, pc)
     }
 
     const EXE: &str = "/apps/PocketPad.exe";
@@ -426,6 +610,7 @@ mod tests {
             Saver::new(Some(store)),
             Ok(47800),
             windows.startup(exe),
+            Box::new(Pc::default()),
         )
     }
 
@@ -1067,9 +1252,91 @@ mod tests {
         assert_eq!(app.state().connection.url, None);
     }
 
-    /// A PC whose monitor, once attached, is at the right of the main screen.
-    #[derive(Default)]
-    struct Desk(Option<Shown>);
+    /// What a pretend PC has of the driver, and what was done with it.
+    struct Machine {
+        driver: Driver,
+        /// Installs, removals, attaches and detaches, in order.
+        done: Vec<&'static str>,
+        /// What the next install or removal ends with, and the driver there is
+        /// then. Without one it works.
+        next: Option<(Result<Installed, Problem>, Driver)>,
+        /// Installing and removing wait for word here.
+        gate: Option<Receiver<()>>,
+        /// So does attaching.
+        attach_gate: Option<Receiver<()>>,
+    }
+
+    #[derive(Clone)]
+    struct Pc(Arc<Mutex<Machine>>);
+
+    impl Default for Pc {
+        fn default() -> Self {
+            Self::with(Driver::Ours)
+        }
+    }
+
+    const PATIENCE: Duration = Duration::from_secs(5);
+
+    impl Pc {
+        fn with(driver: Driver) -> Self {
+            Self(Arc::new(Mutex::new(Machine {
+                driver,
+                done: Vec::new(),
+                next: None,
+                gate: None,
+                attach_gate: None,
+            })))
+        }
+
+        fn machine(&self) -> MutexGuard<'_, Machine> {
+            lock(&self.0)
+        }
+
+        /// A copy, so a failing assert does not poison the PC.
+        fn done(&self) -> Vec<&'static str> {
+            self.machine().done.clone()
+        }
+
+        fn count(&self, what: &str) -> usize {
+            self.done().iter().filter(|one| **one == what).count()
+        }
+
+        fn change(&self, what: &'static str, usual: Driver) -> Result<Installed, Problem> {
+            let gate = {
+                let mut machine = self.machine();
+                machine.done.push(what);
+                machine.gate.take()
+            };
+            if let Some(gate) = gate {
+                let _ = gate.recv_timeout(PATIENCE);
+            }
+            let mut machine = self.machine();
+            let (outcome, driver) = machine.next.take().unwrap_or((Ok(Installed::Done), usual));
+            machine.driver = driver;
+            outcome
+        }
+    }
+
+    impl Installer for Pc {
+        fn driver(&self) -> Driver {
+            self.machine().driver
+        }
+
+        fn install(&self) -> Result<Installed, Problem> {
+            self.change("install", Driver::Ours)
+        }
+
+        fn remove(&self) -> Result<Installed, Problem> {
+            self.change("remove", Driver::None)
+        }
+    }
+
+    /// The screens of that PC, whose monitor, once attached, is at the right of
+    /// the main screen.
+    struct Desk {
+        pc: Pc,
+        shown: Option<Shown>,
+    }
 
     impl Desk {
         fn area(x: i32, width: u32) -> Area {
@@ -1084,16 +1351,28 @@ mod tests {
 
     impl Monitors for Desk {
         fn attach(&mut self, _: Size, _: Option<(i32, i32)>) -> Result<Shown, String> {
+            let (gate, driver) = {
+                let mut machine = self.pc.machine();
+                machine.done.push("attach");
+                (machine.attach_gate.take(), machine.driver)
+            };
+            if let Some(gate) = gate {
+                let _ = gate.recv_timeout(PATIENCE);
+            }
+            if !matches!(driver, Driver::Ours | Driver::Other) {
+                return Err("ドライバがありません。".into());
+            }
             let shown = Shown {
                 name: None,
                 area: Self::area(1920, 1440),
             };
-            self.0 = Some(shown.clone());
+            self.shown = Some(shown.clone());
             Ok(shown)
         }
 
         fn detach(&mut self) -> Result<(), String> {
-            self.0 = None;
+            self.pc.machine().done.push("detach");
+            self.shown = None;
             Ok(())
         }
 
@@ -1106,9 +1385,9 @@ mod tests {
                 layout: Layout {
                     main: Self::area(0, 1920),
                     origin: (0, 0),
-                    extra: self.0.clone(),
+                    extra: self.shown.clone(),
                 },
-                ours: self.0.is_some(),
+                ours: self.shown.is_some(),
             })
         }
 
@@ -1119,7 +1398,8 @@ mod tests {
     fn where_the_monitor_is_moved_to_is_saved_and_the_window_leaves_it() {
         let dir = TempDir::new();
         let app = controller(&dir);
-        app.set_monitors(Box::<Desk>::default());
+        let pc = Pc::default();
+        app.set_monitors(Box::new(Desk { pc, shown: None }));
         app.update_settings(Settings {
             mode: Mode::Monitor,
             ..app.hub.settings()
@@ -1147,5 +1427,388 @@ mod tests {
         });
         assert_eq!(saved(), Some((1920, 0)));
         assert_eq!(app.hub.settings().monitor_at, Some((1920, 0)));
+    }
+
+    /// The app on the PC `pc`, used as `before` says.
+    fn on_pc(dir: &TempDir, pc: &Pc, before: Settings, timing: Timing) -> Arc<Controller> {
+        let (store, _) = SettingsStore::load(dir.0.join("settings.json"));
+        let engine = InputEngine::new(platform_backend(), &before);
+        let hub = Hub::with_timing(engine, before, timing);
+        let app = Controller::new(
+            hub,
+            Saver::new(Some(store)),
+            Ok(47800),
+            Windows::default().startup(EXE),
+            Box::new(pc.clone()),
+        );
+        app.set_monitors(Box::new(Desk {
+            pc: pc.clone(),
+            shown: None,
+        }));
+        app.refresh_driver();
+        Arc::new(app)
+    }
+
+    fn used_as(mode: Mode) -> Settings {
+        Settings {
+            mode,
+            ..Settings::default()
+        }
+    }
+
+    fn mirrored() -> Settings {
+        Settings {
+            monitor_kind: MonitorKind::Mirror,
+            ..used_as(Mode::Monitor)
+        }
+    }
+
+    fn use_of(app: &Controller) -> (Mode, MonitorKind) {
+        let settings = app.hub.settings();
+        (settings.mode, settings.monitor_kind)
+    }
+
+    fn said(app: &Controller) -> Option<String> {
+        app.state().display.message
+    }
+
+    fn eventually(what: &str, mut done: impl FnMut() -> bool) {
+        let until = Instant::now() + PATIENCE;
+        while !done() {
+            assert!(Instant::now() < until, "{what}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    const TABLET: Size = Size {
+        width: 1024,
+        height: 768,
+    };
+
+    #[test]
+    fn saying_no_to_the_install_leaves_the_use_and_it_can_be_pressed_again() {
+        let dir = TempDir::new();
+        let pc = Pc::with(Driver::None);
+        let app = on_pc(&dir, &pc, used_as(Mode::Pen), Timing::default());
+        pc.machine().next = Some((Err(Problem::Declined), Driver::None));
+        let no = "ドライバを入れませんでした。使い方は前のままです。";
+        assert_eq!(app.install_display(), Err(no.to_string()));
+        assert_eq!(use_of(&app), (Mode::Pen, MonitorKind::Extend));
+        assert_eq!(
+            app.state().display,
+            DisplayState {
+                driver: Driver::None,
+                busy: false,
+                restart: false,
+                message: Some(no.into()),
+            }
+        );
+
+        assert_eq!(app.install_display(), Ok(()));
+        assert_eq!(use_of(&app), (Mode::Monitor, MonitorKind::Extend));
+        assert_eq!(app.state().display.driver, Driver::Ours);
+        assert_eq!(said(&app), None);
+        app.shutdown();
+        assert_eq!(on_disk(&dir).mode, Mode::Monitor);
+    }
+
+    #[test]
+    fn an_install_that_leaves_the_driver_there_widens_the_desktop() {
+        let existing = "同じドライバがすでに入っています。そのまま使います。";
+        let screens = "ドライバは入りましたが、ほかの画面の設定が変わりました。\
+                       Windowsの設定の「ディスプレイ」で確かめてください。";
+        for (ends, driver, message, restart) in [
+            (Ok(Installed::Done), Driver::Ours, None, false),
+            (Ok(Installed::Restart), Driver::Ours, None, true),
+            (Err(Problem::Existing), Driver::Other, Some(existing), false),
+            (Err(Problem::Screens), Driver::Ours, Some(screens), false),
+        ] {
+            let dir = TempDir::new();
+            let pc = Pc::with(Driver::None);
+            // It was the same as the main screen, which is changed too.
+            let app = on_pc(&dir, &pc, mirrored(), Timing::default());
+            pc.machine().next = Some((ends, driver));
+            assert_eq!(app.install_display(), Ok(()), "{ends:?}");
+            assert_eq!(
+                use_of(&app),
+                (Mode::Monitor, MonitorKind::Extend),
+                "{ends:?}"
+            );
+            let display = app.state().display;
+            assert_eq!(display.driver, driver, "{ends:?}");
+            assert_eq!(display.message.as_deref(), message, "{ends:?}");
+            assert_eq!(display.restart, restart, "{ends:?}");
+            app.shutdown();
+            assert_eq!(on_disk(&dir).monitor_kind, MonitorKind::Extend);
+            assert_eq!(on_disk(&dir).mode, Mode::Monitor);
+        }
+    }
+
+    #[test]
+    fn an_install_that_failed_says_why_and_what_is_there_now() {
+        for (problem, driver) in [
+            (Problem::Screens, Driver::None),
+            (Problem::Leftover, Driver::Unfinished),
+            (Problem::Busy, Driver::None),
+            (Problem::Folder, Driver::None),
+            (Problem::Failed(5), Driver::Unfinished),
+        ] {
+            let dir = TempDir::new();
+            let pc = Pc::with(Driver::None);
+            let app = on_pc(&dir, &pc, used_as(Mode::Touchpad), Timing::default());
+            pc.machine().next = Some((Err(problem), driver));
+            assert_eq!(app.install_display(), Err(problem.text()), "{problem:?}");
+            assert_eq!(use_of(&app), (Mode::Touchpad, MonitorKind::Extend));
+            let display = app.state().display;
+            assert_eq!(display.driver, driver, "{problem:?}");
+            assert_eq!(display.message, Some(problem.text()), "{problem:?}");
+            assert!(!display.busy && !display.restart, "{display:?}");
+        }
+    }
+
+    #[test]
+    fn a_second_press_starts_nothing_while_one_is_at_work() {
+        let dir = TempDir::new();
+        let pc = Pc::with(Driver::None);
+        let app = on_pc(&dir, &pc, used_as(Mode::Touchpad), Timing::default());
+        let (release, gate) = channel();
+        pc.machine().gate = Some(gate);
+        let first = app.clone();
+        let first = thread::spawn(move || first.install_display());
+        eventually("at work", || pc.count("install") == 1);
+        assert!(app.state().display.busy);
+
+        assert_eq!(app.install_display(), Err(Problem::Busy.text()));
+        assert_eq!(app.remove_display(), Err(Problem::Busy.text()));
+        assert_eq!(pc.done(), ["install"]);
+        // Half done is not something to show.
+        pc.machine().driver = Driver::Unfinished;
+        assert!(!app.refresh_driver());
+        assert_eq!(app.state().display.driver, Driver::None);
+        // The refused press is not the end of the first.
+        assert!(app.state().display.busy);
+
+        release.send(()).unwrap();
+        assert_eq!(first.join().unwrap(), Ok(()));
+        assert!(!app.state().display.busy);
+        assert_eq!(app.state().display.driver, Driver::Ours);
+    }
+
+    #[test]
+    fn the_driver_is_read_when_asked() {
+        let dir = TempDir::new();
+        let pc = Pc::with(Driver::Ours);
+        let app = on_pc(&dir, &pc, Settings::default(), Timing::default());
+        assert_eq!(app.state().display.driver, Driver::Ours);
+        assert!(!app.refresh_driver());
+        // Removed in Windows' Device Manager.
+        pc.machine().driver = Driver::Unfinished;
+        assert_eq!(app.state().display.driver, Driver::Ours);
+        assert!(app.refresh_driver());
+        assert_eq!(app.state().display.driver, Driver::Unfinished);
+    }
+
+    #[test]
+    fn a_tablet_that_comes_during_the_install_gets_its_monitor() {
+        let dir = TempDir::new();
+        let pc = Pc::with(Driver::None);
+        let app = on_pc(&dir, &pc, used_as(Mode::Monitor), Timing::default());
+        let (release, gate) = channel();
+        pc.machine().gate = Some(gate);
+        let installing = app.clone();
+        let installing = thread::spawn(move || installing.install_display());
+        eventually("at work", || pc.count("install") == 1);
+        let _tablet = app.hub.pretend_tablet(TABLET);
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(pc.done(), ["install"], "the screens are not to be touched");
+
+        release.send(()).unwrap();
+        assert_eq!(installing.join().unwrap(), Ok(()));
+        eventually("widened", || app.hub.settings().monitor_at.is_some());
+        assert_eq!(app.hub.status().screen_problem, None);
+    }
+
+    #[test]
+    fn a_tablet_that_was_waiting_gets_its_monitor_after_the_install() {
+        for before in [used_as(Mode::Monitor), used_as(Mode::Touchpad)] {
+            let dir = TempDir::new();
+            let pc = Pc::with(Driver::None);
+            let waits = before.extends();
+            let app = on_pc(&dir, &pc, before, Timing::default());
+            let _tablet = app.hub.pretend_tablet(TABLET);
+            if waits {
+                eventually("said", || app.hub.status().screen_problem.is_some());
+            }
+            assert_eq!(app.install_display(), Ok(()));
+            eventually("widened", || app.hub.settings().monitor_at.is_some());
+            assert_eq!(app.hub.status().screen_problem, None);
+        }
+    }
+
+    /// The app, widening for a tablet with a driver of its own.
+    fn widened(dir: &TempDir, pc: &Pc) -> (Arc<Controller>, impl Drop) {
+        let app = on_pc(dir, pc, used_as(Mode::Monitor), Timing::default());
+        let tablet = app.hub.pretend_tablet(TABLET);
+        eventually("widened", || app.hub.settings().monitor_at.is_some());
+        (app, tablet)
+    }
+
+    #[test]
+    fn removing_takes_the_monitor_off_first() {
+        let dir = TempDir::new();
+        let pc = Pc::with(Driver::Ours);
+        let (app, _tablet) = widened(&dir, &pc);
+        assert_eq!(app.remove_display(), Ok(()));
+        assert_eq!(pc.done(), ["attach", "detach", "remove"]);
+        assert_eq!(use_of(&app), (Mode::Monitor, MonitorKind::Mirror));
+        assert_eq!(app.state().display.driver, Driver::None);
+        assert_eq!(said(&app).as_deref(), Some("ドライバを削除しました。"));
+        app.shutdown();
+        assert_eq!(on_disk(&dir).monitor_kind, MonitorKind::Mirror);
+    }
+
+    #[test]
+    fn a_change_sent_during_a_removal_does_not_widen_again() {
+        let dir = TempDir::new();
+        let pc = Pc::with(Driver::Ours);
+        let (app, _tablet) = widened(&dir, &pc);
+        // As the window has them before the removal turns the use.
+        let stale = app.hub.settings();
+        let (release, gate) = channel();
+        pc.machine().gate = Some(gate);
+        let removing = app.clone();
+        let removing = thread::spawn(move || removing.remove_display());
+        eventually("at work", || pc.count("remove") == 1);
+        app.update_settings(Settings {
+            pointer_speed: 2.0,
+            ..stale
+        });
+        release.send(()).unwrap();
+        assert_eq!(removing.join().unwrap(), Ok(()));
+        assert_eq!(app.hub.settings().pointer_speed, 2.0);
+        assert_eq!(use_of(&app), (Mode::Monitor, MonitorKind::Mirror));
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(pc.done(), ["attach", "detach", "remove"]);
+    }
+
+    #[test]
+    fn a_removal_that_leaves_the_driver_leaves_the_use() {
+        let dir = TempDir::new();
+        let pc = Pc::with(Driver::Ours);
+        let (app, _tablet) = widened(&dir, &pc);
+        pc.machine().next = Some((Err(Problem::Declined), Driver::Ours));
+        assert_eq!(app.remove_display(), Err(Problem::Declined.text()));
+        assert_eq!(use_of(&app), (Mode::Monitor, MonitorKind::Extend));
+        assert_eq!(said(&app), Some(Problem::Declined.text()));
+        eventually("back", || pc.count("attach") == 2);
+        assert_eq!(pc.done(), ["attach", "detach", "remove", "attach"]);
+    }
+
+    #[test]
+    fn what_a_removal_comes_to() {
+        for (ends, driver, result, message, restart) in [
+            (Ok(Installed::Restart), Driver::Unfinished, true, None, true),
+            (
+                Err(Problem::Screens),
+                Driver::None,
+                false,
+                Some(Problem::Screens.text()),
+                false,
+            ),
+            (
+                Err(Problem::Failed(5)),
+                Driver::Unfinished,
+                false,
+                Some(Problem::Failed(5).text()),
+                false,
+            ),
+        ] {
+            let dir = TempDir::new();
+            let pc = Pc::with(Driver::Ours);
+            let (app, _tablet) = widened(&dir, &pc);
+            pc.machine().next = Some((ends, driver));
+            assert_eq!(app.remove_display().is_ok(), result, "{ends:?}");
+            // It cannot widen now, so the use is not put back.
+            assert_eq!(
+                use_of(&app),
+                (Mode::Monitor, MonitorKind::Mirror),
+                "{ends:?}"
+            );
+            let display = app.state().display;
+            assert_eq!(display.driver, driver, "{ends:?}");
+            assert_eq!(display.message, message, "{ends:?}");
+            assert_eq!(display.restart, restart, "{ends:?}");
+        }
+    }
+
+    #[test]
+    fn removing_changes_no_use_that_has_no_need_of_the_driver() {
+        for (before, driver, message) in [
+            (
+                used_as(Mode::Touchpad),
+                Driver::Ours,
+                "ドライバを削除しました。",
+            ),
+            // What was half done is tidied, to be installed again.
+            (
+                used_as(Mode::Monitor),
+                Driver::Unfinished,
+                "途中の分を片付けました。",
+            ),
+        ] {
+            let dir = TempDir::new();
+            let pc = Pc::with(driver);
+            let used = (before.mode, before.monitor_kind);
+            let app = on_pc(&dir, &pc, before, Timing::default());
+            assert_eq!(app.remove_display(), Ok(()));
+            assert_eq!(use_of(&app), used);
+            assert_eq!(said(&app).as_deref(), Some(message));
+        }
+    }
+
+    #[test]
+    fn a_tablet_that_comes_during_the_removal_gets_no_monitor() {
+        let dir = TempDir::new();
+        let pc = Pc::with(Driver::Ours);
+        let app = on_pc(&dir, &pc, used_as(Mode::Monitor), Timing::default());
+        let (release, gate) = channel();
+        pc.machine().gate = Some(gate);
+        let removing = app.clone();
+        let removing = thread::spawn(move || removing.remove_display());
+        eventually("at work", || pc.count("remove") == 1);
+        let _tablet = app.hub.pretend_tablet(TABLET);
+        release.send(()).unwrap();
+        assert_eq!(removing.join().unwrap(), Ok(()));
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(pc.done(), ["remove"]);
+        assert_eq!(app.hub.status().screen_problem, None);
+    }
+
+    #[test]
+    fn with_the_screens_not_to_be_held_nothing_is_installed_or_removed() {
+        let impatient = Timing {
+            monitor_hold: Duration::from_millis(100),
+            ..Timing::default()
+        };
+        for driver in [Driver::None, Driver::Ours] {
+            let dir = TempDir::new();
+            let pc = Pc::with(driver);
+            let (release, gate) = channel();
+            pc.machine().attach_gate = Some(gate);
+            let app = on_pc(&dir, &pc, used_as(Mode::Monitor), impatient);
+            let _tablet = app.hub.pretend_tablet(TABLET);
+            eventually("attaching", || pc.count("attach") == 1);
+            let done = match driver {
+                Driver::None => app.install_display(),
+                _ => app.remove_display(),
+            };
+            let why = done.expect_err("held while the screens were being changed");
+            assert!(why.ends_with('。'), "{why}");
+            assert_eq!(said(&app), Some(why));
+            assert_eq!(pc.done(), ["attach"]);
+            assert_eq!(use_of(&app), (Mode::Monitor, MonitorKind::Extend));
+            assert!(!app.state().display.busy);
+            release.send(()).unwrap();
+        }
     }
 }

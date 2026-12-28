@@ -6,7 +6,8 @@ import { createShortcutEditor } from './editor';
 import { createGestureSettings } from './gestures';
 import { createHotkeySettings, hotkeyWarning } from './hotkey';
 import { icon } from './icon';
-import { bindControls, createStore, showScreenProblem, showSettings } from './settings';
+import { createMonitorSettings, showLicenses } from './monitor';
+import { bindControls, createStore, showScreenProblem } from './settings';
 import { createStartup } from './startup';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -134,7 +135,7 @@ function render(state: AppState) {
   showConnection(state);
   showNetworks(state);
   diagnosis.show(state);
-  showSettings(form, state.settings);
+  monitor.show(state);
   showScreenProblem(state.status.screenProblem);
   hotkey.show(state);
   startup.show(state);
@@ -184,6 +185,13 @@ const startup = createStartup({
 
 const diagnosis = createDiagnosis();
 
+const monitor = createMonitorSettings(form, {
+  change: store.change,
+  install: api.installDisplay,
+  remove: api.removeDisplay,
+  reload: () => store.run(api.getState),
+});
+
 const autoHide = watchAutoHide({
   // Left to close, the window is at worst one the user opens again.
   touched: () => void api.touched().catch(() => {}),
@@ -191,6 +199,7 @@ const autoHide = watchAutoHide({
   keep: () =>
     !latest ||
     store.unsaved() ||
+    latest.display.busy ||
     latest.status.paused ||
     latest.launch.temporary ||
     !$('problem').hidden ||
@@ -198,7 +207,7 @@ const autoHide = watchAutoHide({
     document.querySelector('dialog[open]') !== null,
 });
 
-bindControls(form, store.change);
+bindControls(form, monitor.change);
 network.addEventListener('change', () => {
   const ip = network.value || null;
   store.run(() => api.selectIp(ip));
@@ -215,6 +224,8 @@ async function start() {
   await api.onState(store.receive);
   // As a command, so that its settings are taken.
   store.run(api.getState);
+  // Without them the window works all the same.
+  api.licenses().then(showLicenses, () => {});
 }
 
 start().catch((error) => {

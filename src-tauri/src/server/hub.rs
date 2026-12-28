@@ -8,7 +8,7 @@ use tokio::sync::{watch, Notify};
 use tokio::time::sleep;
 
 use crate::config::Settings;
-use crate::display::{Area, Display, Layout, Monitors, News, Shown, Size};
+use crate::display::{Area, Display, Hold, Layout, Monitors, News, Shown, Size};
 use crate::input::{main_aim, screen_aspect, Aim, InputEngine, Navigation, Said};
 use crate::network::{generate_token, token_matches};
 use crate::protocol::{self, ClientEvent};
@@ -36,6 +36,8 @@ pub struct Timing {
     pub screen_restart: Duration,
     /// How long the extra monitor stays after its tablet is lost.
     pub monitor_linger: Duration,
+    /// The longest `hold_display` waits.
+    pub monitor_hold: Duration,
 }
 
 impl Default for Timing {
@@ -48,6 +50,7 @@ impl Default for Timing {
             first_touch_repeat: Duration::from_millis(10),
             screen_restart: Duration::from_secs(1),
             monitor_linger: Duration::from_secs(10),
+            monitor_hold: Duration::from_secs(10),
         }
     }
 }
@@ -355,7 +358,8 @@ impl Hub {
         // display set.
         self.update(|state| {
             self.display.get_or_init(|| {
-                Display::start(monitors, self.timing.monitor_linger, Box::new(tell))
+                let (linger, hold) = (self.timing.monitor_linger, self.timing.monitor_hold);
+                Display::start(monitors, linger, hold, Box::new(tell))
             });
             self.aim(state, asked);
         });
@@ -414,6 +418,31 @@ impl Hub {
         }
         state.monitor = None;
         state.monitor_problem = None;
+    }
+
+    /// `Display::hold`, around installing and removing the driver. None where
+    /// nothing widens the desktop. Waits, so not for while the state is locked,
+    /// nor for the main thread.
+    pub fn hold_display(&self) -> Result<Option<Hold>, String> {
+        self.display.get().map(Display::hold).transpose()
+    }
+
+    /// Asks again for the monitor of a tablet that waits for one, as what
+    /// failed may work now that the driver has been installed or removed.
+    /// Nothing else asks again while the settings stay.
+    pub fn want_again(&self) {
+        let asked = self.ask_screen();
+        self.update(|state| {
+            if !self.extends(&state.settings) || state.monitor.is_some() {
+                return;
+            }
+            if let Some(phone) = &mut state.phone {
+                phone.answered = false;
+            }
+            state.monitor_problem = None;
+            self.want(state);
+            self.show(state, asked);
+        });
     }
 
     /// News of the screens, on the display's thread.
@@ -1043,6 +1072,7 @@ mod tests {
         assert_eq!(timing.pointer_refresh, Duration::from_millis(40));
         assert_eq!(timing.first_touch_repeat, Duration::from_millis(10));
         assert_eq!(timing.monitor_linger, Duration::from_secs(10));
+        assert_eq!(timing.monitor_hold, Duration::from_secs(10));
     }
 
     #[test]
@@ -1913,5 +1943,76 @@ mod tests {
         let small = aimed_at(area(0, 0, 1280, 1024), (0, 0));
         eventually("aimed anew", || aimed_last(&recorder) == small);
         assert_eq!(sent(&claim)["screenAspect"], json!(1.25));
+    }
+
+    /// As after the driver is installed: nothing else asks again by itself.
+    #[test]
+    fn a_tablet_left_without_a_monitor_is_asked_for_again() {
+        let (hub, _, desk) = widening(LONG);
+        desk.table().attach_fails = Some("ドライバがありません。".into());
+        let claim = connect(&hub);
+        hub.view(claim.session, TABLET);
+        eventually("said", || hub.status().screen_problem.is_some());
+
+        desk.table().attach_fails = None;
+        hub.want_again();
+        // The old reason does not stay while the new answer is on its way.
+        assert_eq!(hub.status().screen_problem, None);
+        eventually("shown", || picture(&claim) == monitor_shown());
+        assert_eq!(hub.status().screen_problem, None);
+        assert_eq!(desk.calls().len(), 2, "{:?}", desk.calls());
+    }
+
+    #[test]
+    fn asking_again_asks_for_nothing_that_is_there_or_not_wanted() {
+        let (hub, _, desk) = widening(LONG);
+        hub.want_again();
+        let mut claim = tablet(&hub);
+        claim.screen.borrow_and_update();
+        hub.want_again();
+        assert!(!claim.screen.has_changed().unwrap(), "shown anew");
+        assert_eq!(picture(&claim), monitor_shown());
+        hub.update_settings(mirroring());
+        eventually("gone", || desk.detached());
+        hub.want_again();
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(desk.calls(), ["attach 1024x768 None", "detach"]);
+        assert_eq!(picture(&claim), Showing::On(None));
+    }
+
+    /// Nothing changes the screens while the driver is installed or removed.
+    #[test]
+    fn a_monitor_waits_while_the_display_is_held() {
+        let (hub, _, desk) = widening(LONG);
+        let hold = hub.hold_display().unwrap();
+        assert!(hold.is_some());
+        let claim = connect(&hub);
+        hub.view(claim.session, TABLET);
+        thread::sleep(Duration::from_millis(100));
+        assert!(desk.calls().is_empty(), "{:?}", desk.calls());
+        drop(hold);
+        eventually("shown", || picture(&claim) == monitor_shown());
+    }
+
+    #[test]
+    fn a_hold_that_cannot_be_had_is_told() {
+        let timing = Timing {
+            monitor_hold: Duration::from_millis(100),
+            ..Timing::default()
+        };
+        let engine = InputEngine::new(Box::<Recorder>::default(), &Settings::default());
+        let hub = Hub::with_timing(engine, Settings::default(), timing);
+        assert!(matches!(hub.hold_display(), Ok(None)), "nothing to hold");
+        let desk = Desk::default();
+        desk.table().attach_takes = Duration::from_secs(1);
+        hub.set_monitors(Box::new(desk.clone()));
+        hub.update_settings(wider());
+        let claim = connect(&hub);
+        hub.view(claim.session, TABLET);
+        eventually("attaching", || desk.table().attaching);
+        let Err(why) = hub.hold_display() else {
+            panic!("held while the screens were being changed");
+        };
+        assert!(why.ends_with('。'), "{why}");
     }
 }

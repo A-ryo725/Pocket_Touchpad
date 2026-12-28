@@ -31,10 +31,10 @@ use tokio::time::sleep;
 
 use self::arrow::Arrow;
 use self::autohide::{ask_later, AutoHide, Opening};
-use self::controller::Controller;
+use self::controller::{Controller, PlatformInstaller};
 use self::hotkey::{PluginHotkeys, Role};
 use self::saver::Saver;
-use self::view::AppState;
+use self::view::{AppState, License};
 use crate::config::{Hotkey, Settings, SettingsStore};
 use crate::display::platform_monitors;
 use crate::input::{platform_backend, InputEngine};
@@ -65,13 +65,18 @@ type Shared<'a> = tauri::State<'a, Arc<App>>;
 async fn get_state(app: AppHandle) -> AppState {
     let shared = app.state::<Arc<App>>().inner().clone();
     // The window has just opened, so look the addresses up now, and at what
-    // Windows holds. Both block, so not on the main thread.
+    // Windows holds and what there is of the driver. All of it blocks, so not on
+    // the main thread.
     if let Ok(found) = spawn_blocking(candidates).await {
         shared.controller.set_network(found);
     }
     let looked = shared.clone();
     // Only a panic fails this, and the next look tries again.
-    let _ = spawn_blocking(move || looked.controller.refresh_launch()).await;
+    let _ = spawn_blocking(move || {
+        looked.controller.refresh_launch();
+        looked.controller.refresh_driver();
+    })
+    .await;
     shared.controller.state()
 }
 
@@ -107,6 +112,38 @@ async fn answer_offer(
         controller.answer_offer(autostart, start_menu)
     })
     .await
+}
+
+/// Installs or removes the driver off the main thread, as it waits for the user
+/// and for Windows. It runs on should the window be closed meanwhile.
+async fn change_display(
+    app: AppHandle,
+    change: fn(&Controller) -> Result<(), String>,
+) -> Result<AppState, String> {
+    let shared = app.state::<Arc<App>>().inner().clone();
+    spawn_blocking(move || {
+        let done = change(&shared.controller);
+        // A window opened meanwhile hears of the end from this.
+        shared.changed.notify_one();
+        done.map(|()| shared.controller.state())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn install_display(app: AppHandle) -> Result<AppState, String> {
+    change_display(app, Controller::install_display).await
+}
+
+#[tauri::command]
+async fn remove_display(app: AppHandle) -> Result<AppState, String> {
+    change_display(app, Controller::remove_display).await
+}
+
+#[tauri::command]
+fn licenses() -> Vec<License> {
+    view::licenses()
 }
 
 #[tauri::command]
@@ -230,7 +267,10 @@ pub fn run() {
             set_start_menu,
             answer_offer,
             touched,
-            auto_hide
+            auto_hide,
+            install_display,
+            remove_display,
+            licenses
         ])
         .setup(move |app| {
             // A returned error would only make Tauri panic, with nothing shown.
@@ -320,7 +360,13 @@ fn start(app: &tauri::App, launch: Opening) -> Result<(), Box<dyn Error>> {
     };
     let startup = startup::platform(&app.config().identifier);
     let shared = Arc::new(App {
-        controller: Controller::new(hub.clone(), saver.clone(), port, startup),
+        controller: Controller::new(
+            hub.clone(),
+            saver.clone(),
+            port,
+            startup,
+            Box::new(PlatformInstaller),
+        ),
         changed: Notify::new(),
         autohide: Mutex::default(),
     });
@@ -338,6 +384,7 @@ fn start(app: &tauri::App, launch: Opening) -> Result<(), Box<dyn Error>> {
     let _ = toast::register(&app.config().identifier);
     // The exe may have been moved since it was last run.
     shared.controller.repair_startup();
+    look_at_driver(shared.clone());
 
     let handle = app.handle().clone();
     // Subscribed before serving, so the first phone is not missed.
@@ -409,7 +456,7 @@ fn open_window(app: &AppHandle, by: Opening) -> tauri::Result<()> {
             }
         }
         // It may have been to Task Manager and back.
-        WindowEvent::Focused(true) => look_at_launch(painted.app_handle()),
+        WindowEvent::Focused(true) => look_again(painted.app_handle()),
         _ => {}
     });
     window.show()?;
@@ -418,13 +465,24 @@ fn open_window(app: &AppHandle, by: Opening) -> tauri::Result<()> {
     Ok(())
 }
 
-fn look_at_launch(app: &AppHandle) {
+/// Looks again at what may have been changed in Windows: what starts by itself,
+/// and the driver, which its Device Manager can take away.
+fn look_again(app: &AppHandle) {
     let Some(shared) = app.try_state::<Arc<App>>() else {
         return;
     };
     let shared = shared.inner().clone();
+    look_at_driver(shared.clone());
     spawn_blocking(move || {
         if shared.controller.refresh_launch() {
+            shared.changed.notify_one();
+        }
+    });
+}
+
+fn look_at_driver(shared: Arc<App>) {
+    spawn_blocking(move || {
+        if shared.controller.refresh_driver() {
             shared.changed.notify_one();
         }
     });

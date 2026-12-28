@@ -42,6 +42,7 @@ const state = {
     open: { active: true, refused: null, clash: false },
   },
   launch: { autostart: 'off', startMenu: false, temporary: false, offer: false },
+  display: { driver: 'none', busy: false, restart: false, message: null },
 } as unknown as AppState;
 
 /** What the app would emit, and what it was asked. */
@@ -53,6 +54,7 @@ const app = vi.hoisted(() => ({
   touched: 0,
   paused: [] as boolean[],
   recording: [] as boolean[],
+  installed: 0,
 }));
 
 vi.mock('./api', () => ({
@@ -85,6 +87,12 @@ vi.mock('./api', () => ({
   selectIp: async () => {
     throw 'refused';
   },
+  installDisplay: async () => {
+    app.installed++;
+    return state;
+  },
+  removeDisplay: async () => state,
+  licenses: async () => [{ name: 'A driver', text: 'MIT License' }],
 }));
 
 const settle = () => new Promise((resolve) => setTimeout(resolve));
@@ -126,6 +134,11 @@ it('goes when asked, unless something is showing', async () => {
   expect(asked()).toBe(0);
   app.emit({ ...connected, launch: { ...state.launch, temporary: true } });
   expect(asked()).toBe(0);
+  app.emit({ ...connected, display: { ...state.display, busy: true } });
+  expect(asked()).toBe(0);
+  app.emit(connected);
+  // The settings are taken again once the work on the driver is done.
+  await settle();
   app.emit(connected);
   const dialog = document.getElementById('diagnosis') as HTMLDialogElement;
   dialog.showModal();
@@ -213,4 +226,14 @@ it('tells the PC when a key is being recorded, in order', async () => {
   (document.getElementById('editor') as HTMLDialogElement).close();
   await settle();
   expect(app.recording).toEqual([true, false, true, false]);
+});
+
+it('lists the licences and installs only when the button is pressed', async () => {
+  expect($('licenses').textContent).toContain('A driver');
+  app.emit({ ...state, settings: { ...state.settings, mode: 'monitor' } });
+  await settle();
+  expect(app.installed).toBe(0);
+  $('driver-install').click();
+  await settle();
+  expect(app.installed).toBe(1);
 });

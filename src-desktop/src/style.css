@@ -127,6 +127,7 @@ dialog h2 {
 
 #shortcuts h2,
 #help h2,
+#licenses h2,
 legend {
   padding: 0;
   font-size: 14px;
@@ -810,6 +811,50 @@ legend {
   }
 }
 
+/* The sub-monitor: what it shows, and the driver that widening needs. */
+#monitor,
+#monitor [role='radiogroup'] {
+  display: grid;
+  gap: 2px;
+}
+
+.card:has(input[type='radio']:disabled) {
+  color: var(--text-disabled);
+
+  & small {
+    color: inherit;
+  }
+
+  & input {
+    opacity: 0.5;
+  }
+}
+
+#driver button {
+  flex: none;
+}
+
+/* Over `.card`, which lays its parts out in a row. */
+#driver-setup {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  padding-block: 12px 16px;
+
+  & ul {
+    display: grid;
+    gap: 4px;
+    margin: 0;
+    padding-left: 20px;
+  }
+}
+
+#driver-note {
+  min-height: 0;
+  padding-block: 12px;
+  white-space: pre-line;
+}
+
 #screen-problem {
   margin: 0;
   padding: 8px 16px;
@@ -947,9 +992,10 @@ main:focus {
   flex: none;
 }
 
-/* Help */
+/* Help and licences */
 
-#help h2 {
+#help h2,
+#licenses h2 {
   margin-block: 24px 8px;
 }
 
@@ -959,7 +1005,8 @@ main:focus {
 }
 
 /* Over `.card`, which lays its parts out in a row. */
-#help details {
+#help details,
+#licenses details {
   display: block;
   min-height: 0;
   padding: 0 16px;
@@ -980,6 +1027,17 @@ main:focus {
   & small {
     margin: -4px 0 12px;
   }
+}
+
+/* As the licence is written, wrapped where the window is narrower. */
+#licenses pre {
+  margin: 0 0 12px;
+  color: var(--text-2);
+  font: 12px/16px 'Cascadia Mono', Consolas, monospace;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
+  word-break: normal;
 }
 
 ol {
@@ -1022,7 +1080,8 @@ dialog {
   }
 }
 
-#confirm-reset .content {
+#confirm-reset .content,
+#confirm-remove .content {
   gap: 12px;
 }
 

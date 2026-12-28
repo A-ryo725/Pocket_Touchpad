@@ -92,19 +92,20 @@ impl Drop for Hold {
 }
 
 impl Display {
-    /// `linger` is how long the monitor stays after its tablet is lost. `tell`
-    /// is called on the worker's thread, with none of its locks held, and must
-    /// not call `close` or `hold`.
+    /// `linger` is how long the monitor stays after its tablet is lost, and
+    /// `hold` what `hold` waits at most. `tell` is called on the worker's
+    /// thread, with none of its locks held, and must not call `close` or `hold`.
     pub fn start(
         monitors: Box<dyn Monitors>,
         linger: Duration,
+        hold: Duration,
         tell: Box<dyn Fn(News) + Send>,
     ) -> Display {
         let times = Times {
             linger,
             retry_first: Duration::from_secs(5),
             retry_longest: Duration::from_secs(60),
-            hold: Duration::from_secs(10),
+            hold,
         };
         Self::timed(monitors, times, tell)
     }
@@ -163,8 +164,9 @@ impl Display {
 
     /// Has the worker leave the screens alone while something else changes them,
     /// as installing or removing the driver does. Waits until what it is doing
-    /// is done, ten seconds at most; if that is not enough, the error says so in
-    /// words for the user and nothing is to be started.
+    /// is done, as long as `start` was told at most; if that is not enough, the error says so in
+    /// words for the user and nothing is to be started. A monitor that is to be
+    /// taken off, as after `stop`, has been taken off by then, or has refused.
     ///
     /// While the `Hold` lives no monitor is attached, taken off or tidied away.
     /// What is asked meanwhile is remembered, the latest wish winning, and is
@@ -364,12 +366,18 @@ impl Worker {
             self.drain(messages);
             let due = self.keeper.tick(Instant::now());
             self.order = self.order.or(due);
-            // Between orders, so whoever waits to hold can go on.
-            for acknowledge in self.waiting.drain(..) {
-                let _ = acknowledge.send(());
-            }
-            if self.holds > 0 {
-                return;
+            // A monitor to be taken off goes first, unless someone holds the
+            // screens already: whoever asked for that before holding is to
+            // find it gone.
+            let held = self.holds > self.waiting.len();
+            if held || self.order != Some(Order::Detach) {
+                // Between orders, so whoever waits to hold can go on.
+                for acknowledge in self.waiting.drain(..) {
+                    let _ = acknowledge.send(());
+                }
+                if self.holds > 0 {
+                    return;
+                }
             }
             if let Some(order) = self.order {
                 self.in_hand = true;
@@ -1288,6 +1296,47 @@ mod tests {
         thread.join().unwrap().unwrap();
         heard.next();
         assert_eq!(heard.next(), News::Extra(shown(1920)));
+    }
+
+    /// As the driver is removed: the monitor is off before anyone holds.
+    #[test]
+    fn a_monitor_asked_off_before_a_hold_is_off_when_it_is_answered() {
+        let fake = Fake::default();
+        let (release, gate) = channel();
+        fake.desk().gate = Some(gate);
+        let (display, _heard) = started(&fake, LONG);
+        display.want(SQUARE, None);
+        eventually("attaching", || fake.calls().len() == 2);
+        // Both wait for the worker, which takes them together.
+        display.stop();
+        let holding = display.clone();
+        let asked = fake.clone();
+        let thread = std::thread::spawn(move || {
+            let hold = holding.hold();
+            (hold.is_ok(), asked.calls(), asked.desk().extra.clone())
+        });
+        sleep(Duration::from_millis(100));
+        release.send(()).unwrap();
+        let (held, calls, extra) = thread.join().unwrap();
+        assert!(held);
+        assert_eq!(
+            calls.last().map(String::as_str),
+            Some("detach"),
+            "{calls:?}"
+        );
+        assert_eq!(extra, None);
+    }
+
+    #[test]
+    fn a_hold_is_answered_though_the_monitor_would_not_go() {
+        let fake = Fake::default();
+        let (display, heard) = showing(&fake, LONG);
+        fake.desk().detach_fails = Some("stuck".into());
+        display.stop();
+        let hold = display.hold();
+        assert!(hold.is_ok());
+        assert_eq!(heard.next(), News::Failed("stuck".into()));
+        assert_eq!(fake.calls(), ["detach"]);
     }
 
     #[test]

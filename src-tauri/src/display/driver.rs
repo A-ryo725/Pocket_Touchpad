@@ -27,6 +27,14 @@ pub const FILES: [&str; 5] = [
     "LICENSE",
 ];
 
+/// The licences to show, each with the name of what it covers. The second is of
+/// the sample of Microsoft that the driver was made from: it is only shown, and
+/// not one of `FILES`.
+pub const LICENSES: [(&str, &str); 2] = [
+    ("Virtual Display Driver 26.12.3", "LICENSE"),
+    ("Windows-driver-samples（Microsoft）", "LICENSE-Microsoft"),
+];
+
 /// The record, in the same folder, of what PocketPad installed.
 pub const MARKER: &str = "installed-by-pocketpad.txt";
 
@@ -498,20 +506,31 @@ mod tests {
                 "LICENSE",
                 "c2285c867ddc9b88f43b4f8fa2c77a9eec66207166c1217b37353a2ccd62ac03",
             ),
+            // As microsoft/Windows-driver-samples has it.
+            (
+                "LICENSE-Microsoft",
+                "07639618c7b94ab9953cc61715f6325877e1854dca611ed9b1bd54497cf5e93a",
+            ),
         ] {
             assert_eq!(sha256(embedded(name)), hash, "{name}");
         }
     }
 
     #[test]
-    fn every_file_to_put_in_place_is_embedded_and_nothing_else_is() {
-        for name in FILES {
+    fn every_file_to_put_in_place_or_show_is_embedded_and_nothing_else_is() {
+        let shown = LICENSES.map(|(_, name)| name);
+        for name in FILES.into_iter().chain(shown) {
             assert!(file(name).is_some(), "{name}");
         }
         let extra: Vec<_> = Embedded::iter()
-            .filter(|name| !FILES.contains(&name.as_ref()) && name != ".gitattributes")
+            .filter(|name| {
+                let name = name.as_ref();
+                !FILES.contains(&name) && !shown.contains(&name) && name != ".gitattributes"
+            })
             .collect();
         assert!(extra.is_empty(), "{extra:?}");
+        // Only shown: what is installed stays as it was.
+        assert!(!FILES.contains(&"LICENSE-Microsoft"));
     }
 
     /// The text of the settings, with the comments taken out.
