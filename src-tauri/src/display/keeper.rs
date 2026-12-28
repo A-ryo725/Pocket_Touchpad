@@ -170,6 +170,12 @@ impl Keeper {
         self.out.is_none() && !matches!(self.monitor, Monitor::Present(_))
     }
 
+    /// Whether the tablet a monitor is wanted for is still there: neither lost
+    /// nor stopped since it was asked for.
+    pub fn awaited(&self) -> bool {
+        self.wanted.is_some() && self.leaving.is_none()
+    }
+
     /// When `tick` has something to do.
     pub fn due(&self) -> Option<Instant> {
         self.leaving

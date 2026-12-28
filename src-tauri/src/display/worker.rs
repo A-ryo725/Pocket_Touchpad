@@ -415,7 +415,9 @@ impl Worker {
                 self.retries.done();
                 self.unseen = now.is_none_or(|now| now.layout.extra.is_none());
                 if self.unseen {
-                    // Told by `settle`, once a look has it.
+                    // Told by `settle`, once a look has it, to whoever still
+                    // waits. A failure on the way here was not the last word.
+                    self.asked = self.keeper.awaited();
                     self.changed = true;
                 } else {
                     self.asked = false;
@@ -954,6 +956,54 @@ mod tests {
         assert_eq!(heard.next(), News::Extra(shown(-1440)));
         heard.nothing_more();
         assert_eq!(fake.calls(), ["tidy", "attach 1024x768 None"]);
+    }
+
+    /// The monitor for `SQUARE` is there, one for `WIDE` is asked for and
+    /// the old one will not go. The screens cannot be read once the new one is
+    /// attached.
+    fn a_shape_change_that_is_stuck(fake: &Fake) -> (Display, Heard) {
+        let (display, heard) = timed(fake, retrying());
+        heard.next();
+        display.want(SQUARE, None);
+        heard.next();
+        heard.next();
+        fake.desk().calls.clear();
+        fake.desk().detach_fails = Some("locked".into());
+        fake.desk().unreadable_after_attach = true;
+        display.want(WIDE, None);
+        assert_eq!(heard.next(), News::Failed("locked".into()));
+        (display, heard)
+    }
+
+    /// A later try takes the old one away and attaches the new one.
+    fn unstick(fake: &Fake, heard: &Heard) {
+        fake.desk().detach_fails = None;
+        assert_eq!(heard.next(), News::Moved(layout(None)));
+        eventually("attached", || {
+            let last = fake.calls().pop();
+            last.is_some_and(|call| call == "attach 1920x1080 None")
+        });
+        heard.nothing_more();
+        fake.desk().unreadable = false;
+        assert_eq!(heard.next(), News::Moved(layout(Some(shown(1920)))));
+    }
+
+    #[test]
+    fn an_extra_is_still_owed_after_a_failure_that_a_later_try_mends() {
+        let fake = Fake::default();
+        let (_display, heard) = a_shape_change_that_is_stuck(&fake);
+        unstick(&fake, &heard);
+        assert_eq!(heard.next(), News::Extra(shown(1920)));
+        heard.nothing_more();
+    }
+
+    #[test]
+    fn no_extra_is_owed_to_a_tablet_lost_before_the_screens_could_be_read() {
+        let fake = Fake::default();
+        let (display, heard) = a_shape_change_that_is_stuck(&fake);
+        display.lost();
+        unstick(&fake, &heard);
+        heard.nothing_more();
     }
 
     #[test]
