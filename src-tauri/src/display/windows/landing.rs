@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::Input::Pointer::{GetPointerInfo, POINTER_FLAG_CANCELED, POINTER_INFO};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, PeekMessageW, RegisterClassW,
@@ -34,6 +35,7 @@ enum Heard {
 
 thread_local! {
     static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static IDS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
     static HEARD: RefCell<Vec<Heard>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -54,6 +56,9 @@ unsafe extern "system" fn receive(window: HWND, message: u32, w: WPARAM, l: LPAR
             Err(error) => format!("{message:#x} id {id} no info: {error}"),
         };
         LOG.with_borrow_mut(|log| log.push(text));
+        if message == 0x246 {
+            IDS.with_borrow_mut(|ids| ids.push(id));
+        }
     } else if (0x201..=0x205).contains(&message) || message == 0x215 {
         LOG.with_borrow_mut(|log| log.push(format!("mouse {message:#x}")));
     }
@@ -286,61 +291,62 @@ pub fn held_through(backend: &mut dyn InputBackend, from: Aim, to: Aim) {
     assert!(!clicked, "a mouse button came up: {after:?}");
 }
 
-/// Temporary: which order of destroying keeps both cancels.
+/// Temporary: how two held pointers can both be heard to end.
 pub fn probe(backend: &mut dyn InputBackend, from: Aim, to: Aim) {
     let screen = from.screen;
     let (width, height) = (screen.width as i32, screen.height as i32);
     let _window = Cover::over(screen);
     let places = [(width / 4, height / 2), (width * 3 / 4, height / 2)];
     let [touched, drawn] = places.map(|place| said(from, place));
-    let cases = [
-        ("both, aim only", true, true, 0),
-        ("both, touch_cancel then aim", true, true, 1),
-        ("both, touch_cancel, 100 ms, aim", true, true, 2),
-        (
-            "both, pen_leave first is not used: aim, then nothing",
-            true,
-            true,
-            0,
-        ),
-        ("finger only, aim", true, false, 0),
-        ("pen only, aim", false, true, 0),
+    let cases: [(&str, Option<u64>, bool); 8] = [
+        ("gap 0", Some(0), false),
+        ("gap 1", Some(1), false),
+        ("gap 5", Some(5), false),
+        ("gap 15", Some(15), false),
+        ("gap 30", Some(30), false),
+        ("gap 60", Some(60), false),
+        ("disconnect: touch_cancel then pen_leave", None, false),
+        ("disconnect again", None, false),
     ];
-    for (name, finger_too, pen_too, how) in cases {
+    for (name, gap, _) in cases {
         backend.aim(Some(from));
         pump(300);
         LOG.take();
-        if finger_too {
-            finger(backend, touched, TouchPhase::Down);
-            pump(40);
-            finger(backend, touched, TouchPhase::Move);
-            pump(40);
-        }
-        if pen_too {
-            pen_down(backend, drawn);
-            pump(40);
-        }
-        if finger_too {
-            finger(backend, touched, TouchPhase::Move);
-        }
-        if pen_too {
-            pen_down(backend, drawn);
-        }
-        pump(40);
-        println!("PROBE {name}: before {:#?}", LOG.take());
-        if how >= 1 {
-            backend.touch_cancel();
-        }
-        if how == 2 {
-            pump(100);
-        }
-        backend.aim(Some(to));
-        pump(1500);
-        println!("PROBE {name}: after {:#?}", LOG.take());
+        IDS.take();
         finger(backend, touched, TouchPhase::Down);
         pump(40);
-        finger(backend, touched, TouchPhase::Up);
-        pump(300);
-        println!("PROBE {name}: a tap afterwards {:#?}", LOG.take());
+        finger(backend, touched, TouchPhase::Move);
+        pump(40);
+        pen_down(backend, drawn);
+        pump(40);
+        finger(backend, touched, TouchPhase::Move);
+        pen_down(backend, drawn);
+        pump(40);
+        LOG.take();
+        backend.touch_cancel();
+        match gap {
+            Some(gap) => {
+                if gap > 0 {
+                    sleep(Duration::from_millis(gap));
+                }
+                backend.aim(Some(to));
+            }
+            None => backend.pen_leave(),
+        }
+        pump(1500);
+        println!("PROBE {name}: after {:?}", LOG.take());
+        for id in IDS.take() {
+            let mut info = POINTER_INFO::default();
+            // SAFETY: the pointer outlives the call.
+            let read = unsafe { GetPointerInfo(id, &mut info) };
+            println!(
+                "PROBE {name}: id {id} afterwards {:?} flags {:#x}",
+                read.map_err(|error| error.code()),
+                info.pointerFlags.0
+            );
+        }
+        // SAFETY: takes a plain value. The left button, as the system has it.
+        let held = unsafe { GetAsyncKeyState(1) };
+        println!("PROBE {name}: left button {held:#x}");
     }
 }
