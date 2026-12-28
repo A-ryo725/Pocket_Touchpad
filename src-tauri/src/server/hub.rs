@@ -78,17 +78,24 @@ pub(super) enum Showing {
     On(Option<String>),
 }
 
-/// The main screen as the OS has it now, which stands in until the layout of
-/// the screens has been told. Asking is not for while the state is locked.
-type Asked = (f64, Option<Aim>);
-
-fn ask_screen() -> Asked {
-    (screen_aspect(), main_aim())
-}
+/// The main screen as the OS has it now: its width / height, and the aim at
+/// it. Stands in until the layout of the screens has been told, and is not
+/// asked for after.
+type Asked = Option<(f64, Option<Aim>)>;
 
 /// Width / height.
 fn shape(screen: Area) -> f64 {
     f64::from(screen.width.max(1)) / f64::from(screen.height.max(1))
+}
+
+/// The config of a change of settings, still to be written.
+struct Untold {
+    settings: Settings,
+    paused: bool,
+    aspect: f64,
+    screen: bool,
+    /// `State::shows` when this was so.
+    as_of: u64,
 }
 
 /// What the screens come to for the pen, the fingers and the tablet.
@@ -203,6 +210,8 @@ struct State {
     monitor: Option<Shown>,
     /// Why there is no monitor for the phone that is to have one.
     monitor_problem: Option<String>,
+    /// How often what there is to show has been settled.
+    shows: u64,
     shut_down: bool,
 }
 
@@ -311,6 +320,7 @@ impl Hub {
                 layout: None,
                 monitor: None,
                 monitor_problem: None,
+                shows: 0,
                 shut_down: false,
             }),
             status: watch::Sender::default(),
@@ -334,7 +344,7 @@ impl Hub {
     /// Has the desktop widened by `monitors`, which the settings may then ask
     /// for. Only the first one set is used, and before phones are served.
     pub fn set_monitors(self: &Arc<Self>, monitors: Box<dyn Monitors>) {
-        let asked = ask_screen();
+        let asked = self.ask_screen();
         let hub = Arc::downgrade(self);
         let tell = move |news| {
             if let Some(hub) = hub.upgrade() {
@@ -408,7 +418,7 @@ impl Hub {
 
     /// News of the screens, on the display's thread.
     fn monitor_news(&self, news: News) {
-        let asked = ask_screen();
+        let asked = self.ask_screen();
         let moved = self.update(|state| {
             if state.shut_down {
                 return None;
@@ -451,22 +461,39 @@ impl Hub {
         }
     }
 
-    fn scene(&self, state: &State, (asked_aspect, asked_aim): Asked) -> Scene {
+    /// Asks the OS about the main screen, if that is not known yet. Not for
+    /// while the state is locked.
+    fn ask_screen(&self) -> Asked {
+        // Let go of at the end of this line, before the OS is asked.
+        let known = self.lock().layout.is_some();
+        (!known).then(|| (screen_aspect(), main_aim()))
+    }
+
+    fn scene(&self, state: &State, asked: Asked) -> Scene {
         let layout = state.layout.as_ref();
-        let main = layout.map(|layout| Aim {
-            screen: layout.main,
-            origin: layout.origin,
-        });
-        let mut aim = main.or(asked_aim);
-        let mut aspect = layout.map_or(asked_aspect, |layout| shape(layout.main));
+        let (mut aim, mut aspect) = match layout {
+            Some(layout) => {
+                let main = Aim {
+                    screen: layout.main,
+                    origin: layout.origin,
+                };
+                (Some(main), shape(layout.main))
+            }
+            // Without a layout, it has been asked.
+            None => asked.map_or((None, 1.0), |(aspect, aim)| (aim, aspect)),
+        };
         // The screen to be seen, if there is one, by its name.
         let mut screen = Some(None);
         if self.extends(&state.settings) {
-            // Nowhere to touch but on the monitor, and only while it is there.
+            // Nowhere to touch but on the monitor, only while it is there, and
+            // for a phone only once it is shown it: before that it would press
+            // on what nobody sees.
+            let answered = state.phone.as_ref().map(|phone| phone.answered);
             let extra = layout.and_then(|layout| Some((layout.extra.as_ref()?, layout.origin)));
             aim = state
                 .monitor
                 .as_ref()
+                .filter(|_| answered != Some(false))
                 .and(extra)
                 .map(|(extra, origin)| Aim {
                     screen: extra.area,
@@ -475,11 +502,10 @@ impl Hub {
             if let Some(monitor) = &state.monitor {
                 aspect = shape(monitor.area);
             }
-            let answered = state.phone.as_ref().is_some_and(|phone| phone.answered);
             screen = state
                 .monitor
                 .as_ref()
-                .filter(|_| answered)
+                .filter(|_| answered == Some(true))
                 .map(|monitor| monitor.name.clone());
         }
         let showing = match screen {
@@ -502,18 +528,28 @@ impl Hub {
 
     /// Tells the phone, and its session about the video, what there now is.
     fn show(&self, state: &mut State, asked: Asked) {
+        let (aspect, screen) = self.show_video(state, asked);
+        if let Some(phone) = &state.phone {
+            phone.send(state.settings.config_json(state.paused, aspect, screen));
+        }
+    }
+
+    /// As `show`, but leaves the config to the caller, and says what it is to
+    /// say of the screen: its width / height, and whether there is one to show.
+    fn show_video(&self, state: &mut State, asked: Asked) -> (f64, bool) {
         let Scene {
             aspect, showing, ..
         } = self.scene(state, asked);
+        let screen = showing != Showing::Off;
         if let Some(phone) = &state.phone {
-            let screen = showing != Showing::Off;
-            phone.send(state.settings.config_json(state.paused, aspect, screen));
             // What was wrong with another picture, or with none, is past.
             if phone.show(showing) || !screen {
                 state.screen_problem = None;
             }
         }
+        state.shows += 1;
         self.publish(state);
+        (aspect, screen)
     }
 
     /// What to show instead of this PC's screen. Only the first one set is used.
@@ -546,7 +582,7 @@ impl Hub {
     /// Issues a new token, disconnects the phone and releases all input.
     pub fn regenerate(&self) -> String {
         let token = generate_token();
-        let asked = ask_screen();
+        let asked = self.ask_screen();
         self.update(|state| {
             state.token.clone_from(&token);
             state.announced = None;
@@ -564,9 +600,17 @@ impl Hub {
     /// Where the extra monitor was is not taken from `settings`: the screens
     /// alone say that.
     pub fn update_settings(&self, settings: Settings) {
+        let untold = self.change_settings(settings);
+        self.tell_settings(untold);
+    }
+
+    /// All of `update_settings` but for the config, which is written afterwards
+    /// with the state unlocked, as input waits for it.
+    fn change_settings(&self, settings: Settings) -> Untold {
         let mut settings = settings.sanitized();
-        // Asked before locking, as input waits for the lock.
-        let asked = ask_screen();
+        // Copied and asked before locking, for the same reason.
+        let told = settings.clone();
+        let asked = self.ask_screen();
         self.update(|state| {
             settings.monitor_at = state.settings.monitor_at;
             let extended = self.extends(&state.settings);
@@ -587,8 +631,34 @@ impl Hub {
                 }
                 self.want(state);
             }
-            self.show(state, asked);
-        });
+            let (aspect, screen) = self.show_video(state, asked);
+            Untold {
+                settings: told,
+                paused: state.paused,
+                aspect,
+                screen,
+                as_of: state.shows,
+            }
+        })
+    }
+
+    fn tell_settings(&self, untold: Untold) {
+        let Untold {
+            settings,
+            paused,
+            aspect,
+            screen,
+            as_of,
+        } = untold;
+        let json = settings.config_json(paused, aspect, screen);
+        let state = self.lock();
+        // Whatever has shown since has sent a config of its own, which is newer
+        // and holds these settings or later ones.
+        if state.shows == as_of {
+            if let Some(phone) = &state.phone {
+                phone.send(json);
+            }
+        }
     }
 
     pub fn paused(&self) -> bool {
@@ -599,12 +669,12 @@ impl Hub {
     /// the phone stays connected and is told.
     pub fn set_paused(&self, paused: bool) {
         // Asked before locking, as input waits for the lock.
-        let asked = ask_screen();
+        let asked = self.ask_screen();
         self.update(|state| self.pause(state, paused, asked));
     }
 
     pub fn toggle_pause(&self) {
-        let asked = ask_screen();
+        let asked = self.ask_screen();
         self.update(|state| self.pause(state, !state.paused, asked));
     }
 
@@ -674,7 +744,7 @@ impl Hub {
 
     /// Takes the slot, replacing an earlier connection of the same phone.
     pub(super) fn claim(self: &Arc<Self>, token: &str, client: &str) -> Result<Claim, Refusal> {
-        let asked = ask_screen();
+        let asked = self.ask_screen();
         self.update(|state| {
             state.check(token, client)?;
             self.aim(state, asked);
@@ -690,6 +760,8 @@ impl Hub {
                 view: None,
                 answered: false,
             });
+            // Anew for this phone, after what the one before held was let go.
+            self.aim(state, asked);
             state.screen_problem = None;
             state.monitor_problem = None;
             self.show(state, asked);
@@ -874,6 +946,8 @@ mod tests {
         /// What it heard of the screen and of the pen leaving it.
         screen: Arc<Mutex<Vec<Heard>>>,
         moves: Arc<AtomicU32>,
+        /// How often it was told of a pen.
+        pens: Arc<AtomicU32>,
     }
 
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -913,6 +987,7 @@ mod tests {
             self.screen.lock().unwrap().push(Heard::Aim(aim));
         }
         fn pen(&mut self, _: PenSample) -> Result<(), InputError> {
+            self.pens.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
         fn pen_leave(&mut self) {
@@ -1074,7 +1149,7 @@ mod tests {
             origin: (aim.origin.0 - 1440, aim.origin.1),
             ..aim
         });
-        hub.update(|state| hub.pause(state, true, (1.6, moved)));
+        hub.update(|state| hub.pause(state, true, Some((1.6, moved))));
         // A lift would have gone to where the screen no longer is.
         assert_eq!(*recorder.screen.lock().unwrap(), [Heard::Aim(moved)]);
     }
@@ -1440,7 +1515,7 @@ mod tests {
         let linger = Duration::from_millis(400);
         let (hub, recorder, desk) = widening(linger);
         let claim = tablet(&hub);
-        let aims = recorder.screen.lock().unwrap().len();
+        let there = aimed_at(area(1920, 0, 1440, 1080), (0, 0));
         drop(claim);
         thread::sleep(linger / 4);
         assert!(!desk.detached());
@@ -1448,11 +1523,13 @@ mod tests {
         // Back in time, it is shown once the phone has said its size.
         let claim = connect(&hub);
         assert_eq!(picture(&claim), Showing::Off);
+        // Nor to be touched before that.
+        assert_eq!(aimed_last(&recorder), Some(Heard::Aim(None)));
         hub.view(claim.session, TABLET);
         eventually("shown", || picture(&claim) == monitor_shown());
+        assert_eq!(aimed_last(&recorder), there);
         thread::sleep(linger * 2);
         assert!(!desk.detached());
-        assert_eq!(recorder.screen.lock().unwrap().len(), aims, "aimed anew");
 
         let lost = Instant::now();
         drop(claim);
@@ -1461,6 +1538,52 @@ mod tests {
         eventually("not aimed at", || {
             aimed_last(&recorder) == Some(Heard::Aim(None))
         });
+    }
+
+    fn finger(phase: TouchPhase) -> ClientEvent {
+        ClientEvent::Touch(TouchSample {
+            id: 0,
+            phase,
+            x: 1,
+            y: 2,
+        })
+    }
+
+    fn pen(phase: PenPhase) -> ClientEvent {
+        ClientEvent::Pen(PenSample {
+            phase,
+            x: 1,
+            y: 2,
+            pressure: u16::from(phase == PenPhase::Contact),
+        })
+    }
+
+    #[test]
+    fn a_tablet_not_yet_shown_the_monitor_cannot_touch_it() {
+        let (hub, recorder, _desk) = widening(LONG);
+        drop(tablet(&hub));
+        // Another one, while the monitor still stays for the first.
+        let claim = hub.claim(&hub.token(), "b").ok().unwrap();
+        let pens = || recorder.pens.load(Ordering::SeqCst);
+        hub.handle(claim.session, finger(TouchPhase::Down));
+        hub.handle(claim.session, pen(PenPhase::Contact));
+        assert!(recorded(&recorder.calls).is_empty(), "touched");
+        assert_eq!(pens(), 0);
+
+        hub.view(claim.session, TABLET);
+        eventually("shown", || picture(&claim) == monitor_shown());
+        // What was down all along does not press now.
+        hub.handle(claim.session, finger(TouchPhase::Move));
+        hub.handle(claim.session, pen(PenPhase::Contact));
+        assert!(recorded(&recorder.calls).is_empty(), "pressed by itself");
+        assert_eq!(pens(), 0);
+        // Lifted and down again, it does.
+        hub.handle(claim.session, finger(TouchPhase::Up));
+        hub.handle(claim.session, pen(PenPhase::Leave));
+        hub.handle(claim.session, finger(TouchPhase::Down));
+        hub.handle(claim.session, pen(PenPhase::Contact));
+        assert_eq!(recorded(&recorder.calls), [true]);
+        assert_eq!(pens(), 1);
     }
 
     #[test]
@@ -1636,6 +1759,33 @@ mod tests {
     }
 
     #[test]
+    fn a_pen_on_a_moved_monitor_is_lifted_there_when_its_connection_goes() {
+        for regenerated in [false, true] {
+            let (hub, recorder, desk) = widening(LONG);
+            let claim = tablet(&hub);
+            hub.handle(claim.session, pen(PenPhase::Hover));
+            desk.change(|table| table.extra = Some(extra_at(-1440, 0)));
+            let moved = aimed_at(area(-1440, 0, 1440, 1080), (-1440, 0)).unwrap();
+            eventually("moved", || aimed_last(&recorder) == Some(moved));
+            // The pen says where it is again, and is there on the new place.
+            hub.handle(claim.session, pen(PenPhase::Contact));
+            let from = recorder.screen.lock().unwrap().len() - 1;
+            if regenerated {
+                hub.regenerate();
+            } else {
+                drop(claim);
+            }
+            // Lifted while still aimed where it was drawing.
+            let mut heard = vec![moved, Heard::PenLeave];
+            if regenerated {
+                heard.push(Heard::Aim(None));
+            }
+            let screen = recorder.screen.lock().unwrap()[from..].to_vec();
+            assert_eq!(screen, heard, "regenerated: {regenerated}");
+        }
+    }
+
+    #[test]
     fn a_monitor_that_gets_another_name_is_filmed_by_it() {
         let (hub, _, desk) = widening(LONG);
         let claim = tablet(&hub);
@@ -1701,6 +1851,46 @@ mod tests {
         assert!(took < Duration::from_millis(200), "{took:?}");
         assert!(desk.table().attaching, "the attach was over");
         assert_eq!(recorder.moves.load(Ordering::SeqCst), 100);
+    }
+
+    #[test]
+    fn a_config_written_while_things_changed_is_not_sent() {
+        let (hub, _, _desk) = widening(LONG);
+        let claim = tablet(&hub);
+        let bar = |shown| Settings {
+            show_shortcut_bar: shown,
+            ..wider()
+        };
+        // With nothing in between, it is.
+        let untold = hub.change_settings(bar(true));
+        assert_eq!(sent(&claim)["showShortcutBar"], json!(false));
+        hub.tell_settings(untold);
+        assert_eq!(sent(&claim)["showShortcutBar"], json!(true));
+
+        // What came in between has told the phone, settings and all.
+        let untold = hub.change_settings(bar(false));
+        hub.set_paused(true);
+        hub.tell_settings(untold);
+        assert_eq!(sent(&claim)["paused"], json!(true));
+        assert_eq!(sent(&claim)["showShortcutBar"], json!(false));
+
+        let untold = hub.change_settings(bar(true));
+        hub.monitor_news(News::Failed("gone".into()));
+        hub.tell_settings(untold);
+        assert_eq!(sent(&claim)["screen"], json!(false));
+        assert_eq!(sent(&claim)["showShortcutBar"], json!(true));
+    }
+
+    #[test]
+    fn the_screens_are_not_asked_for_once_their_layout_is_known() {
+        let (hub, recorder) = recorded_hub();
+        assert!(hub.ask_screen().is_some());
+        let desk = Desk::default();
+        desk.table().main = Some(area(0, 0, 2560, 1440));
+        hub.set_monitors(Box::new(desk.clone()));
+        let big = aimed_at(area(0, 0, 2560, 1440), (0, 0));
+        eventually("aimed", || aimed_last(&recorder) == big);
+        assert!(hub.ask_screen().is_none());
     }
 
     #[test]
