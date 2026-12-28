@@ -20,6 +20,8 @@ const STATUS: Partial<Record<Driver, string>> = {
 
 const WORKING = 'ドライバの作業をしています。Windowsの確認が出たら、答えてください。';
 const RESTART = 'PCを再起動すると終わります。';
+/** What is selected is not what the tablet is used as yet. */
+const WAITING = 'ドライバを入れるまで、今の使い方のまま動きます';
 
 type Choice = Pick<Settings, 'mode' | 'monitorKind'>;
 
@@ -33,6 +35,7 @@ export function createMonitorSettings(form: HTMLFormElement, options: MonitorOpt
   const kind = (value: string) =>
     form.querySelector<HTMLInputElement>(`[name="monitorKind"][value="${value}"]`)!;
   const [extend, mirror] = [kind('extend'), kind('mirror')];
+  const modes = form.querySelectorAll<HTMLInputElement>('[name="mode"]');
   const install = $<HTMLButtonElement>('driver-install');
   const remove = $<HTMLButtonElement>('driver-remove');
   const cleanup = $<HTMLButtonElement>('driver-cleanup');
@@ -76,6 +79,8 @@ export function createMonitorSettings(form: HTMLFormElement, options: MonitorOpt
     section.hidden = shown.mode !== 'monitor';
     extend.disabled = working || driver === 'unsupported';
     mirror.disabled = working;
+    // What an install turns the use to would be undone by a choice made now.
+    for (const mode of modes) mode.disabled = working;
 
     const status = STATUS[driver];
     $('driver').hidden = !status;
@@ -86,7 +91,8 @@ export function createMonitorSettings(form: HTMLFormElement, options: MonitorOpt
     for (const button of [install, remove, cleanup]) button.disabled = working;
 
     const said = result() === read ? null : result();
-    const lines = working ? [WORKING] : [said, restart ? RESTART : null].filter(Boolean);
+    const held = waiting && (driver === 'none' || driver === 'unfinished') ? WAITING : null;
+    const lines = working ? [WORKING] : [said, restart ? RESTART : null, held].filter(Boolean);
     setText($('driver-note'), lines.join('\n'));
     $('driver-note').hidden = lines.length === 0;
   }

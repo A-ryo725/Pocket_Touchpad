@@ -251,6 +251,7 @@ it('installs once however often it is pressed, then shows what the PC saved', as
 
 it('says why an install did not happen, and can be pressed again', async () => {
   const no = 'ドライバを入れませんでした。使い方は前のままです。';
+  const held = 'ドライバを入れるまで、今の使い方のまま動きます';
   const window = open();
   await window.choose('mode', 'monitor');
   const install = slow(() => {
@@ -262,13 +263,13 @@ it('says why an install did not happen, and can be pressed again', async () => {
   install.end();
   await settle();
 
-  expect($('driver-note').textContent).toBe(no);
+  expect($('driver-note').textContent).toBe(`${no}\n${held}`);
   expect(visible('driver-setup')).toBe(true);
   expect(button('driver-install').disabled).toBe(false);
   expect(document.activeElement).toBe(button('driver-install'));
   expect(window.sent).toEqual([]);
   window.tell();
-  expect($('driver-note').textContent).toBe(no);
+  expect($('driver-note').textContent).toBe(`${no}\n${held}`);
 
   window.answers(async () => {});
   await window.press('driver-install');
@@ -277,7 +278,7 @@ it('says why an install did not happen, and can be pressed again', async () => {
   // Chosen anew, it is not said any more.
   await window.choose('mode', 'pen');
   await window.choose('mode', 'monitor');
-  expect($('driver-note').hidden).toBe(true);
+  expect($('driver-note').textContent).toBe(held);
 });
 
 it('says why even where the PC could not', async () => {
@@ -394,4 +395,53 @@ it('shows the licences of what comes with it', () => {
   expect(names).toEqual(['A driver', 'A sample']);
   expect($('licenses').querySelector('pre')!.textContent).toBe('MIT License\n<b>as written</b>');
   expect($('licenses').querySelector('b')).toBeNull();
+});
+
+it('says that the use stays as it is while a driver is waited for', async () => {
+  const line = 'ドライバを入れるまで、今の使い方のまま動きます';
+  const refused = 'ドライバを入れませんでした。使い方は前のままです。';
+  const window = open();
+  const note = () => ($('driver-note').hidden ? '' : $('driver-note').textContent);
+  await window.choose('mode', 'monitor');
+  expect(note()).toBe(line);
+
+  const install = slow(() => {}, refused);
+  window.answers(install.answer);
+  await window.press('driver-install');
+  expect(note()).not.toContain(line);
+  install.end();
+  await settle();
+  expect(checked('monitorKind')).toBe('extend');
+  expect(note()).toBe(`${refused}\n${line}`);
+
+  await window.choose('monitorKind', 'mirror');
+  expect(note()).not.toContain(line);
+  await window.choose('monitorKind', 'extend');
+  expect(note()).toBe(line);
+  window.tell({ driver: 'ours' });
+  expect(note()).not.toContain(line);
+  await settle();
+  expect(note()).not.toContain(line);
+});
+
+it('takes no other use while the driver is being worked on', async () => {
+  const modes = () => [...document.querySelectorAll<HTMLInputElement>('input[name="mode"]')];
+  const window = open();
+  await window.choose('mode', 'monitor');
+  expect(modes()).toHaveLength(3);
+
+  const install = slow();
+  window.answers(install.answer);
+  await window.press('driver-install');
+  expect(modes().map((mode) => mode.disabled)).toEqual([true, true, true]);
+  install.end();
+  await settle();
+  expect(modes().map((mode) => mode.disabled)).toEqual([false, false, false]);
+
+  // Work that something else asked for, too.
+  window.tell({ busy: true });
+  expect(modes().map((mode) => mode.disabled)).toEqual([true, true, true]);
+  window.tell({ busy: false });
+  await settle();
+  expect(modes().map((mode) => mode.disabled)).toEqual([false, false, false]);
 });
