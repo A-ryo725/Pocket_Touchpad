@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::Input::Pointer::{GetPointerInfo, POINTER_FLAG_CANCELED, POINTER_INFO};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, PeekMessageW, RegisterClassW,
@@ -34,34 +33,10 @@ enum Heard {
 }
 
 thread_local! {
-    static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-    static IDS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
     static HEARD: RefCell<Vec<Heard>> = const { RefCell::new(Vec::new()) };
 }
 
 unsafe extern "system" fn receive(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    if (0x245..=0x24C).contains(&message) {
-        let id = (w.0 & 0xFFFF) as u32;
-        let mut info = POINTER_INFO::default();
-        // SAFETY: the pointer outlives the call.
-        let read = unsafe { GetPointerInfo(id, &mut info) };
-        let text = match read {
-            Ok(()) => format!(
-                "{message:#x} id {id} kind {} flags {:#x} at ({}, {})",
-                info.pointerType.0,
-                info.pointerFlags.0,
-                info.ptPixelLocation.x,
-                info.ptPixelLocation.y
-            ),
-            Err(error) => format!("{message:#x} id {id} no info: {error}"),
-        };
-        LOG.with_borrow_mut(|log| log.push(text));
-        if message == 0x246 {
-            IDS.with_borrow_mut(|ids| ids.push(id));
-        }
-    } else if (0x201..=0x205).contains(&message) || message == 0x215 {
-        LOG.with_borrow_mut(|log| log.push(format!("mouse {message:#x}")));
-    }
     let heard = match message {
         WM_POINTERDOWN | WM_POINTERUP => {
             let mut info = POINTER_INFO::default();
@@ -174,6 +149,12 @@ fn near(at: (i32, i32), aimed: (i32, i32)) -> bool {
     (at.0 - aimed.0).abs() <= 1 && (at.1 - aimed.1).abs() <= 1
 }
 
+fn clicked(heard: &[Heard]) -> bool {
+    heard
+        .iter()
+        .any(|told| matches!(told, Heard::Mouse { down: false }))
+}
+
 /// Aims `backend` at `aim`, touches its screen, then puts a pen on it, 100 px in
 /// from each corner and in the middle, and sees each arrive within a pixel and
 /// lift as usual.
@@ -231,39 +212,53 @@ pub fn lands(backend: &mut dyn InputBackend, aim: Aim) {
                 pointer(false).is_some_and(|(told, _, cancelled)| told == kind && !cancelled),
                 "no ordinary lift: {heard:?}"
             );
+            // And the click of it, which `held_through` must not find.
+            assert!(clicked(&heard), "no click: {heard:?}");
         }
     }
 }
 
-/// Holds a finger and a pen down on the screen of `from`, aims `backend` at `to`
-/// meanwhile, and sees both end as cancelled where they were, with no click.
-pub fn held_through(backend: &mut dyn InputBackend, from: Aim, to: Aim) {
+/// Holds what `kinds` names down on the screen of `from`, changes to `to` as the
+/// engine does, and sees each end as cancelled where it was, with no click.
+pub fn held_through(
+    backend: &mut dyn InputBackend,
+    from: Aim,
+    to: Aim,
+    kinds: &[POINTER_INPUT_TYPE],
+) {
     let screen = from.screen;
     let (width, height) = (screen.width as i32, screen.height as i32);
     let _window = Cover::over(screen);
     backend.aim(Some(from));
-    let places = [(width / 4, height / 2), (width * 3 / 4, height / 2)];
-    let [touched, drawn] = places.map(|place| said(from, place));
-    finger(backend, touched, TouchPhase::Down);
-    pump(40);
-    finger(backend, touched, TouchPhase::Move);
-    pump(40);
-    pen_down(backend, drawn);
-    pump(40);
-    // Both said again, as Windows ends what it has not heard of for a while.
-    finger(backend, touched, TouchPhase::Move);
-    pen_down(backend, drawn);
-    pump(40);
+    let place = |kind| match kind {
+        PT_TOUCH => (width / 4, height / 2),
+        _ => (width * 3 / 4, height / 2),
+    };
+    // Said twice: Windows tells of a first finger once a second frame has come,
+    // and ends what it has not heard of for a while.
+    for phase in [TouchPhase::Down, TouchPhase::Move] {
+        for &kind in kinds {
+            let to = said(from, place(kind));
+            if kind == PT_TOUCH {
+                finger(backend, to, phase);
+            } else {
+                pen_down(backend, to);
+            }
+        }
+        pump(40);
+    }
     let before = HEARD.take();
     println!("held before the change: {before:?}");
 
+    backend.touch_cancel();
     backend.aim(Some(to));
     // Long enough for Windows to end by itself whatever was left behind.
     pump(1500);
     let after = HEARD.take();
     println!("after the change: {after:?}");
 
-    for (kind, (x, y)) in [PT_TOUCH, PT_PEN].into_iter().zip(places) {
+    for &kind in kinds {
+        let (x, y) = place(kind);
         let held = (screen.x + x, screen.y + y);
         let of_it = |heard: &[Heard], wanted| -> Vec<((i32, i32), bool)> {
             let found = heard.iter().filter_map(|&told| match told {
@@ -285,68 +280,5 @@ pub fn held_through(backend: &mut dyn InputBackend, from: Aim, to: Aim) {
             "{kind:?} held at {held:?} ended {ups:?}"
         );
     }
-    let clicked = after
-        .iter()
-        .any(|told| matches!(told, Heard::Mouse { down: false }));
-    assert!(!clicked, "a mouse button came up: {after:?}");
-}
-
-/// Temporary: how two held pointers can both be heard to end.
-pub fn probe(backend: &mut dyn InputBackend, from: Aim, to: Aim) {
-    let screen = from.screen;
-    let (width, height) = (screen.width as i32, screen.height as i32);
-    let _window = Cover::over(screen);
-    let places = [(width / 4, height / 2), (width * 3 / 4, height / 2)];
-    let [touched, drawn] = places.map(|place| said(from, place));
-    let cases: [(&str, Option<u64>, bool); 8] = [
-        ("gap 0", Some(0), false),
-        ("gap 1", Some(1), false),
-        ("gap 5", Some(5), false),
-        ("gap 15", Some(15), false),
-        ("gap 30", Some(30), false),
-        ("gap 60", Some(60), false),
-        ("disconnect: touch_cancel then pen_leave", None, false),
-        ("disconnect again", None, false),
-    ];
-    for (name, gap, _) in cases {
-        backend.aim(Some(from));
-        pump(300);
-        LOG.take();
-        IDS.take();
-        finger(backend, touched, TouchPhase::Down);
-        pump(40);
-        finger(backend, touched, TouchPhase::Move);
-        pump(40);
-        pen_down(backend, drawn);
-        pump(40);
-        finger(backend, touched, TouchPhase::Move);
-        pen_down(backend, drawn);
-        pump(40);
-        LOG.take();
-        backend.touch_cancel();
-        match gap {
-            Some(gap) => {
-                if gap > 0 {
-                    sleep(Duration::from_millis(gap));
-                }
-                backend.aim(Some(to));
-            }
-            None => backend.pen_leave(),
-        }
-        pump(1500);
-        println!("PROBE {name}: after {:?}", LOG.take());
-        for id in IDS.take() {
-            let mut info = POINTER_INFO::default();
-            // SAFETY: the pointer outlives the call.
-            let read = unsafe { GetPointerInfo(id, &mut info) };
-            println!(
-                "PROBE {name}: id {id} afterwards {:?} flags {:#x}",
-                read.map_err(|error| error.code()),
-                info.pointerFlags.0
-            );
-        }
-        // SAFETY: takes a plain value. The left button, as the system has it.
-        let held = unsafe { GetAsyncKeyState(1) };
-        println!("PROBE {name}: left button {held:#x}");
-    }
+    assert!(!clicked(&after), "a mouse button came up: {after:?}");
 }

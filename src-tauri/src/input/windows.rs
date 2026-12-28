@@ -2,6 +2,7 @@ mod pen;
 mod touch;
 
 use std::mem::size_of;
+use std::time::Duration;
 
 use ::windows::Win32::Foundation::POINT;
 use ::windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -12,6 +13,11 @@ use ::windows::Win32::UI::WindowsAndMessaging::{
 
 use super::{Aim, Contact, InputBackend, InputError, Key, MouseButton, PenSample};
 use crate::display::Area;
+
+/// Between destroying one pointer device and the other. Destroyed together,
+/// what the second one holds stays down for good, as CI has shown; 1 ms apart
+/// was enough there.
+const APART: Duration = Duration::from_millis(20);
 
 /// Input through `SendInput`, one event per call but for a zoom, and a pen and
 /// fingers of its own.
@@ -49,8 +55,13 @@ impl InputBackend for WindowsBackend {
     fn aim(&mut self, aim: Option<Aim>) {
         // Each device is for one screen, and destroying it ends what it holds
         // as cancelled, where it is.
-        self.pen.cancel();
         self.touch.cancel();
+        // The touch device may have gone just now, here or in `touch_cancel`.
+        // A change of screen is rare enough to wait under the engine's lock.
+        if self.pen.has_device() {
+            std::thread::sleep(APART);
+        }
+        self.pen.cancel();
         self.aim = aim;
     }
 

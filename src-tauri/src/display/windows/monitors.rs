@@ -177,6 +177,7 @@ mod tests {
     use crate::display::driver::MARKER;
     use crate::display::{place, Area, Display, News, Rate, GONE_AFTER};
     use crate::input::{main_aim, platform_backend, Aim, InputBackend};
+    use windows::Win32::UI::WindowsAndMessaging::{PT_PEN, PT_TOUCH};
 
     /// The screens of the machine as they were before a test.
     fn begin(expected: Driver) -> Vec<Active> {
@@ -331,9 +332,10 @@ mod tests {
         let main = main_aim().expect("a main screen");
         assert_eq!(main.origin, (-1440, 0));
         landing::lands(backend.as_mut(), main);
-        // A change of screen while both are down, and the next taps after it.
-        landing::probe(backend.as_mut(), main, extra);
-        landing::held_through(backend.as_mut(), main, extra);
+        // A change of screen while a pen is down, then while a finger is too,
+        // and the next taps after it.
+        landing::held_through(backend.as_mut(), main, extra, &[PT_PEN]);
+        landing::held_through(backend.as_mut(), extra, main, &[PT_TOUCH, PT_PEN]);
         landing::lands(backend.as_mut(), extra);
         desktop.detach().unwrap();
         gone(&before);

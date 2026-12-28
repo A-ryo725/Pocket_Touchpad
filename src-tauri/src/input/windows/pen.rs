@@ -48,6 +48,10 @@ impl Pen {
         }
     }
 
+    pub fn has_device(&self) -> bool {
+        self.device.is_some()
+    }
+
     /// Takes the pen away, touching or not, by destroying its device: Windows
     /// ends a contact of it as cancelled, where a lift would be a click.
     pub fn cancel(&mut self) {
