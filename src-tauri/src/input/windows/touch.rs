@@ -2,8 +2,8 @@
 //! 1809 or later.
 
 use ::windows::Win32::UI::Controls::{
-    CreateSyntheticPointerDevice, DestroySyntheticPointerDevice, HSYNTHETICPOINTERDEVICE,
-    POINTER_FEEDBACK_DEFAULT, POINTER_TYPE_INFO, POINTER_TYPE_INFO_0,
+    CreateSyntheticPointerDevice, HSYNTHETICPOINTERDEVICE, POINTER_FEEDBACK_DEFAULT,
+    POINTER_TYPE_INFO, POINTER_TYPE_INFO_0,
 };
 use ::windows::Win32::UI::Input::Pointer::{
     InjectSyntheticPointerInput, POINTER_FLAGS, POINTER_FLAG_CANCELED, POINTER_FLAG_DOWN,
@@ -12,7 +12,8 @@ use ::windows::Win32::UI::Input::Pointer::{
 };
 use ::windows::Win32::UI::WindowsAndMessaging::PT_TOUCH;
 
-use super::pixel_at;
+use super::{destroy, pixel_at};
+use crate::input::apart::Kind;
 use crate::input::fingers::{Fingers, Injector};
 use crate::input::{Aim, Contact, InputError, TouchPhase, MAX_TOUCHES};
 
@@ -55,8 +56,8 @@ impl Injector for Device {
 
 impl Drop for Device {
     fn drop(&mut self) {
-        // SAFETY: made by `new` and destroyed only here.
-        unsafe { DestroySyntheticPointerDevice(self.handle) };
+        // A device of the fingers is only kept while it may be used.
+        destroy(Kind::Touch, true, self.handle);
     }
 }
 

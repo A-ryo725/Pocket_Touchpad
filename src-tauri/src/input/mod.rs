@@ -1,3 +1,5 @@
+#[cfg(any(target_os = "windows", test))]
+mod apart;
 mod engine;
 #[cfg(any(target_os = "windows", test))]
 mod fingers;

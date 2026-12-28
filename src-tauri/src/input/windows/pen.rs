@@ -3,8 +3,8 @@
 
 use ::windows::core::Result;
 use ::windows::Win32::UI::Controls::{
-    CreateSyntheticPointerDevice, DestroySyntheticPointerDevice, HSYNTHETICPOINTERDEVICE,
-    POINTER_FEEDBACK_NONE, POINTER_TYPE_INFO, POINTER_TYPE_INFO_0,
+    CreateSyntheticPointerDevice, HSYNTHETICPOINTERDEVICE, POINTER_FEEDBACK_NONE,
+    POINTER_TYPE_INFO, POINTER_TYPE_INFO_0,
 };
 use ::windows::Win32::UI::Input::Pointer::{
     InjectSyntheticPointerInput, POINTER_FLAGS, POINTER_FLAG_DOWN, POINTER_FLAG_INCONTACT,
@@ -12,7 +12,8 @@ use ::windows::Win32::UI::Input::Pointer::{
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{PEN_MASK_PRESSURE, PT_PEN};
 
-use super::pixel_at;
+use super::{destroy, pixel_at};
+use crate::input::apart::Kind;
 use crate::input::{Aim, InputError, PenPhase, PenSample};
 
 /// Made with the first sample, as few people have a pen.
@@ -48,14 +49,12 @@ impl Pen {
         }
     }
 
-    pub fn has_device(&self) -> bool {
-        self.device.is_some()
-    }
-
     /// Takes the pen away, touching or not, by destroying its device: Windows
     /// ends a contact of it as cancelled, where a lift would be a click.
     pub fn cancel(&mut self) {
-        self.device = None;
+        if let Some(mut device) = self.device.take() {
+            device.may_hold = self.last.is_some();
+        }
         self.last = None;
     }
 
@@ -77,6 +76,8 @@ impl Pen {
 struct Device {
     handle: HSYNTHETICPOINTERDEVICE,
     aim: Aim,
+    /// Said as it goes: whether a pen of it may still be there.
+    may_hold: bool,
 }
 
 // SAFETY: the handle has one owner and is not bound to the thread that made it.
@@ -85,8 +86,13 @@ unsafe impl Send for Device {}
 impl Device {
     fn new(aim: Aim) -> Result<Self> {
         // SAFETY: takes plain values.
-        unsafe { CreateSyntheticPointerDevice(PT_PEN, 1, POINTER_FEEDBACK_NONE) }
-            .map(|handle| Self { handle, aim })
+        unsafe { CreateSyntheticPointerDevice(PT_PEN, 1, POINTER_FEEDBACK_NONE) }.map(|handle| {
+            Self {
+                handle,
+                aim,
+                may_hold: false,
+            }
+        })
     }
 
     fn inject(&self, sample: PenSample, flags: POINTER_FLAGS) -> Result<()> {
@@ -112,8 +118,7 @@ impl Device {
 
 impl Drop for Device {
     fn drop(&mut self) {
-        // SAFETY: made by `new` and destroyed only here.
-        unsafe { DestroySyntheticPointerDevice(self.handle) };
+        destroy(Kind::Pen, self.may_hold, self.handle);
     }
 }
 

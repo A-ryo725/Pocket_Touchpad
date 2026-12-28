@@ -2,22 +2,36 @@ mod pen;
 mod touch;
 
 use std::mem::size_of;
-use std::time::Duration;
+use std::sync::{Mutex, PoisonError};
+use std::thread::sleep;
+use std::time::Instant;
 
 use ::windows::Win32::Foundation::POINT;
+use ::windows::Win32::UI::Controls::{DestroySyntheticPointerDevice, HSYNTHETICPOINTERDEVICE};
 use ::windows::Win32::UI::Input::KeyboardAndMouse::*;
 use ::windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, XBUTTON1,
     XBUTTON2,
 };
 
+use super::apart::{Destroyed, Kind};
 use super::{Aim, Contact, InputBackend, InputError, Key, MouseButton, PenSample};
 use crate::display::Area;
 
-/// Between destroying one pointer device and the other. Destroyed together,
-/// what the second one holds stays down for good, as CI has shown; 1 ms apart
-/// was enough there.
-const APART: Duration = Duration::from_millis(20);
+static DESTROYED: Mutex<Destroyed> = Mutex::new(Destroyed::never());
+
+/// The one way a pointer device is destroyed, as the other one may have gone
+/// just now (see `apart`). `may_hold` says whether a contact of it may be down.
+/// Only a refusal, a release or a change of screen comes to this, so the wait
+/// is under the engine's lock.
+fn destroy(kind: Kind, may_hold: bool, device: HSYNTHETICPOINTERDEVICE) {
+    // Held over the wait, so that nothing is destroyed in between.
+    let mut destroyed = DESTROYED.lock().unwrap_or_else(PoisonError::into_inner);
+    sleep(destroyed.wait(kind, may_hold, Instant::now()));
+    // SAFETY: made by `CreateSyntheticPointerDevice`, and given up by its owner.
+    unsafe { DestroySyntheticPointerDevice(device) };
+    destroyed.went(kind, Instant::now());
+}
 
 /// Input through `SendInput`, one event per call but for a zoom, and a pen and
 /// fingers of its own.
@@ -56,11 +70,6 @@ impl InputBackend for WindowsBackend {
         // Each device is for one screen, and destroying it ends what it holds
         // as cancelled, where it is.
         self.touch.cancel();
-        // The touch device may have gone just now, here or in `touch_cancel`.
-        // A change of screen is rare enough to wait under the engine's lock.
-        if self.pen.has_device() {
-            std::thread::sleep(APART);
-        }
         self.pen.cancel();
         self.aim = aim;
     }
