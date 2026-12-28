@@ -164,9 +164,10 @@ impl Display {
 
     /// Has the worker leave the screens alone while something else changes them,
     /// as installing or removing the driver does. Waits until what it is doing
-    /// is done, as long as `start` was told at most; if that is not enough, the error says so in
-    /// words for the user and nothing is to be started. A monitor that is to be
-    /// taken off, as after `stop`, has been taken off by then, or has refused.
+    /// is done, as long as `start` was told at most; if that is not enough, the
+    /// error says so in words for the user and nothing is to be started. A
+    /// monitor that is to be taken off, as after `stop`, has been taken off by
+    /// then, or has refused.
     ///
     /// While the `Hold` lives no monitor is attached, taken off or tidied away.
     /// What is asked meanwhile is remembered, the latest wish winning, and is

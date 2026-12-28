@@ -353,7 +353,8 @@ impl Controller {
         *lock(&self.server) = Err(error);
     }
 
-    /// Reads what there is of the driver. True if that has changed. Blocks.
+    /// Reads what there is of the driver. True if that has changed, and then a
+    /// tablet that waits for a monitor is asked for again. Blocks.
     pub fn refresh_driver(&self) -> bool {
         let before = {
             let display = lock(&self.display);
@@ -363,7 +364,11 @@ impl Controller {
             }
             display.driver
         };
-        self.read_driver() != before
+        let changed = self.read_driver() != before;
+        if changed {
+            self.hub.want_again();
+        }
+        changed
     }
 
     fn read_driver(&self) -> Driver {
@@ -1606,6 +1611,22 @@ mod tests {
         assert_eq!(app.state().display.driver, Driver::Ours);
         assert!(app.refresh_driver());
         assert_eq!(app.state().display.driver, Driver::Unfinished);
+    }
+
+    /// Put there by something else while the tablet waited.
+    #[test]
+    fn a_driver_that_has_come_meanwhile_is_tried_for_a_waiting_tablet() {
+        let dir = TempDir::new();
+        let pc = Pc::with(Driver::None);
+        let app = on_pc(&dir, &pc, used_as(Mode::Monitor), Timing::default());
+        let _tablet = app.hub.pretend_tablet(TABLET);
+        eventually("said", || app.hub.status().screen_problem.is_some());
+        assert!(!app.refresh_driver());
+        pc.machine().driver = Driver::Other;
+        assert!(app.refresh_driver());
+        eventually("widened", || app.hub.settings().monitor_at.is_some());
+        assert_eq!(app.hub.status().screen_problem, None);
+        assert_eq!(pc.done(), ["attach", "attach"]);
     }
 
     #[test]
