@@ -188,11 +188,48 @@ pub fn retried<T, E>(mut read: impl FnMut() -> Result<T, E>, wait: impl FnOnce()
 }
 
 /// Whether to have Windows widen the desktop where virtual screens are all that
-/// is on it. Only with a monitor of the owner's `plugged` in to widen it to,
-/// and not with the same ones as when that last did not help, as every try moves
-/// the screens about. Both lists are in the same order.
-pub fn worth_widening(plugged: &[String], unhelped: Option<&[String]>) -> bool {
-    !plugged.is_empty() && unhelped != Some(plugged)
+/// is on it, going by what came of the tries before. The monitors are named by
+/// their device paths, in the same order each time.
+#[derive(Default)]
+pub struct Widening {
+    /// What was plugged in when a try that Windows took did not help.
+    unhelped: Option<Vec<String>>,
+}
+
+impl Widening {
+    pub const fn new() -> Self {
+        Self { unhelped: None }
+    }
+
+    /// Whether to try, with these monitors of the owner's `plugged` in: only
+    /// with one to widen to, and not with the same ones as when that did not
+    /// help, as every try moves the screens about. With none plugged in that
+    /// is forgotten, as one that comes back may well be helped.
+    pub fn may_try(&mut self, plugged: &[String]) -> bool {
+        if plugged.is_empty() {
+            self.forget();
+            return false;
+        }
+        self.unhelped.as_deref() != Some(plugged)
+    }
+
+    /// What came of a try: whether Windows took the call, and whether a screen
+    /// of the owner's came onto the desktop.
+    ///
+    /// A refused call has moved nothing and may be taken later, so only a call
+    /// that was taken and did not help is remembered.
+    pub fn tried(&mut self, plugged: Vec<String>, taken: bool, helped: bool) {
+        if helped {
+            self.forget();
+        } else if taken {
+            self.unhelped = Some(plugged);
+        }
+    }
+
+    /// A screen of the owner's is on the desktop.
+    pub fn forget(&mut self) {
+        self.unhelped = None;
+    }
 }
 
 /// Whether other monitors are plugged in now than `before`. Only if a second
@@ -812,16 +849,43 @@ mod tests {
         assert_eq!(kept.modes, ['c', 'd', 'a']);
     }
 
+    fn monitors(of: &[&str]) -> Vec<String> {
+        of.iter().map(|&name| name.to_string()).collect()
+    }
+
+    /// Tried with `a` plugged in, and Windows took the call or not.
+    fn tried_in_vain(taken: bool) -> (Widening, Vec<String>) {
+        let (mut widening, one) = (Widening::new(), monitors(&["a"]));
+        assert!(!widening.may_try(&[]), "nothing to widen it to");
+        assert!(widening.may_try(&one));
+        widening.tried(one.clone(), taken, false);
+        (widening, one)
+    }
+
     #[test]
-    fn the_desktop_is_widened_only_to_a_monitor_of_the_owners() {
-        let names = |of: &[&str]| of.iter().map(|&name| name.to_string()).collect::<Vec<_>>();
-        let one = names(&["a"]);
-        assert!(!worth_widening(&[], None), "nothing to widen it to");
-        assert!(worth_widening(&one, None));
-        // Not again while the same monitors are all there is.
-        assert!(!worth_widening(&one, Some(&one)));
-        assert!(worth_widening(&names(&["a", "b"]), Some(&one)));
-        assert!(worth_widening(&names(&["b"]), Some(&one)));
-        assert!(!worth_widening(&[], Some(&one)));
+    fn a_widening_that_was_refused_is_tried_again() {
+        let (mut widening, one) = tried_in_vain(false);
+        assert!(widening.may_try(&one));
+    }
+
+    #[test]
+    fn a_widening_that_did_not_help_is_not_repeated() {
+        let (mut widening, one) = tried_in_vain(true);
+        assert!(!widening.may_try(&one));
+        assert!(!widening.may_try(&one));
+        // Other monitors are another matter.
+        assert!(widening.may_try(&monitors(&["a", "b"])));
+        assert!(widening.may_try(&monitors(&["b"])));
+        assert!(!widening.may_try(&one), "asking about others forgot it");
+        // As is the same one after a screen of the owner's has been there.
+        widening.forget();
+        assert!(widening.may_try(&one));
+    }
+
+    #[test]
+    fn a_monitor_that_went_and_came_back_is_tried_again() {
+        let (mut widening, one) = tried_in_vain(true);
+        assert!(!widening.may_try(&[]));
+        assert!(widening.may_try(&one));
     }
 }

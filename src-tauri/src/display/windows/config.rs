@@ -18,7 +18,7 @@ use windows::Win32::Graphics::Gdi::{
 use super::{devices, note, number};
 use crate::display::{
     changes, mending, new_origin, other_monitors, place, retried, to_main, ways, with_virtual,
-    worth_widening, Area, Kept, Mending, Rate, Setting, Signal, Size, Way,
+    Area, Kept, Mending, Rate, Setting, Signal, Size, Way, Widening,
 };
 
 /// A configuration as Windows takes it back.
@@ -558,12 +558,10 @@ pub fn detach() -> Result<(), String> {
     detach_where(|_| true)
 }
 
-/// The monitors that were plugged in when widening the desktop last did not
-/// bring one of the owner's onto it.
-static UNHELPED: Mutex<Option<Vec<String>>> = Mutex::new(None);
+static WIDENING: Mutex<Widening> = Mutex::new(Widening::new());
 
-fn unhelped() -> std::sync::MutexGuard<'static, Option<Vec<String>>> {
-    UNHELPED.lock().unwrap_or_else(PoisonError::into_inner)
+fn widening() -> std::sync::MutexGuard<'static, Widening> {
+    WIDENING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// For where virtual screens are all there is on the desktop, as after Win+P
@@ -573,27 +571,32 @@ fn unhelped() -> std::sync::MutexGuard<'static, Option<Vec<String>>> {
 /// of the owner's among them, or `None`.
 fn widened() -> Option<(Config, Vec<Active>)> {
     let plugged = plugged().ok()?;
-    let mut unhelped = unhelped();
-    if !worth_widening(&plugged, unhelped.as_deref()) {
+    let mut widening = widening();
+    if !widening.may_try(&plugged) {
         return None;
     }
     // SAFETY: no arrays go with these flags.
     let code = unsafe { SetDisplayConfig(None, None, SDC_APPLY | SDC_TOPOLOGY_EXTEND) };
-    if code == 0 {
-        // A monitor may take a moment to come.
-        for _ in 0..10 {
-            match current() {
-                Ok((config, screens)) if screens.iter().any(|screen| !screen.ours) => {
-                    *unhelped = None;
-                    return Some((config, screens));
-                }
-                _ => sleep(Duration::from_millis(500)),
-            }
+    // A monitor may take a moment to come.
+    let brought = |_| match current() {
+        Ok((config, screens)) if screens.iter().any(|screen| !screen.ours) => {
+            Some((config, screens))
         }
+        _ => {
+            sleep(Duration::from_millis(500));
+            None
+        }
+    };
+    let now = if code == 0 {
+        (0..10).find_map(brought)
+    } else {
+        None
+    };
+    if now.is_none() {
+        note(format_args!("画面を広げても、元の画面が戻りません: {code}"));
     }
-    note(format_args!("画面を広げても、元の画面が戻りません: {code}"));
-    *unhelped = Some(plugged);
-    None
+    widening.tried(plugged, code == 0, now.is_some());
+    now
 }
 
 /// Takes the virtual screens that `which` picks away, and saves that, so that
@@ -605,7 +608,7 @@ pub fn detach_where(which: impl Fn(&Active) -> bool) -> Result<(), String> {
     let goes = |screen: &Active| screen.ours && which(screen);
     let (mut original, mut screens) = read().map_err(|_| UNREADABLE)?;
     if screens.iter().any(|screen| !screen.ours) {
-        *unhelped() = None;
+        widening().forget();
     } else if !screens.is_empty() && screens.iter().all(goes) {
         if let Some(now) = widened() {
             (original, screens) = now;
