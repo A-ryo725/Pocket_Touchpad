@@ -8,31 +8,54 @@ use std::time::{Duration, Instant};
 
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::UI::Input::Pointer::{GetPointerInfo, POINTER_INFO};
+use windows::Win32::UI::Input::Pointer::{GetPointerInfo, POINTER_FLAG_CANCELED, POINTER_INFO};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, PeekMessageW, RegisterClassW,
-    MSG, PM_REMOVE, POINTER_INPUT_TYPE, PT_PEN, PT_TOUCH, WM_POINTERDOWN, WNDCLASSW,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    MSG, PM_REMOVE, POINTER_INPUT_TYPE, PT_PEN, PT_TOUCH, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_POINTERDOWN, WM_POINTERUP, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
 
-use crate::input::{platform_backend, Aim, Contact, PenPhase, PenSample, TouchPhase};
+use crate::display::Area;
+use crate::input::{Aim, Contact, InputBackend, PenPhase, PenSample, TouchPhase};
 
-/// What went down on the window: the kind of pointer and its place on the
-/// desktop.
-type Down = (POINTER_INPUT_TYPE, i32, i32);
+/// What the window was told.
+#[derive(Clone, Copy, Debug)]
+enum Heard {
+    /// A pointer went down or came up, at a place on the desktop.
+    Pointer {
+        down: bool,
+        kind: POINTER_INPUT_TYPE,
+        at: (i32, i32),
+        cancelled: bool,
+    },
+    /// What Windows makes of pointers for programs that only know a mouse.
+    Mouse { down: bool },
+}
 
 thread_local! {
-    static SEEN: RefCell<Vec<Down>> = const { RefCell::new(Vec::new()) };
+    static HEARD: RefCell<Vec<Heard>> = const { RefCell::new(Vec::new()) };
 }
 
 unsafe extern "system" fn receive(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    if message == WM_POINTERDOWN {
-        let mut info = POINTER_INFO::default();
-        // SAFETY: the pointer outlives the call.
-        if unsafe { GetPointerInfo((w.0 & 0xFFFF) as u32, &mut info) }.is_ok() {
-            let at = info.ptPixelLocation;
-            SEEN.with_borrow_mut(|seen| seen.push((info.pointerType, at.x, at.y)));
+    let heard = match message {
+        WM_POINTERDOWN | WM_POINTERUP => {
+            let mut info = POINTER_INFO::default();
+            // SAFETY: the pointer outlives the call.
+            let read = unsafe { GetPointerInfo((w.0 & 0xFFFF) as u32, &mut info) };
+            read.is_ok().then(|| Heard::Pointer {
+                down: message == WM_POINTERDOWN,
+                kind: info.pointerType,
+                at: (info.ptPixelLocation.x, info.ptPixelLocation.y),
+                cancelled: (info.pointerFlags & POINTER_FLAG_CANCELED).0 != 0,
+            })
         }
+        WM_LBUTTONDOWN | WM_LBUTTONUP => Some(Heard::Mouse {
+            down: message == WM_LBUTTONDOWN,
+        }),
+        _ => None,
+    };
+    if let Some(heard) = heard {
+        HEARD.with_borrow_mut(|all| all.push(heard));
     }
     // SAFETY: passed on as received.
     unsafe { DefWindowProcW(window, message, w, l) }
@@ -53,41 +76,86 @@ fn pump(milliseconds: u64) {
     }
 }
 
-/// Touches the screen of `aim`, then puts a pen on it, 100 px in from each
-/// corner and in the middle, and sees each arrive within a pixel.
-pub fn lands(aim: Aim) {
+/// A topmost window over all of `screen`, gone when dropped.
+struct Cover(HWND);
+
+impl Cover {
+    fn over(screen: Area) -> Self {
+        let class = w!("PocketPadLanding");
+        let described = WNDCLASSW {
+            lpfnWndProc: Some(receive),
+            lpszClassName: class,
+            ..Default::default()
+        };
+        // SAFETY: the name is static and the procedure lives as long as the
+        // program. Registering it a second time fails, and the first stands.
+        unsafe { RegisterClassW(&described) };
+        // SAFETY: the class is registered, and the names are static.
+        let made = unsafe {
+            CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+                class,
+                w!("landing"),
+                WS_POPUP | WS_VISIBLE,
+                screen.x,
+                screen.y,
+                screen.width as i32,
+                screen.height as i32,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        let window = Self(made.expect("a window"));
+        pump(500);
+        HEARD.take();
+        window
+    }
+}
+
+impl Drop for Cover {
+    fn drop(&mut self) {
+        // SAFETY: made by `over` and destroyed only here.
+        let _ = unsafe { DestroyWindow(self.0) };
+    }
+}
+
+/// Where `(x, y)` of the screen of `aim` is, as the phone says it: 0 to 65535
+/// from the first pixel to the last.
+fn said(aim: Aim, (x, y): (i32, i32)) -> (u16, u16) {
+    let along = |at: i32, length: u32| {
+        (f64::from(at) / f64::from(length - 1) * f64::from(u16::MAX)).round() as u16
+    };
+    (along(x, aim.screen.width), along(y, aim.screen.height))
+}
+
+fn finger(backend: &mut dyn InputBackend, (x, y): (u16, u16), phase: TouchPhase) {
+    let contact = Contact { id: 0, x, y, phase };
+    backend.touch(&[contact]).expect("touch");
+}
+
+fn pen_down(backend: &mut dyn InputBackend, (x, y): (u16, u16)) {
+    let sample = PenSample {
+        phase: PenPhase::Contact,
+        pressure: 512,
+        x,
+        y,
+    };
+    backend.pen(sample).expect("pen");
+}
+
+fn near(at: (i32, i32), aimed: (i32, i32)) -> bool {
+    (at.0 - aimed.0).abs() <= 1 && (at.1 - aimed.1).abs() <= 1
+}
+
+/// Aims `backend` at `aim`, touches its screen, then puts a pen on it, 100 px in
+/// from each corner and in the middle, and sees each arrive within a pixel and
+/// lift as usual.
+pub fn lands(backend: &mut dyn InputBackend, aim: Aim) {
     let screen = aim.screen;
     let (width, height) = (screen.width as i32, screen.height as i32);
-    let class = w!("PocketPadLanding");
-    let described = WNDCLASSW {
-        lpfnWndProc: Some(receive),
-        lpszClassName: class,
-        ..Default::default()
-    };
-    // SAFETY: the name is static and the procedure lives as long as the program.
-    // Registering it a second time fails, and the first stands.
-    unsafe { RegisterClassW(&described) };
-    // SAFETY: the class is registered, and the names are static.
-    let window = unsafe {
-        CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-            class,
-            w!("landing"),
-            WS_POPUP | WS_VISIBLE,
-            screen.x,
-            screen.y,
-            width,
-            height,
-            None,
-            None,
-            None,
-            None,
-        )
-    }
-    .expect("a window");
-    pump(500);
-
-    let mut backend = platform_backend();
+    let _window = Cover::over(screen);
     backend.aim(Some(aim));
     let places = [
         (100, 100),
@@ -96,49 +164,104 @@ pub fn lands(aim: Aim) {
         (width - 100, height - 100),
         (width / 2, height / 2),
     ];
-    // As the phone says it: 0 to 65535 from the first pixel to the last.
-    let along = |at: i32, length: i32| {
-        (f64::from(at) / f64::from(length - 1) * f64::from(u16::MAX)).round() as u16
-    };
     for kind in [PT_TOUCH, PT_PEN] {
         for (x, y) in places {
-            SEEN.with_borrow_mut(Vec::clear);
-            let (to_x, to_y) = (along(x, width), along(y, height));
+            HEARD.take();
+            let to = said(aim, (x, y));
             if kind == PT_TOUCH {
                 // Windows tells of a first finger once a second frame has come.
                 for phase in [TouchPhase::Down, TouchPhase::Move, TouchPhase::Up] {
-                    let contact = Contact {
-                        id: 0,
-                        x: to_x,
-                        y: to_y,
-                        phase,
-                    };
-                    backend.touch(&[contact]).expect("touch");
+                    finger(backend, to, phase);
                     pump(40);
                 }
             } else {
                 for _ in 0..2 {
-                    let sample = PenSample {
-                        phase: PenPhase::Contact,
-                        pressure: 512,
-                        x: to_x,
-                        y: to_y,
-                    };
-                    backend.pen(sample).expect("pen");
+                    pen_down(backend, to);
                     pump(40);
                 }
                 backend.pen_leave();
             }
             pump(200);
             let aimed = (screen.x + x, screen.y + y);
-            let came = SEEN.with_borrow(|seen| seen.first().copied());
+            let heard = HEARD.take();
+            let pointer = |wanted| {
+                heard.iter().find_map(|&told| match told {
+                    Heard::Pointer {
+                        down,
+                        kind,
+                        at,
+                        cancelled,
+                    } if down == wanted => Some((kind, at, cancelled)),
+                    _ => None,
+                })
+            };
+            let came = pointer(true);
             println!("{kind:?} aimed at {aimed:?}, came {came:?}");
-            let near = came.is_some_and(|(told, at_x, at_y)| {
-                told == kind && (at_x - aimed.0).abs() <= 1 && (at_y - aimed.1).abs() <= 1
-            });
-            assert!(near, "{kind:?} aimed at {aimed:?}, came {came:?}");
+            assert!(
+                came.is_some_and(|(told, at, _)| told == kind && near(at, aimed)),
+                "{kind:?} aimed at {aimed:?}, came {came:?}"
+            );
+            // What a lift looks like, which a cancel is told apart from.
+            assert!(
+                pointer(false).is_some_and(|(told, _, cancelled)| told == kind && !cancelled),
+                "no ordinary lift: {heard:?}"
+            );
         }
     }
-    // SAFETY: made above and destroyed only here.
-    let _ = unsafe { DestroyWindow(window) };
+}
+
+/// Holds a finger and a pen down on the screen of `from`, aims `backend` at `to`
+/// meanwhile, and sees both end as cancelled where they were, with no click.
+pub fn held_through(backend: &mut dyn InputBackend, from: Aim, to: Aim) {
+    let screen = from.screen;
+    let (width, height) = (screen.width as i32, screen.height as i32);
+    let _window = Cover::over(screen);
+    backend.aim(Some(from));
+    let places = [(width / 4, height / 2), (width * 3 / 4, height / 2)];
+    let [touched, drawn] = places.map(|place| said(from, place));
+    finger(backend, touched, TouchPhase::Down);
+    pump(40);
+    finger(backend, touched, TouchPhase::Move);
+    pump(40);
+    pen_down(backend, drawn);
+    pump(40);
+    // Both said again, as Windows ends what it has not heard of for a while.
+    finger(backend, touched, TouchPhase::Move);
+    pen_down(backend, drawn);
+    pump(40);
+    let before = HEARD.take();
+    println!("held before the change: {before:?}");
+
+    backend.aim(Some(to));
+    // Long enough for Windows to end by itself whatever was left behind.
+    pump(1500);
+    let after = HEARD.take();
+    println!("after the change: {after:?}");
+
+    for (kind, (x, y)) in [PT_TOUCH, PT_PEN].into_iter().zip(places) {
+        let held = (screen.x + x, screen.y + y);
+        let of_it = |heard: &[Heard], wanted| -> Vec<((i32, i32), bool)> {
+            let found = heard.iter().filter_map(|&told| match told {
+                Heard::Pointer {
+                    down,
+                    kind: of,
+                    at,
+                    cancelled,
+                } if of == kind && down == wanted => Some((at, cancelled)),
+                _ => None,
+            });
+            found.collect()
+        };
+        assert_eq!(of_it(&before, true).len(), 1, "{kind:?} went down");
+        assert_eq!(of_it(&before, false).len(), 0, "{kind:?} stayed down");
+        let ups = of_it(&after, false);
+        assert!(
+            matches!(ups[..], [(at, true)] if near(at, held)),
+            "{kind:?} held at {held:?} ended {ups:?}"
+        );
+    }
+    let clicked = after
+        .iter()
+        .any(|told| matches!(told, Heard::Mouse { down: false }));
+    assert!(!clicked, "a mouse button came up: {after:?}");
 }

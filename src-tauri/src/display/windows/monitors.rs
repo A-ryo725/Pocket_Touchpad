@@ -176,7 +176,7 @@ mod tests {
     use super::*;
     use crate::display::driver::MARKER;
     use crate::display::{place, Area, Display, News, Rate, GONE_AFTER};
-    use crate::input::{main_aim, Aim};
+    use crate::input::{main_aim, platform_backend, Aim, InputBackend};
 
     /// The screens of the machine as they were before a test.
     fn begin(expected: Driver) -> Vec<Active> {
@@ -250,8 +250,8 @@ mod tests {
     }
 
     /// The extra monitor can be filmed by its name, and a finger or a pen aimed
-    /// at it arrives there.
-    fn filmed_and_touched(desktop: &Desktop) {
+    /// at it arrives there. Gives where it was aimed.
+    fn filmed_and_touched(desktop: &Desktop, backend: &mut dyn InputBackend) -> Aim {
         let layout = looked(desktop).layout;
         let extra = layout.extra.expect("an extra monitor");
         let size = (extra.area.width, extra.area.height);
@@ -259,10 +259,12 @@ mod tests {
         assert_ne!(size, main, "the sizes are what tell the screens apart");
         let name = extra.name.expect("a name");
         assert_eq!(crate::screen::filmed(&name), size);
-        landing::lands(Aim {
+        let aim = Aim {
             screen: extra.area,
             origin: layout.origin,
-        });
+        };
+        landing::lands(backend, aim);
+        aim
     }
 
     #[test]
@@ -303,9 +305,12 @@ mod tests {
         eventually("no word of a change", || words.load(Ordering::SeqCst) > 0);
         println!("words of a change: {}", words.load(Ordering::SeqCst));
 
+        // One backend for all of it, as the app has, aimed again and again.
+        let mut backend = platform_backend();
+
         // Right of the main screen, where it goes by itself.
         desktop.attach(SIZES[0], None).unwrap();
-        filmed_and_touched(&desktop);
+        filmed_and_touched(&desktop, backend.as_mut());
         desktop.detach().unwrap();
         gone(&before);
 
@@ -321,11 +326,14 @@ mod tests {
         assert_eq!(shown.area, left);
         assert_eq!(looked(&desktop).layout.origin, (-1440, 0));
         others_stayed(&before);
-        filmed_and_touched(&desktop);
+        let extra = filmed_and_touched(&desktop, backend.as_mut());
         // The main screen no longer starts where the desktop does.
-        let aim = main_aim().expect("a main screen");
-        assert_eq!(aim.origin, (-1440, 0));
-        landing::lands(aim);
+        let main = main_aim().expect("a main screen");
+        assert_eq!(main.origin, (-1440, 0));
+        landing::lands(backend.as_mut(), main);
+        // A change of screen while both are down, and the next taps after it.
+        landing::held_through(backend.as_mut(), main, extra);
+        landing::lands(backend.as_mut(), extra);
         desktop.detach().unwrap();
         gone(&before);
 

@@ -174,6 +174,19 @@ pub(crate) fn filmed(name: &str) -> (u32, u32) {
     println!("filmed {name}: {bytes:?} bytes, {result:?}");
     assert!(bytes.is_some_and(|bytes| bytes > 0), "{result:?}");
 
+    // The filming goes by the name: a screen that is not there is not filmed,
+    // although the main one could be.
+    assert!(first_picture(Wanted::default()).0.is_some());
+    let (picture, result) = first_picture(Wanted {
+        screen: Some(r"\\.\DISPLAY99".into()),
+        ..Wanted::default()
+    });
+    println!("filmed a screen that is not there: {result:?}");
+    assert!(picture.is_none(), "another screen was filmed");
+    assert!(result
+        .unwrap_err()
+        .starts_with("画面を取り込めませんでした"));
+
     begin();
     let (gpu, screen) = Gpu::of_screen(Some(name)).unwrap();
     let mut capture = Capture::new(&gpu, &screen).unwrap();
