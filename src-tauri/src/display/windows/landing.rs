@@ -396,7 +396,11 @@ fn held_pointers_end_when_their_devices_go() {
         let before = HEARD.take();
         assert!(engine.release_all());
         pump(1500);
-        check("release_all", &before, &HEARD.take(), true);
+        let after = HEARD.take();
+        // Its pen has only left, and its device may keep it known.
+        drop(engine);
+        pump(100);
+        check("release_all", &before, &after, true);
     }
 
     // As when both devices are destroyed, whichever goes first.

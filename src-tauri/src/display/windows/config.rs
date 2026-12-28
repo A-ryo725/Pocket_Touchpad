@@ -598,10 +598,9 @@ fn widened() -> Option<(Config, Vec<Active>)> {
 
 /// Takes the virtual screens that `which` picks away, and saves that, so that
 /// they stay away. Saved only once it is seen that nothing else changed, and only
-/// where what is saved has a virtual screen in it. Where
-/// nothing would be left, the owner's monitor is brought back first, and with
-/// none to bring back they stay. What it says when it fails says what state the
-/// screens were left in.
+/// where what is saved has a virtual screen in it. Where nothing would be left,
+/// the owner's monitor is brought back first, and with none to bring back they
+/// stay. What it says when it fails says what state the screens were left in.
 pub fn detach_where(which: impl Fn(&Active) -> bool) -> Result<(), String> {
     let goes = |screen: &Active| screen.ours && which(screen);
     let (mut original, mut screens) = read().map_err(|_| UNREADABLE)?;
