@@ -482,16 +482,14 @@ mod tests {
         let before = begin(Driver::Ours);
         let _back = Back(config::snapshot().unwrap());
         let mut desktop = Desktop::default();
-        config::probe("before");
-
         // As when a game fills the screen while the monitor goes.
         desktop.attach(SIZES[0], None).unwrap();
-        config::probe("attached");
+        // Adding was not saved, which is what the detach goes by.
+        assert!(!config::saved_with_virtual());
         config::shrink_owners();
         let during = screens();
         assert!(!config::stayed(&before, &during), "nothing was changed");
         desktop.detach().unwrap();
-        config::probe("detached while shrunk");
         assert_eq!(virtual_one(), None);
         as_saved();
         gone(&before);
@@ -500,9 +498,9 @@ mod tests {
         // is saved off all the same.
         desktop.attach(SIZES[0], None).unwrap();
         config::save_current();
-        config::probe("saved with the monitor on");
+        assert!(config::saved_with_virtual());
         desktop.detach().unwrap();
-        config::probe("detached after that");
+        assert!(!config::saved_with_virtual());
         gone(&before);
         as_saved();
         gone(&before);
@@ -522,7 +520,7 @@ mod tests {
         for (what, take_off) in ways {
             Desktop::default().attach(SIZES[0], None).unwrap();
             config::only_ours_saved();
-            config::probe("alone");
+            assert!(config::saved_with_virtual());
             as_saved();
             let alone = screens();
             assert!(
@@ -531,7 +529,7 @@ mod tests {
             );
             assert_eq!(take_off(&mut Desktop::default()), Ok(()), "{what}");
             println!("{what}: {:#?}", screens());
-            config::probe("brought back");
+            assert!(!config::saved_with_virtual());
             gone(&before);
             as_saved();
             gone(&before);

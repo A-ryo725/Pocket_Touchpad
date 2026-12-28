@@ -57,7 +57,12 @@ fn query(flags: QUERY_DISPLAY_CONFIG_FLAGS) -> io::Result<Config> {
             paths: vec![Default::default(); paths as usize],
             modes: vec![Default::default(); modes as usize],
         };
-        // SAFETY: the arrays are as long as the counts say.
+        // Windows wants somewhere to name the topology of what is saved, and
+        // takes nowhere for the rest.
+        let mut topology = DISPLAYCONFIG_TOPOLOGY_ID::default();
+        let topology = (flags == QDC_DATABASE_CURRENT).then_some(&mut topology as *mut _);
+        // SAFETY: the arrays are as long as the counts say, and `topology`
+        // outlives the call.
         let code = unsafe {
             QueryDisplayConfig(
                 flags,
@@ -65,7 +70,7 @@ fn query(flags: QUERY_DISPLAY_CONFIG_FLAGS) -> io::Result<Config> {
                 config.paths.as_mut_ptr(),
                 &mut modes,
                 config.modes.as_mut_ptr(),
-                None,
+                topology,
             )
         };
         // A screen may have come in between.
@@ -536,6 +541,18 @@ pub fn attach(
     })
 }
 
+/// Whether what Windows has saved for the monitors that are plugged in has a
+/// virtual screen on the desktop. Also true where that cannot be read, as it
+/// may then.
+pub fn saved_with_virtual() -> bool {
+    let Ok(saved) = query(QDC_DATABASE_CURRENT) else {
+        return true;
+    };
+    let virtual_one =
+        |path: &DISPLAYCONFIG_PATH_INFO| is_ours(path.targetInfo.adapterId).unwrap_or(true);
+    saved.paths.is_empty() || saved.paths.iter().any(virtual_one)
+}
+
 /// Takes every virtual screen away. See `detach_where`.
 pub fn detach() -> Result<(), String> {
     detach_where(|_| true)
@@ -580,7 +597,8 @@ fn widened() -> Option<(Config, Vec<Active>)> {
 }
 
 /// Takes the virtual screens that `which` picks away, and saves that, so that
-/// they stay away. Saved only once it is seen that nothing else changed. Where
+/// they stay away. Saved only once it is seen that nothing else changed, and only
+/// where what is saved has a virtual screen in it. Where
 /// nothing would be left, the owner's monitor is brought back first, and with
 /// none to bring back they stay. What it says when it fails says what state the
 /// screens were left in.
@@ -666,6 +684,11 @@ pub fn detach_where(which: impl Fn(&Active) -> bool) -> Result<(), String> {
         Ok(config) => config,
         Err(why) => return undo(why, false),
     };
+    // Otherwise what is saved is right already. Saving would keep for good what
+    // is on for now, such as the resolution of a game that fills the screen.
+    if !saved_with_virtual() {
+        return Ok(());
+    }
     apply(&config, SDC_SAVE_TO_DATABASE)
         .map_err(|_| "仮想モニターは外れていますが、保存できませんでした。")?;
     if let Err(why) = checked() {
@@ -912,47 +935,6 @@ pub fn only_ours_saved() {
     };
     apply(&alone, SDC_SAVE_TO_DATABASE).unwrap();
     sleep(Duration::from_secs(2));
-}
-
-/// Temporary: what Windows says it has saved.
-#[cfg(test)]
-pub fn probe(what: &str) {
-    let (mut count, mut modes_count) = (0, 0);
-    // SAFETY: the counts outlive the call.
-    let sizes =
-        unsafe { GetDisplayConfigBufferSizes(QDC_DATABASE_CURRENT, &mut count, &mut modes_count) };
-    let mut paths: Vec<DISPLAYCONFIG_PATH_INFO> = vec![Default::default(); count as usize];
-    let mut modes: Vec<DISPLAYCONFIG_MODE_INFO> = vec![Default::default(); modes_count as usize];
-    let mut topology = DISPLAYCONFIG_TOPOLOGY_ID::default();
-    // SAFETY: the arrays are as long as the counts say.
-    let code = unsafe {
-        QueryDisplayConfig(
-            QDC_DATABASE_CURRENT,
-            &mut count,
-            paths.as_mut_ptr(),
-            &mut modes_count,
-            modes.as_mut_ptr(),
-            Some(&mut topology),
-        )
-    };
-    println!("probe {what}: sizes {sizes:?} query {code:?} topology {topology:?}");
-    for path in paths.iter().take(count as usize) {
-        println!(
-            "probe   saved: flags {:#x} adapter {:?} target {} ours {:?} {}",
-            path.flags,
-            path.targetInfo.adapterId,
-            path.targetInfo.id,
-            is_ours(path.targetInfo.adapterId),
-            monitor_path(path),
-        );
-    }
-    for screen in current().map(|c| c.1).unwrap_or_default() {
-        println!(
-            "probe   on: ours {} {:?} {}",
-            screen.ours, screen.setting.at, screen.monitor
-        );
-    }
-    println!("probe   plugged: {:?}", plugged());
 }
 
 /// Run by CI only, on its disposable machine: they change its screens.
