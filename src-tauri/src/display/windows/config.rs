@@ -553,6 +553,29 @@ pub fn saved_with_virtual() -> bool {
     saved.paths.is_empty() || saved.paths.iter().any(virtual_one)
 }
 
+/// For CI's log, so that a run that fails says why: what the query for the
+/// saved configuration answers.
+#[cfg(test)]
+pub fn print_saved() {
+    let saved = match query(QDC_DATABASE_CURRENT) {
+        Ok(saved) => saved,
+        Err(error) => {
+            println!("saved: not read, error {:?}", error.raw_os_error());
+            return;
+        }
+    };
+    let whose = saved.paths.iter().map(|path| {
+        let adapter = path.targetInfo.adapterId;
+        match is_ours(adapter) {
+            Ok(true) => "virtual".to_string(),
+            Ok(false) => "owner's".to_string(),
+            Err(error) => format!("unknown ({error})"),
+        }
+    });
+    let whose: Vec<String> = whose.collect();
+    println!("saved: {} paths: {whose:?}", whose.len());
+}
+
 /// Takes every virtual screen away. See `detach_where`.
 pub fn detach() -> Result<(), String> {
     detach_where(|_| true)

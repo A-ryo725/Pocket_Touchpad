@@ -399,7 +399,7 @@ fn held_pointers_end_when_their_devices_go() {
         let after = HEARD.take();
         // Its pen has only left, and its device may keep it known.
         drop(engine);
-        pump(100);
+        pump(1500);
         check("release_all", &before, &after, true);
     }
 

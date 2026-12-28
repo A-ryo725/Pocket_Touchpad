@@ -485,6 +485,7 @@ mod tests {
         // As when a game fills the screen while the monitor goes.
         desktop.attach(SIZES[0], None).unwrap();
         // Adding was not saved, which is what the detach goes by.
+        config::print_saved();
         assert!(!config::saved_with_virtual());
         config::shrink_owners();
         let during = screens();
@@ -500,6 +501,7 @@ mod tests {
         config::save_current();
         assert!(config::saved_with_virtual());
         desktop.detach().unwrap();
+        config::print_saved();
         assert!(!config::saved_with_virtual());
         gone(&before);
         as_saved();
@@ -529,6 +531,7 @@ mod tests {
             );
             assert_eq!(take_off(&mut Desktop::default()), Ok(()), "{what}");
             println!("{what}: {:#?}", screens());
+            config::print_saved();
             assert!(!config::saved_with_virtual());
             gone(&before);
             as_saved();
