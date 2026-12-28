@@ -46,13 +46,23 @@ pub struct Mirror {
 }
 
 impl Mirror {
-    pub fn start(tablet: IpAddr, source: Source) -> (Self, mpsc::UnboundedReceiver<Event>) {
-        Self::with_patience(tablet, source, PATIENCE)
+    /// Shows the screen that `source` knows as `screen`, or the main one.
+    pub fn start(
+        tablet: IpAddr,
+        source: Source,
+        screen: Option<String>,
+    ) -> (Self, mpsc::UnboundedReceiver<Event>) {
+        let wanted = Wanted {
+            screen,
+            ..Wanted::default()
+        };
+        Self::with_patience(tablet, source, wanted, PATIENCE)
     }
 
     fn with_patience(
         tablet: IpAddr,
         source: Source,
+        wanted: Wanted,
         patience: Duration,
     ) -> (Self, mpsc::UnboundedReceiver<Event>) {
         let (answers, inbox) = mpsc::unbounded_channel();
@@ -64,7 +74,7 @@ impl Mirror {
                 .build()
                 .map_err(|_| NOT_CONNECTED.to_string())
                 .and_then(|runtime| {
-                    runtime.block_on(stream(tablet, source, patience, inbox, &tell))
+                    runtime.block_on(stream(tablet, source, wanted, patience, inbox, &tell))
                 });
             if let Err(reason) = ended {
                 let _ = tell.send(Event::Failed(reason));
@@ -119,6 +129,7 @@ impl Running {
 async fn stream(
     tablet: IpAddr,
     source: Source,
+    wanted: Wanted,
     patience: Duration,
     mut answers: mpsc::UnboundedReceiver<String>,
     tell: &mpsc::UnboundedSender<Event>,
@@ -143,7 +154,7 @@ async fn stream(
     let sdp = offer.to_sdp_string();
     let _ = tell.send(Event::Offer { sdp });
 
-    let wanted = Arc::new(Wanted::default());
+    let wanted = Arc::new(wanted);
     let _stop = StopOnDrop(wanted.clone());
     let mut running: Option<Running> = None;
     let mut playing = false;
@@ -362,7 +373,7 @@ mod tests {
     #[tokio::test]
     async fn a_picture_arrives_and_dropping_it_stops_the_source() {
         let (tell, told) = channel();
-        let (mirror, mut events) = Mirror::start(HERE, source(tell));
+        let (mirror, mut events) = Mirror::start(HERE, source(tell), None);
         let offer = next(&mut events).await;
         thread::sleep(Duration::from_millis(50));
         assert!(
@@ -384,7 +395,7 @@ mod tests {
     #[tokio::test]
     async fn a_key_picture_is_asked_for_again() {
         let (tell, told) = channel();
-        let (mirror, mut events) = Mirror::start(HERE, source(tell));
+        let (mirror, mut events) = Mirror::start(HERE, source(tell), None);
         let offer = next(&mut events).await;
         let mut tablet = Tablet::answering(&mirror, offer).await;
         timeout(SOON, tablet.picture()).await.unwrap();
@@ -410,7 +421,8 @@ mod tests {
     async fn without_an_answer_it_fails_and_the_source_never_starts() {
         let (tell, told) = channel();
         let patience = Duration::from_millis(50);
-        let (_mirror, mut events) = Mirror::with_patience(HERE, source(tell), patience);
+        let (_mirror, mut events) =
+            Mirror::with_patience(HERE, source(tell), Wanted::default(), patience);
         assert!(matches!(next(&mut events).await, Event::Offer { .. }));
         let failed = Event::Failed("タブレットと映像の接続ができませんでした".into());
         assert_eq!(next(&mut events).await, failed);
@@ -420,7 +432,7 @@ mod tests {
     #[tokio::test]
     async fn an_answer_that_makes_no_sense_fails() {
         let (tell, _told) = channel();
-        let (mirror, mut events) = Mirror::start(HERE, source(tell));
+        let (mirror, mut events) = Mirror::start(HERE, source(tell), None);
         assert!(matches!(next(&mut events).await, Event::Offer { .. }));
         mirror.answer("v=1".into());
         let failed = Event::Failed("タブレットと映像の接続ができませんでした".into());
@@ -429,7 +441,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_reason_of_the_source_is_passed_on() {
-        let (mirror, mut events) = Mirror::start(HERE, Arc::new(|_, _| Err("理由".into())));
+        let (mirror, mut events) = Mirror::start(HERE, Arc::new(|_, _| Err("理由".into())), None);
         let offer = next(&mut events).await;
         let mut tablet = Tablet::answering(&mirror, offer).await;
         let failed = tokio::select! {
@@ -437,6 +449,26 @@ mod tests {
             _ = tablet.picture() => panic!("a picture"),
         };
         assert_eq!(failed, Event::Failed("理由".into()));
+    }
+
+    #[tokio::test]
+    async fn the_source_is_told_which_screen_to_film() {
+        for screen in [None, Some(r"\\.\DISPLAY3".to_string())] {
+            let (tell, told) = channel();
+            let tell = Mutex::new(tell);
+            let source: Source = Arc::new(move |wanted, _| {
+                let _ = tell.lock().unwrap().send(wanted.screen().map(String::from));
+                Err("理由".into())
+            });
+            let (mirror, mut events) = Mirror::start(HERE, source, screen.clone());
+            let offer = next(&mut events).await;
+            let mut tablet = Tablet::answering(&mirror, offer).await;
+            tokio::select! {
+                _ = next(&mut events) => {}
+                _ = tablet.picture() => panic!("a picture"),
+            }
+            assert_eq!(told.recv_timeout(SOON), Ok(screen));
+        }
     }
 
     #[test]

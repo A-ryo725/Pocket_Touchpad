@@ -1,4 +1,4 @@
-use super::{Contact, InputBackend, InputError, Key, MouseButton, PenSample};
+use super::{Aim, Contact, InputBackend, InputError, Key, MouseButton, PenSample};
 
 /// Stands in where no OS backend exists yet; every event is refused.
 pub struct Unsupported;
@@ -23,6 +23,8 @@ impl InputBackend for Unsupported {
     fn zoom(&mut self, _delta: i32) -> Result<(), InputError> {
         Err(InputError::Unsupported)
     }
+
+    fn aim(&mut self, _aim: Option<Aim>) {}
 
     fn pen(&mut self, _sample: PenSample) -> Result<(), InputError> {
         Err(InputError::Unsupported)

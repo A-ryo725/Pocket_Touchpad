@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use futures_util::{SinkExt, StreamExt};
 use pocketpad_lib::config::{Mode, Settings};
 use pocketpad_lib::input::{
-    Contact, InputBackend, InputEngine, InputError, Key, MouseButton, PenSample,
+    Aim, Contact, InputBackend, InputEngine, InputError, Key, MouseButton, PenSample,
 };
 use pocketpad_lib::screen::{Picture, Pictures, Source, Wanted};
 use pocketpad_lib::server::{self, Hub, Timing};
@@ -48,6 +48,7 @@ impl InputBackend for Pens {
     fn zoom(&mut self, _: i32) -> Result<(), InputError> {
         Ok(())
     }
+    fn aim(&mut self, _: Option<Aim>) {}
     fn pen(&mut self, sample: PenSample) -> Result<(), InputError> {
         let _ = self.0.send(sample);
         Ok(())

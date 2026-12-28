@@ -3,14 +3,15 @@ mod touch;
 
 use std::mem::size_of;
 
-use ::windows::Win32::Foundation::{POINT, RECT};
+use ::windows::Win32::Foundation::POINT;
 use ::windows::Win32::UI::Input::KeyboardAndMouse::*;
 use ::windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, XBUTTON1,
     XBUTTON2,
 };
 
-use super::{Contact, InputBackend, InputError, Key, MouseButton, PenSample};
+use super::{Aim, Contact, InputBackend, InputError, Key, MouseButton, PenSample};
+use crate::display::Area;
 
 /// Input through `SendInput`, one event per call but for a zoom, and a pen and
 /// fingers of its own.
@@ -18,6 +19,7 @@ use super::{Contact, InputBackend, InputError, Key, MouseButton, PenSample};
 pub struct WindowsBackend {
     pen: pen::Pen,
     touch: touch::Touch,
+    aim: Option<Aim>,
 }
 
 impl InputBackend for WindowsBackend {
@@ -44,6 +46,13 @@ impl InputBackend for WindowsBackend {
         send_all(&zoom_inputs(delta))
     }
 
+    fn aim(&mut self, aim: Option<Aim>) {
+        self.pen.aim(aim);
+        // A touch device is made for one screen: the next finger gets another.
+        self.touch.cancel();
+        self.aim = aim;
+    }
+
     fn pen(&mut self, sample: PenSample) -> Result<(), InputError> {
         self.pen.send(sample)
     }
@@ -53,7 +62,8 @@ impl InputBackend for WindowsBackend {
     }
 
     fn touch(&mut self, contacts: &[Contact]) -> Result<(), InputError> {
-        self.touch.send(contacts, touch::Device::new)
+        let aim = self.aim.ok_or(InputError::Rejected)?;
+        self.touch.send(contacts, || touch::Device::new(aim))
     }
 
     fn touch_cancel(&mut self) {
@@ -67,14 +77,20 @@ pub fn screen_size() -> (i32, i32) {
     unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
 }
 
-fn main_screen() -> RECT {
-    let (width, height) = screen_size();
-    RECT {
-        left: 0,
-        top: 0,
-        right: width,
-        bottom: height,
-    }
+/// The main screen, unless Windows has none to tell of.
+pub fn main_aim() -> Option<Aim> {
+    let (width @ 1.., height @ 1..) = screen_size() else {
+        return None;
+    };
+    Some(Aim {
+        screen: Area {
+            x: 0,
+            y: 0,
+            width: width as u32,
+            height: height as u32,
+        },
+        origin: desktop_origin(),
+    })
 }
 
 /// The top left corner of the desktop all screens make up, counted from that of
@@ -89,16 +105,17 @@ fn desktop_origin() -> (i32, i32) {
     }
 }
 
-/// A place on `screen`, 0 to 65535 across and down it, as an injected pointer
-/// takes it: in pixels from `origin`, the corner of the whole desktop.
-fn pixel_at(x: u16, y: u16, screen: RECT, origin: (i32, i32)) -> POINT {
-    let along = |at: u16, from: i32, to: i32| {
-        let last = f64::from(to - from - 1);
+/// A place on the screen of `aim`, 0 to 65535 across and down it, as an
+/// injected pointer takes it: in pixels from the corner of the whole desktop.
+fn pixel_at(x: u16, y: u16, aim: Aim) -> POINT {
+    let along = |at: u16, from: i32, length: u32| {
+        let last = f64::from(length.saturating_sub(1));
         from + (f64::from(at) / f64::from(u16::MAX) * last).round() as i32
     };
+    let Aim { screen, origin } = aim;
     POINT {
-        x: along(x, screen.left, screen.right) - origin.0,
-        y: along(y, screen.top, screen.bottom) - origin.1,
+        x: along(x, screen.x, screen.width) - origin.0,
+        y: along(y, screen.y, screen.height) - origin.1,
     }
 }
 
@@ -329,6 +346,7 @@ fn key_code(key: Key) -> Code {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::MAIN;
 
     fn mouse(input: INPUT) -> (i32, i32, i32, MOUSE_EVENT_FLAGS) {
         assert_eq!(input.r#type, INPUT_MOUSE);
@@ -344,16 +362,8 @@ mod tests {
         (ki.wVk.0, ki.wScan, ki.dwFlags)
     }
 
-    /// 1920 by 1080.
-    const MAIN: RECT = RECT {
-        left: 0,
-        top: 0,
-        right: 1920,
-        bottom: 1080,
-    };
-
     fn at(x: u16, y: u16, origin: (i32, i32)) -> (i32, i32) {
-        let point = pixel_at(x, y, MAIN, origin);
+        let point = pixel_at(x, y, Aim { origin, ..MAIN });
         (point.x, point.y)
     }
 
@@ -371,16 +381,37 @@ mod tests {
         assert_eq!(at(u16::MAX, u16::MAX, (-1280, -200)), (3199, 1279));
     }
 
+    /// The first pixel of the screen, the one right of it, the one below it and
+    /// the last.
+    fn corners(x: i32, y: i32, width: u32, height: u32, origin: (i32, i32)) -> [(i32, i32); 4] {
+        let screen = Area {
+            x,
+            y,
+            width,
+            height,
+        };
+        [(0, 0), (u16::MAX, 0), (0, u16::MAX), (u16::MAX, u16::MAX)].map(|(x, y)| {
+            let point = pixel_at(x, y, Aim { screen, origin });
+            (point.x, point.y)
+        })
+    }
+
+    #[test]
+    fn an_extra_monitor_on_either_side_is_reached_to_its_corners() {
+        assert_eq!(
+            corners(1920, 0, 1440, 1080, (0, 0)),
+            [(1920, 0), (3359, 0), (1920, 1079), (3359, 1079)]
+        );
+        // On the left its places are negative, and the desktop starts there.
+        assert_eq!(
+            corners(-1440, 0, 1440, 1080, (-1440, 0)),
+            [(0, 0), (1439, 0), (0, 1079), (1439, 1079)]
+        );
+    }
+
     #[test]
     fn a_screen_away_from_the_corner_of_the_desktop_keeps_its_place() {
-        let right = RECT {
-            left: 1920,
-            top: 100,
-            right: 3200,
-            bottom: 900,
-        };
-        let point = pixel_at(0, u16::MAX, right, (-1280, 0));
-        assert_eq!((point.x, point.y), (3200, 899));
+        assert_eq!(corners(1920, 100, 1280, 800, (-1280, 0))[2], (3200, 899));
     }
 
     #[test]

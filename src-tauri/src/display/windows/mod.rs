@@ -5,6 +5,8 @@
 mod config;
 mod devices;
 mod install;
+#[cfg(test)]
+mod landing;
 mod monitors;
 mod watch;
 

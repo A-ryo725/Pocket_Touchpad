@@ -4,6 +4,20 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use crate::display::Area;
+use crate::input::Aim;
+
+/// A screen of 1920 by 1080 that is the whole desktop.
+pub const MAIN: Aim = Aim {
+    screen: Area {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1080,
+    },
+    origin: (0, 0),
+};
+
 /// A fresh directory removed on drop.
 pub struct TempDir(pub PathBuf);
 

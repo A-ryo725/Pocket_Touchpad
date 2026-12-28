@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use pocketpad_lib::config::{BarPosition, Mode, PalmRejection, Settings};
 use pocketpad_lib::input::{
-    Contact, InputBackend, InputEngine, InputError, Key, MouseButton, PenPhase, PenSample,
+    Aim, Contact, InputBackend, InputEngine, InputError, Key, MouseButton, PenPhase, PenSample,
     TouchPhase, MAX_TOUCHES,
 };
 use pocketpad_lib::network::candidates;
@@ -102,6 +102,8 @@ impl InputBackend for Printer {
         line(format_args!("zoom {delta}"));
         Ok(())
     }
+
+    fn aim(&mut self, _: Option<Aim>) {}
 
     fn pen(&mut self, s: PenSample) -> Result<(), InputError> {
         if s.phase == PenPhase::Contact {

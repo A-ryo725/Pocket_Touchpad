@@ -1,5 +1,5 @@
-//! The main screen as H.264: captured by DXGI, converted by the GPU and encoded
-//! by Media Foundation.
+//! A screen as H.264: captured by DXGI, converted by the GPU and encoded by
+//! Media Foundation.
 
 mod capture;
 mod convert;
@@ -101,7 +101,7 @@ fn film(
     software: bool,
     trouble: &mut Trouble,
 ) -> Result<(), Failure> {
-    let (gpu, screen) = Gpu::of_main_screen().map_err(Failure::Capture)?;
+    let (gpu, screen) = Gpu::of_screen(wanted.screen()).map_err(Failure::Capture)?;
     let mut capture = Capture::new(&gpu, &screen).map_err(Failure::Capture)?;
     let mut ready: Option<(Converter, Encoder)> = None;
     let mut pace = Pace::new(Tuning::default());
@@ -147,28 +147,59 @@ fn film(
     Ok(())
 }
 
+/// The first picture made of what is `wanted`, and how the filming ended.
+#[cfg(test)]
+fn first_picture(wanted: Wanted) -> (Option<Picture>, Result<(), String>) {
+    let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
+    let wanted = Arc::new(wanted);
+    let asked = wanted.clone();
+    let filming = std::thread::spawn(move || source()(&asked, &Pictures(sender)));
+    let picture = receiver.blocking_recv();
+    wanted
+        .stop
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    drop(receiver);
+    (picture, filming.join().unwrap())
+}
+
+/// For the test on CI that has a second screen: films the one called `name` as
+/// for a tablet, and gives the size of what is captured of it.
+#[cfg(test)]
+pub(crate) fn filmed(name: &str) -> (u32, u32) {
+    let (picture, result) = first_picture(Wanted {
+        screen: Some(name.into()),
+        ..Wanted::default()
+    });
+    let bytes = picture.map(|picture| picture.data.len());
+    println!("filmed {name}: {bytes:?} bytes, {result:?}");
+    assert!(bytes.is_some_and(|bytes| bytes > 0), "{result:?}");
+
+    begin();
+    let (gpu, screen) = Gpu::of_screen(Some(name)).unwrap();
+    let mut capture = Capture::new(&gpu, &screen).unwrap();
+    for _ in 0..50 {
+        capture.next(Duration::from_millis(100)).unwrap();
+        if let Some(surface) = &capture.surface {
+            let mut desc = Default::default();
+            // SAFETY: the pointer outlives the call.
+            unsafe { surface.GetDesc(&mut desc) };
+            // SAFETY: pairs with `begin`.
+            unsafe { timeEndPeriod(1) };
+            return (desc.Width, desc.Height);
+        }
+    }
+    panic!("nothing was captured of {name}");
+}
+
 #[cfg(test)]
 mod tests {
-    use std::thread;
-
-    use tokio::sync::mpsc;
-
     use super::*;
 
     /// A machine without a screen has to say so instead.
     #[test]
     fn the_screen_of_this_machine_is_filmed_or_a_reason_given() {
         assert!(available());
-        let (sender, mut receiver) = mpsc::channel(1);
-        let wanted = Arc::new(Wanted::default());
-        let asked = wanted.clone();
-        let filming = thread::spawn(move || source()(&asked, &Pictures(sender)));
-        let picture = receiver.blocking_recv();
-        wanted
-            .stop
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        drop(receiver);
-        let result = filming.join().unwrap();
+        let (picture, result) = first_picture(Wanted::default());
         println!(
             "{:?} bytes, {result:?}",
             picture.as_ref().map(|p| p.data.len())

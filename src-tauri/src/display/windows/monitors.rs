@@ -172,10 +172,11 @@ mod tests {
         SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     };
 
-    use super::super::install;
+    use super::super::{install, landing};
     use super::*;
     use crate::display::driver::MARKER;
     use crate::display::{place, Area, Display, News, Rate, GONE_AFTER};
+    use crate::input::{main_aim, Aim};
 
     /// The screens of the machine as they were before a test.
     fn begin(expected: Driver) -> Vec<Active> {
@@ -248,6 +249,22 @@ mod tests {
         }
     }
 
+    /// The extra monitor can be filmed by its name, and a finger or a pen aimed
+    /// at it arrives there.
+    fn filmed_and_touched(desktop: &Desktop) {
+        let layout = looked(desktop).layout;
+        let extra = layout.extra.expect("an extra monitor");
+        let size = (extra.area.width, extra.area.height);
+        let main = (layout.main.width, layout.main.height);
+        assert_ne!(size, main, "the sizes are what tell the screens apart");
+        let name = extra.name.expect("a name");
+        assert_eq!(crate::screen::filmed(&name), size);
+        landing::lands(Aim {
+            screen: extra.area,
+            origin: layout.origin,
+        });
+    }
+
     #[test]
     #[ignore = "needs the installed driver and changes the screens: CI only"]
     fn the_monitor_comes_and_goes() {
@@ -286,6 +303,12 @@ mod tests {
         eventually("no word of a change", || words.load(Ordering::SeqCst) > 0);
         println!("words of a change: {}", words.load(Ordering::SeqCst));
 
+        // Right of the main screen, where it goes by itself.
+        desktop.attach(SIZES[0], None).unwrap();
+        filmed_and_touched(&desktop);
+        desktop.detach().unwrap();
+        gone(&before);
+
         // Left of the main screen, where the user may have it.
         let shown = desktop.attach(SIZES[0], Some((-1440, 0))).unwrap();
         println!("on the left: {shown:?}");
@@ -298,6 +321,11 @@ mod tests {
         assert_eq!(shown.area, left);
         assert_eq!(looked(&desktop).layout.origin, (-1440, 0));
         others_stayed(&before);
+        filmed_and_touched(&desktop);
+        // The main screen no longer starts where the desktop does.
+        let aim = main_aim().expect("a main screen");
+        assert_eq!(aim.origin, (-1440, 0));
+        landing::lands(aim);
         desktop.detach().unwrap();
         gone(&before);
 

@@ -8,7 +8,7 @@ use tokio::sync::{watch, Notify};
 use tokio::time::sleep;
 
 use crate::config::Settings;
-use crate::input::{screen_aspect, InputEngine, Navigation, Said};
+use crate::input::{main_aim, screen_aspect, Aim, InputEngine, Navigation, Said};
 use crate::network::{generate_token, token_matches};
 use crate::protocol::{self, ClientEvent};
 use crate::screen::{platform_source, Source};
@@ -299,11 +299,12 @@ impl Hub {
 
     pub fn update_settings(&self, settings: Settings) {
         let settings = settings.sanitized();
-        // Built before locking, as input waits for the lock.
-        let aspect = screen_aspect();
+        // Asked and built before locking, as input waits for the lock.
+        let (aspect, aim) = (screen_aspect(), main_aim());
         let mut json = [false, true].map(|paused| settings.client_config_json(paused, aspect));
         self.update(|state| {
             state.engine.apply_settings(&settings);
+            state.engine.aim(aim);
             if let Some(phone) = &state.phone {
                 phone.send(std::mem::take(&mut json[usize::from(state.paused)]));
             }
@@ -319,14 +320,17 @@ impl Hub {
     /// While paused, whatever is held has been let go of and input is dropped;
     /// the phone stays connected and is told.
     pub fn set_paused(&self, paused: bool) {
-        self.update(|state| self.pause(state, paused));
+        // Asked before locking, as input waits for the lock.
+        let screen = (screen_aspect(), main_aim());
+        self.update(|state| self.pause(state, paused, screen));
     }
 
     pub fn toggle_pause(&self) {
-        self.update(|state| self.pause(state, !state.paused));
+        let screen = (screen_aspect(), main_aim());
+        self.update(|state| self.pause(state, !state.paused, screen));
     }
 
-    fn pause(&self, state: &mut State, paused: bool) {
+    fn pause(&self, state: &mut State, paused: bool, (aspect, aim): (f64, Option<Aim>)) {
         if state.paused == paused {
             return;
         }
@@ -335,8 +339,9 @@ impl Hub {
             // What the OS will not take now is retried like any failed release.
             state.engine.release_all();
         }
+        state.engine.aim(aim);
         if let Some(phone) = &state.phone {
-            phone.send(state.settings.client_config_json(paused, screen_aspect()));
+            phone.send(state.settings.client_config_json(paused, aspect));
         }
         self.show_screen(state);
         self.publish(state);
@@ -402,12 +407,12 @@ impl Hub {
 
     /// Takes the slot, replacing an earlier connection of the same phone.
     pub(super) fn claim(self: &Arc<Self>, token: &str, client: &str) -> Result<Claim, Refusal> {
+        let (aspect, aim) = (screen_aspect(), main_aim());
         self.update(|state| {
             state.check(token, client)?;
             let session = state.engine.begin_session();
-            let json = state
-                .settings
-                .client_config_json(state.paused, screen_aspect());
+            state.engine.aim(aim);
+            let json = state.settings.client_config_json(state.paused, aspect);
             let (config, receiver) = watch::channel(json);
             let (screen, shown) = watch::channel(false);
             state.phone = Some(Phone {
@@ -575,7 +580,7 @@ mod tests {
     use super::*;
     use crate::config::Mode;
     use crate::input::{
-        Contact, InputBackend, InputError, Key, MouseButton, Navigation, PenSample,
+        Aim, Contact, InputBackend, InputError, Key, MouseButton, Navigation, PenSample,
     };
     use crate::protocol::{ButtonState, TouchPhase, TouchSample};
 
@@ -612,6 +617,7 @@ mod tests {
         fn zoom(&mut self, _: i32) -> Result<(), InputError> {
             Ok(())
         }
+        fn aim(&mut self, _: Option<Aim>) {}
         fn pen(&mut self, _: PenSample) -> Result<(), InputError> {
             Ok(())
         }
@@ -713,6 +719,29 @@ mod tests {
         drop(old);
         drop(new);
         assert_eq!(recorded(&calls), [true, false]);
+    }
+
+    #[test]
+    fn settings_that_keep_the_screen_keep_the_fingers() {
+        let (hub, calls) = hub();
+        let monitor = Settings {
+            mode: Mode::Monitor,
+            ..Settings::default()
+        };
+        hub.update_settings(monitor.clone());
+        let claim = hub.claim(&hub.token(), "a").ok().unwrap();
+        let finger = ClientEvent::Touch(TouchSample {
+            id: 0,
+            phase: TouchPhase::Down,
+            x: 1,
+            y: 2,
+        });
+        hub.handle(claim.session, finger);
+        hub.update_settings(Settings {
+            pointer_speed: 2.0,
+            ..monitor
+        });
+        assert_eq!(recorded(&calls), [true]);
     }
 
     #[test]

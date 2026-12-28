@@ -92,7 +92,7 @@ impl Show {
                 self.due = None;
                 self.started = Some(Instant::now());
                 self.id = self.id.wrapping_add(1);
-                self.current = Some(Mirror::start(self.tablet, self.hub.screen_source()));
+                self.current = Some(Mirror::start(self.tablet, self.hub.screen_source(), None));
             } else {
                 pending::<()>().await;
             }

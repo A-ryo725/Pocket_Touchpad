@@ -2,6 +2,7 @@
 //! Needs Windows 10 1809 or later.
 
 use ::windows::core::Result;
+use ::windows::Win32::Foundation::E_UNEXPECTED;
 use ::windows::Win32::UI::Controls::{
     CreateSyntheticPointerDevice, DestroySyntheticPointerDevice, HSYNTHETICPOINTERDEVICE,
     POINTER_FEEDBACK_NONE, POINTER_TYPE_INFO, POINTER_TYPE_INFO_0,
@@ -12,8 +13,8 @@ use ::windows::Win32::UI::Input::Pointer::{
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{PEN_MASK_PRESSURE, PT_PEN};
 
-use super::{desktop_origin, main_screen, pixel_at};
-use crate::input::{InputError, PenPhase, PenSample};
+use super::pixel_at;
+use crate::input::{Aim, InputError, PenPhase, PenSample};
 
 /// Made with the first sample, as few people have a pen.
 #[derive(Default)]
@@ -21,9 +22,16 @@ pub struct Pen {
     device: Option<Device>,
     /// What Windows was last told, unless the pen has left.
     last: Option<PenSample>,
+    /// The screen it is on.
+    aim: Option<Aim>,
 }
 
 impl Pen {
+    /// To be told only while the pen is not there.
+    pub fn aim(&mut self, aim: Option<Aim>) {
+        self.aim = aim;
+    }
+
     /// After an error the pen has left.
     pub fn send(&mut self, sample: PenSample) -> std::result::Result<(), InputError> {
         self.go_to(sample).map_err(|_| {
@@ -45,13 +53,17 @@ impl Pen {
     }
 
     fn go_to(&mut self, sample: PenSample) -> Result<()> {
+        // Without a screen there is no pen to move.
+        let Some(aim) = self.aim else {
+            return Err(E_UNEXPECTED.into());
+        };
         let before = self.last.map_or(PenPhase::Leave, |last| last.phase);
         let device = match &self.device {
             Some(device) => device,
             None => self.device.insert(Device::new()?),
         };
         for &flags in steps(before, sample.phase) {
-            device.inject(sample, flags)?;
+            device.inject(sample, flags, aim)?;
         }
         self.last = (sample.phase != PenPhase::Leave).then_some(sample);
         Ok(())
@@ -75,12 +87,12 @@ impl Device {
         unsafe { CreateSyntheticPointerDevice(PT_PEN, 1, POINTER_FEEDBACK_NONE) }.map(Self)
     }
 
-    fn inject(&self, sample: PenSample, flags: POINTER_FLAGS) -> Result<()> {
+    fn inject(&self, sample: PenSample, flags: POINTER_FLAGS, aim: Aim) -> Result<()> {
         let pen = POINTER_PEN_INFO {
             pointerInfo: POINTER_INFO {
                 pointerType: PT_PEN,
                 pointerFlags: flags,
-                ptPixelLocation: pixel_at(sample.x, sample.y, main_screen(), desktop_origin()),
+                ptPixelLocation: pixel_at(sample.x, sample.y, aim),
                 ..Default::default()
             },
             penMask: PEN_MASK_PRESSURE,
