@@ -240,7 +240,9 @@ fn remember(state: &mut State) -> Option<(i32, i32)> {
     state.monitor.as_ref()?;
     let extra = state.layout.as_ref()?.extra.as_ref()?;
     let at = (extra.area.x, extra.area.y);
-    if state.settings.monitor_at == Some(at) {
+    // (0, 0) is only ever the main screen's, which is no place to put it back
+    // beside the others.
+    if at == (0, 0) || state.settings.monitor_at == Some(at) {
         return None;
     }
     state.settings.monitor_at = Some(at);
@@ -1783,6 +1785,29 @@ mod tests {
         desk.change(|table| table.extra = None);
         eventually("not aimed at", || {
             aimed_last(&recorder) == Some(Heard::Aim(None))
+        });
+        assert_eq!(hub.settings().monitor_at, Some((-1440, 0)));
+        assert_eq!(told().len(), 2);
+    }
+
+    #[test]
+    fn its_place_is_not_remembered_while_it_is_the_main_screen() {
+        let (hub, _recorder, desk) = widening(LONG);
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let seen = told.clone();
+        hub.on_monitor_moved(move |at| seen.lock().unwrap().push(at));
+        let told = move || told.lock().unwrap().clone();
+        let _claim = tablet(&hub);
+        eventually("remembered", || told() == [(1920, 0)]);
+        desk.change(|table| table.extra = Some(extra_at(-1440, 0)));
+        eventually("moved", || told() == [(1920, 0), (-1440, 0)]);
+
+        // Made the main one, or left alone as the owner's monitor sleeps: the
+        // corner of the desktop is not a place beside the others.
+        desk.change(|table| table.extra = Some(extra_at(0, 0)));
+        eventually("there", || {
+            let layout = hub.lock().layout.clone();
+            layout.is_some_and(|layout| layout.extra == Some(extra_at(0, 0)))
         });
         assert_eq!(hub.settings().monitor_at, Some((-1440, 0)));
         assert_eq!(told().len(), 2);
