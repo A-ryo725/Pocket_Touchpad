@@ -24,6 +24,8 @@ const SCREENS_CHANGED: &str = "ドライバは入りましたが、ほかの画�
                                Windowsの設定の「ディスプレイ」で確かめてください。";
 const REMOVED: &str = "ドライバを削除しました。";
 const TIDIED: &str = "途中の分を片付けました。";
+const TIDY_AFTER_RESTART: &str = "PCを再起動してから、もう一度片付けてください。";
+const REMOVE_AFTER_RESTART: &str = "PCを再起動してから、もう一度削除してください。";
 
 /// The driver of the extra monitor, as the OS has it. Every call blocks, the
 /// last two while Windows asks the user.
@@ -421,7 +423,13 @@ impl Controller {
         let done = done.and_then(|ended| match ended {
             Ok(Installed::Done) if before == Driver::Unfinished => Ok((false, Some(TIDIED))),
             Ok(Installed::Done) => Ok((false, Some(REMOVED))),
-            Ok(Installed::Restart) => Ok((true, None)),
+            // Gone by what is there now: a restart finishes it. What is still
+            // there it does not take out, so that has to be asked for again.
+            Ok(Installed::Restart) => Ok(match driver {
+                Driver::Unfinished => (false, Some(TIDY_AFTER_RESTART)),
+                Driver::Ours => (false, Some(REMOVE_AFTER_RESTART)),
+                Driver::None | Driver::Other | Driver::Unsupported => (true, None),
+            }),
             Err(problem) => Err(problem.text()),
         });
         // Nothing was taken out, so the use is as it was again.
@@ -1727,8 +1735,29 @@ mod tests {
 
     #[test]
     fn what_a_removal_comes_to() {
+        // A restart finishes nothing of ours that is still there: it has to be
+        // taken out again after it.
+        let left = "PCを再起動してから、もう一度片付けてください。";
+        let kept = "PCを再起動してから、もう一度削除してください。";
+        let again = |why: &str| Some(why.to_string());
         for (ends, driver, result, message, restart) in [
-            (Ok(Installed::Restart), Driver::Unfinished, true, None, true),
+            (
+                Ok(Installed::Restart),
+                Driver::Unfinished,
+                true,
+                again(left),
+                false,
+            ),
+            (
+                Ok(Installed::Restart),
+                Driver::Ours,
+                true,
+                again(kept),
+                false,
+            ),
+            // A device that waits only for the restart can still be listed.
+            (Ok(Installed::Restart), Driver::Other, true, None, true),
+            (Ok(Installed::Restart), Driver::None, true, None, true),
             (
                 Err(Problem::Screens),
                 Driver::None,
