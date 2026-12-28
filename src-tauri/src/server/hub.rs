@@ -303,8 +303,10 @@ impl Hub {
         let (aspect, aim) = (screen_aspect(), main_aim());
         let mut json = [false, true].map(|paused| settings.client_config_json(paused, aspect));
         self.update(|state| {
-            state.engine.apply_settings(&settings);
+            // Aimed before anything is let go of, here and below: a pen must
+            // not be lifted on a screen that has moved.
             state.engine.aim(aim);
+            state.engine.apply_settings(&settings);
             if let Some(phone) = &state.phone {
                 phone.send(std::mem::take(&mut json[usize::from(state.paused)]));
             }
@@ -335,11 +337,11 @@ impl Hub {
             return;
         }
         state.paused = paused;
+        state.engine.aim(aim);
         if paused {
             // What the OS will not take now is retried like any failed release.
             state.engine.release_all();
         }
-        state.engine.aim(aim);
         if let Some(phone) = &state.phone {
             phone.send(state.settings.client_config_json(paused, aspect));
         }
@@ -410,8 +412,8 @@ impl Hub {
         let (aspect, aim) = (screen_aspect(), main_aim());
         self.update(|state| {
             state.check(token, client)?;
-            let session = state.engine.begin_session();
             state.engine.aim(aim);
+            let session = state.engine.begin_session();
             let json = state.settings.client_config_json(state.paused, aspect);
             let (config, receiver) = watch::channel(json);
             let (screen, shown) = watch::channel(false);
@@ -580,15 +582,24 @@ mod tests {
     use super::*;
     use crate::config::Mode;
     use crate::input::{
-        Aim, Contact, InputBackend, InputError, Key, MouseButton, Navigation, PenSample,
+        Aim, Contact, InputBackend, InputError, Key, MouseButton, Navigation, PenPhase, PenSample,
     };
     use crate::protocol::{ButtonState, TouchPhase, TouchSample};
 
+    #[derive(Clone, Default)]
     struct Recorder {
         /// Button states, including the refused ones.
         calls: Arc<Mutex<Vec<bool>>>,
         /// This many releases are refused.
         refusals: Arc<AtomicU32>,
+        /// What it heard of the screen and of the pen leaving it.
+        screen: Arc<Mutex<Vec<Heard>>>,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Heard {
+        Aim(Option<Aim>),
+        PenLeave,
     }
 
     impl InputBackend for Recorder {
@@ -617,11 +628,15 @@ mod tests {
         fn zoom(&mut self, _: i32) -> Result<(), InputError> {
             Ok(())
         }
-        fn aim(&mut self, _: Option<Aim>) {}
+        fn aim(&mut self, aim: Option<Aim>) {
+            self.screen.lock().unwrap().push(Heard::Aim(aim));
+        }
         fn pen(&mut self, _: PenSample) -> Result<(), InputError> {
             Ok(())
         }
-        fn pen_leave(&mut self) {}
+        fn pen_leave(&mut self) {
+            self.screen.lock().unwrap().push(Heard::PenLeave);
+        }
         /// A touch counts as a press, and cancelling as a release.
         fn touch(&mut self, _: &[Contact]) -> Result<(), InputError> {
             self.calls.lock().unwrap().push(true);
@@ -643,19 +658,19 @@ mod tests {
     }
 
     fn refusing_hub() -> (Arc<Hub>, Arc<Mutex<Vec<bool>>>, Arc<AtomicU32>) {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let refusals = Arc::new(AtomicU32::new(0));
-        let recorder = Recorder {
-            calls: calls.clone(),
-            refusals: refusals.clone(),
-        };
-        let engine = InputEngine::new(Box::new(recorder), &Settings::default());
+        let (hub, recorder) = recorded_hub();
+        (hub, recorder.calls, recorder.refusals)
+    }
+
+    fn recorded_hub() -> (Arc<Hub>, Recorder) {
+        let recorder = Recorder::default();
+        let engine = InputEngine::new(Box::new(recorder.clone()), &Settings::default());
         let timing = Timing {
             release_retry: Duration::from_millis(1),
             ..Timing::default()
         };
         let hub = Hub::with_timing(engine, Settings::default(), timing);
-        (hub, calls, refusals)
+        (hub, recorder)
     }
 
     /// A copy, so a failing assert does not poison the recorder.
@@ -742,6 +757,44 @@ mod tests {
             ..monitor
         });
         assert_eq!(recorded(&calls), [true]);
+    }
+
+    #[test]
+    fn the_engine_is_aimed_at_the_main_screen_when_a_phone_claims_the_slot() {
+        let (hub, recorder) = recorded_hub();
+        let _claim = hub.claim(&hub.token(), "a").ok().unwrap();
+        let aimed = [Heard::Aim(main_aim())];
+        assert_eq!(*recorder.screen.lock().unwrap(), aimed);
+        // The same screen again, which the backend is not told of.
+        hub.update_settings(Settings::default());
+        hub.toggle_pause();
+        assert_eq!(*recorder.screen.lock().unwrap(), aimed);
+    }
+
+    #[test]
+    fn a_pause_that_finds_another_screen_takes_the_pen_away_without_lifting_it() {
+        let (hub, recorder) = recorded_hub();
+        hub.update_settings(Settings {
+            mode: Mode::Pen,
+            ..Settings::default()
+        });
+        let claim = hub.claim(&hub.token(), "a").ok().unwrap();
+        let drawing = PenSample {
+            phase: PenPhase::Contact,
+            x: 1,
+            y: 2,
+            pressure: 3,
+        };
+        hub.handle(claim.session, ClientEvent::Pen(drawing));
+        recorder.screen.lock().unwrap().clear();
+
+        let moved = main_aim().map(|aim| Aim {
+            origin: (aim.origin.0 - 1440, aim.origin.1),
+            ..aim
+        });
+        hub.update(|state| hub.pause(state, true, (1.6, moved)));
+        // A lift would have gone to where the screen no longer is.
+        assert_eq!(*recorder.screen.lock().unwrap(), [Heard::Aim(moved)]);
     }
 
     #[test]

@@ -68,7 +68,8 @@ pub trait InputBackend: Send {
     /// come between; after `Partial` it may still be down.
     fn zoom(&mut self, delta: i32) -> Result<(), InputError>;
     /// Where `pen` and `touch` go from now on; with `None` neither is called.
-    /// Only told while no pen and no finger is there.
+    /// Only told while no finger is there. A pen that is there goes with the
+    /// old screen, without being lifted.
     fn aim(&mut self, aim: Option<Aim>);
     /// A pen over or on the screen aimed at, never `PenPhase::Leave`. After an
     /// error it has left.

@@ -47,14 +47,16 @@ impl InputBackend for WindowsBackend {
     }
 
     fn aim(&mut self, aim: Option<Aim>) {
-        self.pen.aim(aim);
-        // A touch device is made for one screen: the next finger gets another.
+        // Each device is for one screen, and destroying it ends what it holds
+        // as cancelled, where it is.
+        self.pen.cancel();
         self.touch.cancel();
         self.aim = aim;
     }
 
     fn pen(&mut self, sample: PenSample) -> Result<(), InputError> {
-        self.pen.send(sample)
+        let aim = self.aim.ok_or(InputError::Rejected)?;
+        self.pen.send(sample, aim)
     }
 
     fn pen_leave(&mut self) {
