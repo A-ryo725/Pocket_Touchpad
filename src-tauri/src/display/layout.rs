@@ -1,6 +1,7 @@
 //! Sizes and places of screens, and whether they are still set as they were.
 
 use std::fmt;
+use std::time::{Duration, Instant};
 
 use super::{Area, Layout, Shown, Size};
 
@@ -187,13 +188,18 @@ pub fn retried<T, E>(mut read: impl FnMut() -> Result<T, E>, wait: impl FnOnce()
     })
 }
 
+/// After this a widening that did not help is tried again all the same: a
+/// monitor switched off and on between two tries looks as it did.
+const WIDEN_AGAIN_AFTER: Duration = Duration::from_secs(5 * 60);
+
 /// Whether to have Windows widen the desktop where virtual screens are all that
 /// is on it, going by what came of the tries before. The monitors are named by
 /// their device paths, in the same order each time.
 #[derive(Default)]
 pub struct Widening {
-    /// What was plugged in when a try that Windows took did not help.
-    unhelped: Option<Vec<String>>,
+    /// What was plugged in when a try that Windows took did not help, and when
+    /// that was.
+    unhelped: Option<(Vec<String>, Instant)>,
 }
 
 impl Widening {
@@ -202,15 +208,19 @@ impl Widening {
     }
 
     /// Whether to try, with these monitors of the owner's `plugged` in: only
-    /// with one to widen to, and not with the same ones as when that did not
-    /// help, as every try moves the screens about. With none plugged in that
-    /// is forgotten, as one that comes back may well be helped.
-    pub fn may_try(&mut self, plugged: &[String]) -> bool {
+    /// with one to widen to, and for `WIDEN_AGAIN_AFTER` not with the same ones
+    /// as when that did not help, as every try moves the screens about. With
+    /// none plugged in that is forgotten, as one that comes back may well be
+    /// helped.
+    pub fn may_try(&mut self, plugged: &[String], now: Instant) -> bool {
         if plugged.is_empty() {
             self.forget();
             return false;
         }
-        self.unhelped.as_deref() != Some(plugged)
+        !self
+            .unhelped
+            .as_ref()
+            .is_some_and(|(then, at)| then == plugged && now < *at + WIDEN_AGAIN_AFTER)
     }
 
     /// What came of a try: whether Windows took the call, and whether a screen
@@ -218,11 +228,11 @@ impl Widening {
     ///
     /// A refused call has moved nothing and may be taken later, so only a call
     /// that was taken and did not help is remembered.
-    pub fn tried(&mut self, plugged: Vec<String>, taken: bool, helped: bool) {
+    pub fn tried(&mut self, plugged: Vec<String>, taken: bool, helped: bool, now: Instant) {
         if helped {
             self.forget();
         } else if taken {
-            self.unhelped = Some(plugged);
+            self.unhelped = Some((plugged, now));
         }
     }
 
@@ -465,6 +475,7 @@ impl<M: Copy> Kept<M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     fn size(width: u32, height: u32) -> Size {
         Size { width, height }
@@ -854,38 +865,54 @@ mod tests {
     }
 
     /// Tried with `a` plugged in, and Windows took the call or not.
-    fn tried_in_vain(taken: bool) -> (Widening, Vec<String>) {
+    fn tried_in_vain(taken: bool, now: Instant) -> (Widening, Vec<String>) {
         let (mut widening, one) = (Widening::new(), monitors(&["a"]));
-        assert!(!widening.may_try(&[]), "nothing to widen it to");
-        assert!(widening.may_try(&one));
-        widening.tried(one.clone(), taken, false);
+        assert!(!widening.may_try(&[], now), "nothing to widen it to");
+        assert!(widening.may_try(&one, now));
+        widening.tried(one.clone(), taken, false, now);
         (widening, one)
     }
 
     #[test]
     fn a_widening_that_was_refused_is_tried_again() {
-        let (mut widening, one) = tried_in_vain(false);
-        assert!(widening.may_try(&one));
+        let now = Instant::now();
+        let (mut widening, one) = tried_in_vain(false, now);
+        assert!(widening.may_try(&one, now));
     }
 
     #[test]
     fn a_widening_that_did_not_help_is_not_repeated() {
-        let (mut widening, one) = tried_in_vain(true);
-        assert!(!widening.may_try(&one));
-        assert!(!widening.may_try(&one));
+        let now = Instant::now();
+        let (mut widening, one) = tried_in_vain(true, now);
+        assert!(!widening.may_try(&one, now));
+        assert!(!widening.may_try(&one, now));
         // Other monitors are another matter.
-        assert!(widening.may_try(&monitors(&["a", "b"])));
-        assert!(widening.may_try(&monitors(&["b"])));
-        assert!(!widening.may_try(&one), "asking about others forgot it");
+        assert!(widening.may_try(&monitors(&["a", "b"]), now));
+        assert!(widening.may_try(&monitors(&["b"]), now));
+        assert!(
+            !widening.may_try(&one, now),
+            "asking about others forgot it"
+        );
         // As is the same one after a screen of the owner's has been there.
         widening.forget();
-        assert!(widening.may_try(&one));
+        assert!(widening.may_try(&one, now));
     }
 
     #[test]
     fn a_monitor_that_went_and_came_back_is_tried_again() {
-        let (mut widening, one) = tried_in_vain(true);
-        assert!(!widening.may_try(&[]));
-        assert!(widening.may_try(&one));
+        let now = Instant::now();
+        let (mut widening, one) = tried_in_vain(true, now);
+        assert!(!widening.may_try(&[], now));
+        assert!(widening.may_try(&one, now));
+    }
+
+    #[test]
+    fn a_widening_that_did_not_help_is_tried_again_after_five_minutes() {
+        let now = Instant::now();
+        let (mut widening, one) = tried_in_vain(true, now);
+        // A monitor switched off and on between two tries looks the same.
+        let five_minutes = Duration::from_secs(5 * 60);
+        assert!(!widening.may_try(&one, now + five_minutes - Duration::from_millis(1)));
+        assert!(widening.may_try(&one, now + five_minutes));
     }
 }

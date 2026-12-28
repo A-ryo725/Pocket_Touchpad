@@ -5,7 +5,7 @@ use std::io;
 use std::mem::size_of;
 use std::sync::{Mutex, PoisonError};
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Devices::Display::*;
@@ -595,7 +595,7 @@ fn widening() -> std::sync::MutexGuard<'static, Widening> {
 fn widened() -> Option<(Config, Vec<Active>)> {
     let plugged = plugged().ok()?;
     let mut widening = widening();
-    if !widening.may_try(&plugged) {
+    if !widening.may_try(&plugged, Instant::now()) {
         return None;
     }
     // SAFETY: no arrays go with these flags.
@@ -618,7 +618,7 @@ fn widened() -> Option<(Config, Vec<Active>)> {
     if now.is_none() {
         note(format_args!("画面を広げても、元の画面が戻りません: {code}"));
     }
-    widening.tried(plugged, code == 0, now.is_some());
+    widening.tried(plugged, code == 0, now.is_some(), Instant::now());
     now
 }
 
