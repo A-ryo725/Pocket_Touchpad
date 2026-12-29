@@ -618,7 +618,7 @@ describe('Connection', () => {
     authStatus = 409;
     last().drop();
     await wait(250);
-    expect(statuses.at(-1)).toBe('別のスマホが接続中です');
+    expect(statuses.at(-1)).toBe('別の端末が接続中です');
     await wait(1999);
     expect(authCalls).toHaveLength(1);
     await wait(1);

@@ -593,7 +593,7 @@ async function main(browser, binary, host) {
 
   await step('a second phone is told the PC is in use', async (from) => {
     const other = await openPhone(await newContext(browser), server.url);
-    await other.status('別のスマホが接続中です');
+    await other.status('別の端末が接続中です');
     await other.tap(pad);
     assert.deepEqual(other.sent, []);
     assert.deepEqual(other.received, []);

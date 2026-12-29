@@ -535,7 +535,7 @@ fn tooltip(shown: Shown) -> &'static str {
         Shown { paused: true, .. } => "PocketPad（一時停止中）",
         Shown {
             connected: true, ..
-        } => "PocketPad（スマホ接続中）",
+        } => "PocketPad（接続中）",
         _ => "PocketPad（接続待ち）",
     }
 }
@@ -676,7 +676,7 @@ fn announce(app: &AppHandle, pause: &CheckMenuItem<Wry>, shown: Shown) {
             .notification()
             .builder()
             .title("PocketPad")
-            .body("スマホが接続しました")
+            .body("端末が接続しました")
             .show();
     }
 }
@@ -800,7 +800,7 @@ mod tests {
     fn the_tooltip_says_when_input_is_paused() {
         let tip = |connected, paused| tooltip(Shown { connected, paused });
         assert_eq!(tip(false, false), "PocketPad（接続待ち）");
-        assert_eq!(tip(true, false), "PocketPad（スマホ接続中）");
+        assert_eq!(tip(true, false), "PocketPad（接続中）");
         assert_eq!(tip(false, true), "PocketPad（一時停止中）");
         assert_eq!(tip(true, true), "PocketPad（一時停止中）");
     }

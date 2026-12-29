@@ -70,7 +70,7 @@ function showConnection(state: AppState) {
       : paused
         ? '一時停止中'
         : connected
-          ? 'スマホ接続中'
+          ? '接続中'
           : '接続待ち',
   );
   pause.disabled = false;
@@ -82,7 +82,7 @@ function showConnection(state: AppState) {
     connected
       ? paused
         ? 'スマホの操作はPCに届きません。\n「再開」で元に戻ります。'
-        : '別のスマホをつなぐには、\n「切断してQRを更新」を押します。'
+        : '別の端末をつなぐには、\n「切断してQRを更新」を押します。'
       : url
         ? paused
           ? 'QRコードで接続できますが、\n「再開」まで操作は届きません。'

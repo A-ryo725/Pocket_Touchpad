@@ -47,7 +47,7 @@ it('gives the steps of the design in order', () => {
   expect(rest).toEqual([]);
   expect(reload).toContain('再読み込み');
   expect(rescan).toContain('QRコード');
-  expect(other).toContain('別のスマホ');
+  expect(other).toContain('別の端末');
   // Nothing leads out of the PC.
   expect($('diagnosis').querySelectorAll('a, [href]:not(use)')).toHaveLength(0);
 });

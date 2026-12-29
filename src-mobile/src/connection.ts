@@ -244,7 +244,7 @@ export interface LinkEvents {
 }
 
 const CONNECTING = '接続中…';
-const BUSY = '別のスマホが接続中です';
+const BUSY = '別の端末が接続中です';
 const RESCAN = 'QRコードを読み取り直してください';
 
 export class Connection {

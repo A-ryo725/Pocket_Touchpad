@@ -192,7 +192,7 @@ it('pauses and resumes, and shows which it is', async () => {
   await settle();
   expect(app.paused).toEqual([true, false]);
   app.emit(connected());
-  expect($('status').textContent).toBe('スマホ接続中');
+  expect($('status').textContent).toBe('接続中');
 });
 
 it('says what to read the code with', () => {
