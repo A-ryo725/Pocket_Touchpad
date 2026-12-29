@@ -347,6 +347,12 @@ fn ended_badly(before: &[Heard], after: &[Heard], screen: Area, pen_lifts: bool)
 
 /// A pen and a finger are held at once, and lose their devices one right after
 /// the other, however that comes about. Each has to end.
+///
+/// A frame of the fingers that Windows refuses is not tried: Windows Server 2025
+/// on CI took each wrong-looking one it was given, such as a move of a finger
+/// never put down, or the same finger twice. What follows a refusal is
+/// unit-tested in `input/fingers.rs`, and ends in the same destruction as "the
+/// finger's first".
 #[test]
 #[ignore = "puts a window over the screen and injects input: CI only"]
 fn held_pointers_end_when_their_devices_go() {
@@ -420,55 +426,6 @@ fn held_pointers_end_when_their_devices_go() {
         }
         pump(1500);
         check(what, &before, &HEARD.take(), false);
-    }
-
-    // As when Windows refuses a frame of the fingers and the pen goes at once.
-    // It takes some frames that look wrong, such as a move of a finger never
-    // put down, so these are tried until it refuses one.
-    {
-        let (x, y) = said(aim, place(screen, PT_TOUCH));
-        let contact = |id, phase| Contact { id, x, y, phase };
-        let held = contact(0, TouchPhase::Move);
-        let new = contact(5, TouchPhase::Down);
-        let frames: [(&str, &[Contact]); 4] = [
-            ("the finger twice in one frame", &[held, held]),
-            (
-                "a down of the finger already down",
-                &[contact(0, TouchPhase::Down)],
-            ),
-            (
-                "an up of a finger never put down",
-                &[contact(5, TouchPhase::Up)],
-            ),
-            ("a new finger twice in one frame", &[held, new, new]),
-        ];
-        let refused = frames.iter().any(|&(name, frame)| {
-            let mut backend = WindowsBackend::default();
-            backend.aim(Some(aim));
-            let before = hold(&mut backend, aim, &kinds);
-            let result = backend.touch(frame);
-            backend.drop_pen();
-            println!("the frame: {result:?}, {name}");
-            if result.is_err() {
-                pump(1500);
-                check(
-                    "a refused frame, then the pen",
-                    &before,
-                    &HEARD.take(),
-                    false,
-                );
-            } else {
-                // Nothing is to be left held for the next.
-                backend.drop_touch();
-                pump(1500);
-                HEARD.take();
-            }
-            result.is_err()
-        });
-        if !refused {
-            let names = frames.map(|(name, _)| name).join(", ");
-            wrong.push(format!("Windows refused none of these frames: {names}"));
-        }
     }
 
     assert!(wrong.is_empty(), "{wrong:#?}");
