@@ -50,12 +50,8 @@ export function createStartup(options: StartupOptions) {
         const text = temporary && !on ? '一時フォルダーから起動しているため、オンにできません' : usual;
         if ($(id).textContent !== text) $(id).textContent = text;
       };
-      note(
-        'autostart-state',
-        autostart.checked,
-        blocked ? 'Windows側でオフになっています' : 'サインインすると、QRコードの画面が開きます',
-      );
-      note('start-menu-state', launch.startMenu, 'Winキーを押して「PocketPad」と入力すると開けます');
+      note('autostart-state', autostart.checked, blocked ? 'Windows側でオフになっています' : '');
+      note('start-menu-state', launch.startMenu, '');
     },
   };
 }

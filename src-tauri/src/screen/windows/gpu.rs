@@ -14,8 +14,9 @@ pub struct Gpu {
 }
 
 impl Gpu {
-    /// The one the main screen hangs on: no other can capture it.
-    pub fn of_main_screen() -> Result<(Self, IDXGIOutput1)> {
+    /// The screen called `name`, or the main one, and the device it hangs on: no
+    /// other can capture it.
+    pub fn of_screen(name: Option<&str>) -> Result<(Self, IDXGIOutput1)> {
         // SAFETY: plain COM calls.
         unsafe {
             let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
@@ -27,8 +28,7 @@ impl Gpu {
                     let Ok(output) = adapter.EnumOutputs(j) else {
                         break;
                     };
-                    let at = output.GetDesc()?.DesktopCoordinates;
-                    if (at.left, at.top) == (0, 0) {
+                    if is_asked_for(&output.GetDesc()?, name) {
                         let adapter: IDXGIAdapter = adapter.cast()?;
                         let gpu = Self::on(Some(&adapter), D3D_DRIVER_TYPE_UNKNOWN)?;
                         return Ok((gpu, output.cast()?));
@@ -117,6 +117,26 @@ impl Gpu {
     }
 }
 
+/// Whether `screen` is the one `of_screen` was asked for by `name`.
+fn is_asked_for(screen: &DXGI_OUTPUT_DESC, name: Option<&str>) -> bool {
+    match name {
+        // Its name is what GDI calls it too, ended by a zero.
+        Some(name) => screen
+            .DeviceName
+            .iter()
+            .copied()
+            .take_while(|&unit| unit != 0)
+            .eq(name.encode_utf16()),
+        // The main screen is where the places of the desktop are counted from.
+        None => {
+            (
+                screen.DesktopCoordinates.left,
+                screen.DesktopCoordinates.top,
+            ) == (0, 0)
+        }
+    }
+}
+
 /// Reads NV12 pictures of one size into memory.
 pub struct Reader {
     context: ID3D11DeviceContext,
@@ -164,5 +184,49 @@ impl Reader {
             self.context.Unmap(&self.staging, 0);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use windows::Win32::Foundation::RECT;
+
+    use super::*;
+
+    fn screen(name: &str, left: i32, top: i32) -> DXGI_OUTPUT_DESC {
+        let mut desc = DXGI_OUTPUT_DESC {
+            DesktopCoordinates: RECT {
+                left,
+                top,
+                right: left + 1440,
+                bottom: top + 1080,
+            },
+            ..Default::default()
+        };
+        for (slot, unit) in desc.DeviceName.iter_mut().zip(name.encode_utf16()) {
+            *slot = unit;
+        }
+        desc
+    }
+
+    #[test]
+    fn a_screen_is_found_by_its_whole_name() {
+        let third = screen(r"\\.\DISPLAY3", 1920, 0);
+        assert!(is_asked_for(&third, Some(r"\\.\DISPLAY3")));
+        for other in [r"\\.\DISPLAY1", r"\\.\DISPLAY", r"\\.\DISPLAY30", ""] {
+            assert!(!is_asked_for(&third, Some(other)), "{other}");
+        }
+    }
+
+    #[test]
+    fn without_a_name_it_is_the_screen_the_desktop_is_counted_from() {
+        assert!(is_asked_for(&screen(r"\\.\DISPLAY2", 0, 0), None));
+        assert!(!is_asked_for(&screen(r"\\.\DISPLAY1", -1440, 0), None));
+        assert!(!is_asked_for(&screen(r"\\.\DISPLAY1", 0, 100), None));
+    }
+
+    #[test]
+    fn a_screen_that_is_not_there_is_not_taken_for_the_main_one() {
+        assert!(Gpu::of_screen(Some(r"\\.\DISPLAY99")).is_err());
     }
 }

@@ -1,8 +1,8 @@
 use std::time::{Duration, Instant};
 
 use super::{
-    Contact, InputBackend, InputError, Key, Modifier, MouseButton, PenPhase, PenSample, TargetOs,
-    TouchPhase, TouchSample, MAX_TOUCHES,
+    Aim, Contact, InputBackend, InputError, Key, Modifier, MouseButton, PenPhase, PenSample,
+    TargetOs, TouchPhase, TouchSample, MAX_TOUCHES,
 };
 use crate::config::{Action, Gestures, Mode, Settings, Shortcut};
 use crate::protocol::{ButtonState, ClientEvent, Gesture};
@@ -353,6 +353,17 @@ struct Motion {
     zoomed_at: Option<Instant>,
 }
 
+/// What the phone's pen is doing, as it last said, whatever became of that.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Tip {
+    #[default]
+    Up,
+    Down,
+    /// Down through a change of screen: it is not heard until it has been up,
+    /// or it would press on the new screen by itself.
+    HeldOver,
+}
+
 /// Turns client events into OS input. Only the current session is obeyed.
 pub struct InputEngine {
     device: Device,
@@ -364,6 +375,9 @@ pub struct InputEngine {
     shortcuts: Vec<Shortcut>,
     gestures: Gestures,
     mode: Mode,
+    /// As the backend was last told.
+    aim: Option<Aim>,
+    tip: Tip,
     motion: Motion,
     session: Option<u64>,
     last_session: u64,
@@ -388,12 +402,31 @@ impl InputEngine {
             shortcuts: Vec::new(),
             gestures: Gestures::default(),
             mode: Mode::default(),
+            aim: None,
+            tip: Tip::Up,
             motion: Motion::default(),
             session: None,
             last_session: 0,
         };
         engine.apply_settings(settings);
         engine
+    }
+
+    /// Chooses the screen of the pen and the fingers; without one they are
+    /// dropped. A change takes away those that are there, none of them as a
+    /// lift: a finger or a pen lifted is a click or a drop, and the old place
+    /// may no longer be where it was.
+    pub fn aim(&mut self, aim: Option<Aim>) {
+        if self.aim != aim {
+            self.device.touch_cancel();
+            // The backend takes the pen away itself when told of the change.
+            self.device.pen = None;
+            if self.tip == Tip::Down {
+                self.tip = Tip::HeldOver;
+            }
+            self.aim = aim;
+            self.device.backend.aim(aim);
+        }
     }
 
     pub fn apply_settings(&mut self, settings: &Settings) {
@@ -415,6 +448,8 @@ impl InputEngine {
     pub fn begin_session(&mut self) -> u64 {
         self.release_all();
         self.motion = Motion::default();
+        // A new connection's page knows of no stroke from before.
+        self.tip = Tip::Up;
         self.last_session += 1;
         self.session = Some(self.last_session);
         self.last_session
@@ -462,15 +497,27 @@ impl InputEngine {
         if self.session != Some(session) {
             return None;
         }
+        // Kept up even for what is dropped below, as it may be all that is
+        // said of a lift.
+        if let ClientEvent::Pen(sample) = event {
+            self.tip = match (sample.phase, self.tip) {
+                (PenPhase::Contact, Tip::Up) => Tip::Down,
+                (PenPhase::Contact, held) => held,
+                _ => Tip::Up,
+            };
+        }
         // What this mode has no use for was sent before the phone heard of the
         // mode, and is dropped. Not all that was sent before is caught so: a pen
         // tablet and a second monitor both take a pen, and whatever arrives
         // after a pause that has ended is taken. The phone follows those with a
         // Leave, Cancels and Ups once it hears of the change, lifting what they
         // press.
+        // Without a screen there is nowhere for a pen or a finger to be.
         let wanted = match event {
-            ClientEvent::Pen(_) => self.mode != Mode::Touchpad,
-            ClientEvent::Touch(_) => self.mode == Mode::Monitor,
+            ClientEvent::Pen(_) => {
+                self.mode != Mode::Touchpad && self.aim.is_some() && self.tip != Tip::HeldOver
+            }
+            ClientEvent::Touch(_) => self.mode == Mode::Monitor && self.aim.is_some(),
             ClientEvent::Shortcut { .. } | ClientEvent::Pong { .. } => true,
             _ => self.mode == Mode::Touchpad,
         };
@@ -655,11 +702,13 @@ mod tests {
 
     use super::*;
     use crate::config::{Action, Gestures, Shortcut};
+    use crate::display::Area;
     use crate::input::{
         Contact, InputError, Key, Modifier, MouseButton, PenPhase, PenSample, TargetOs, TouchPhase,
         TouchSample, MAX_TOUCHES,
     };
     use crate::protocol::{ButtonState, Gesture};
+    use crate::testing::MAIN;
 
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Call {
@@ -668,6 +717,7 @@ mod tests {
         Scroll(i32, i32),
         Key(Key, bool),
         Zoom(i32),
+        Aim(Option<Aim>),
         Pen(PenSample),
         PenLeave,
         /// The contacts of one call, then `None`.
@@ -727,6 +777,9 @@ mod tests {
             shared.calls.push(Call::Zoom(delta));
             shared.zoom_error.map_or(Ok(()), Err)
         }
+        fn aim(&mut self, aim: Option<Aim>) {
+            let _ = self.record(Call::Aim(aim));
+        }
         fn pen(&mut self, sample: PenSample) -> Result<(), InputError> {
             self.record(Call::Pen(sample))
         }
@@ -763,6 +816,8 @@ mod tests {
             let rec = Recorder::default();
             let mut engine = InputEngine::new(Box::new(rec.clone()), &settings);
             let session = engine.begin_session();
+            engine.aim(Some(MAIN));
+            rec.take();
             Self {
                 engine,
                 rec,
@@ -1908,7 +1963,7 @@ mod tests {
         rig.send(ClientEvent::Pen(sample(PenPhase::Contact, 1)));
         rig.rec.take();
         rig.engine.apply_settings(&Settings {
-            haptics: false,
+            show_buttons: true,
             ..mode_settings(Mode::Pen)
         });
         assert_eq!(rig.rec.take(), []);
@@ -2212,5 +2267,213 @@ mod tests {
         assert_eq!(said(&mut rig, drawing), pen);
         rig.engine.handle(rig.session + 1, &drawing, rig.start);
         assert_eq!(rig.engine.said(), nothing, "another session");
+    }
+
+    /// Right of `MAIN`.
+    const RIGHT: Aim = Aim {
+        screen: Area {
+            x: 1920,
+            ..MAIN.screen
+        },
+        origin: MAIN.origin,
+    };
+
+    /// A pen on the screen and a finger on it, on a second monitor.
+    fn pen_and_finger_down() -> Rig {
+        let mut rig = Rig::new(mode_settings(Mode::Monitor));
+        rig.send(ClientEvent::Pen(sample(PenPhase::Contact, 1)));
+        rig.send(touch(0, TouchPhase::Down, 2));
+        rig.rec.take();
+        rig
+    }
+
+    #[test]
+    fn another_screen_takes_every_finger_and_the_pen_away() {
+        // Another one, the same one as the desktop grew to its left, and none.
+        let grown = Aim {
+            origin: (-1440, 0),
+            ..MAIN
+        };
+        for aim in [Some(RIGHT), Some(grown), None] {
+            let mut rig = pen_and_finger_down();
+            rig.engine.aim(aim);
+            // The fingers are let go of where they are, before the backend hears
+            // of the change. It takes the pen away itself: a lift would be put
+            // at a place, and the old one may no longer be where it was.
+            assert_eq!(rig.rec.take(), [Call::TouchCancel, Call::Aim(aim)]);
+            assert!(!rig.engine.pointer_active());
+            rig.engine.refresh_pointers(rig.session, true, true);
+            assert_eq!(rig.rec.take(), [], "{aim:?}");
+        }
+    }
+
+    #[test]
+    fn the_same_aim_again_leaves_them() {
+        let mut rig = pen_and_finger_down();
+        rig.engine.aim(Some(MAIN));
+        assert_eq!(rig.rec.take(), []);
+        rig.engine.refresh_pointers(rig.session, true, true);
+        assert_eq!(rig.rec.take().len(), 2, "both are still there");
+    }
+
+    #[test]
+    fn without_a_screen_touches_and_the_pen_are_dropped() {
+        let mut rig = Rig::new(mode_settings(Mode::Monitor));
+        rig.engine.aim(None);
+        rig.rec.take();
+        for event in [
+            ClientEvent::Pen(sample(PenPhase::Contact, 1)),
+            ClientEvent::Pen(sample(PenPhase::Leave, 1)),
+            touch(0, TouchPhase::Down, 2),
+            touch(0, TouchPhase::Up, 2),
+        ] {
+            rig.send(event);
+            assert_eq!(rig.engine.said(), Said::default());
+        }
+        assert_eq!(rig.rec.take(), []);
+        assert!(!rig.engine.pointer_active());
+
+        rig.engine.aim(Some(MAIN));
+        rig.rec.take();
+        rig.send(touch(0, TouchPhase::Down, 2));
+        assert_eq!(
+            rig.rec.take(),
+            [contacts(&[contact(0, TouchPhase::Down, 2)])]
+        );
+    }
+
+    #[test]
+    fn without_a_screen_the_mouse_still_works() {
+        let mut rig = Rig::new(settings(0.0));
+        rig.engine.aim(None);
+        rig.rec.take();
+        rig.send(move_x(160));
+        rig.send(scroll_y(160));
+        rig.button(MouseButton::Left, ButtonState::Click);
+        rig.send(ClientEvent::Shortcut { id: 8 });
+        let calls = rig.rec.take();
+        assert!(matches!(calls[0], Call::Move(15, 0)), "{calls:?}");
+        assert!(matches!(calls[1], Call::Scroll(0, _)), "{calls:?}");
+        assert_eq!(calls[2..4], [LEFT_DOWN, LEFT_UP]);
+        assert_eq!(calls.len(), 8, "the keys of the shortcut: {calls:?}");
+    }
+
+    /// The pen at `x`, as the phone says it, and what the OS hears of it.
+    fn pen_says(rig: &mut Rig, phase: PenPhase, x: u16) -> Vec<Call> {
+        rig.send(ClientEvent::Pen(sample(phase, x)));
+        rig.rec.take()
+    }
+
+    /// A pen touching, then the screen changed under it.
+    fn pen_held_over() -> Rig {
+        let mut rig = Rig::new(mode_settings(Mode::Pen));
+        pen_says(&mut rig, PenPhase::Contact, 1);
+        rig.engine.aim(Some(RIGHT));
+        rig.rec.take();
+        rig
+    }
+
+    #[test]
+    fn a_pen_held_across_a_change_of_screen_does_not_press_again() {
+        let mut rig = pen_held_over();
+        for x in [2, 3] {
+            assert_eq!(pen_says(&mut rig, PenPhase::Contact, x), []);
+            assert_eq!(rig.engine.said(), Said::default());
+        }
+        assert!(!rig.engine.pointer_active());
+        // Nor on the screen after that one.
+        rig.engine.aim(Some(MAIN));
+        rig.rec.take();
+        assert_eq!(pen_says(&mut rig, PenPhase::Contact, 4), []);
+    }
+
+    #[test]
+    fn a_pen_that_has_hovered_since_presses_again() {
+        let mut rig = pen_held_over();
+        let hover = sample(PenPhase::Hover, 2);
+        assert_eq!(pen_says(&mut rig, PenPhase::Hover, 2), [Call::Pen(hover)]);
+        let contact = sample(PenPhase::Contact, 3);
+        assert_eq!(
+            pen_says(&mut rig, PenPhase::Contact, 3),
+            [Call::Pen(contact)]
+        );
+    }
+
+    #[test]
+    fn a_pen_that_has_left_since_presses_again() {
+        let mut rig = pen_held_over();
+        // There is no pen on this screen for it to leave.
+        assert_eq!(pen_says(&mut rig, PenPhase::Leave, 2), []);
+        let contact = sample(PenPhase::Contact, 3);
+        assert_eq!(
+            pen_says(&mut rig, PenPhase::Contact, 3),
+            [Call::Pen(contact)]
+        );
+    }
+
+    #[test]
+    fn a_pen_that_was_not_touching_presses_on_the_new_screen() {
+        // Never there, as at the first aim, or hovering over the old screen.
+        for before in [None, Some(PenPhase::Hover)] {
+            let mut rig = Rig::new(mode_settings(Mode::Pen));
+            rig.engine.aim(None);
+            rig.engine.aim(Some(MAIN));
+            if let Some(phase) = before {
+                pen_says(&mut rig, phase, 1);
+            }
+            rig.engine.aim(Some(RIGHT));
+            rig.rec.take();
+            let contact = sample(PenPhase::Contact, 2);
+            assert_eq!(
+                pen_says(&mut rig, PenPhase::Contact, 2),
+                [Call::Pen(contact)],
+                "{before:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_pen_pressed_while_there_was_no_screen_does_not_press_when_one_comes() {
+        let mut rig = Rig::new(mode_settings(Mode::Pen));
+        rig.engine.aim(None);
+        pen_says(&mut rig, PenPhase::Contact, 1);
+        rig.engine.aim(Some(MAIN));
+        rig.rec.take();
+        assert_eq!(pen_says(&mut rig, PenPhase::Contact, 2), []);
+        // Lifted while there was none counts as well.
+        rig.engine.aim(None);
+        pen_says(&mut rig, PenPhase::Leave, 3);
+        rig.engine.aim(Some(MAIN));
+        rig.rec.take();
+        let contact = sample(PenPhase::Contact, 4);
+        assert_eq!(
+            pen_says(&mut rig, PenPhase::Contact, 4),
+            [Call::Pen(contact)]
+        );
+    }
+
+    #[test]
+    fn the_same_screen_again_lets_a_held_pen_go_on() {
+        let mut rig = Rig::new(mode_settings(Mode::Pen));
+        pen_says(&mut rig, PenPhase::Contact, 1);
+        rig.engine.aim(Some(MAIN));
+        assert_eq!(rig.rec.take(), []);
+        let contact = sample(PenPhase::Contact, 2);
+        assert_eq!(
+            pen_says(&mut rig, PenPhase::Contact, 2),
+            [Call::Pen(contact)]
+        );
+    }
+
+    #[test]
+    fn a_new_connection_has_its_own_pen() {
+        let mut rig = pen_held_over();
+        rig.session = rig.engine.begin_session();
+        rig.rec.take();
+        let contact = sample(PenPhase::Contact, 2);
+        assert_eq!(
+            pen_says(&mut rig, PenPhase::Contact, 2),
+            [Call::Pen(contact)]
+        );
     }
 }

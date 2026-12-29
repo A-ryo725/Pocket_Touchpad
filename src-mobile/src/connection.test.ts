@@ -413,6 +413,8 @@ describe('Connection', () => {
   let statuses: string[];
   let configs: unknown[];
   let offers: unknown[];
+  /** How often the size of the screen was asked for. */
+  let sized: number;
   let closes: number;
   let hidden: boolean;
   let link: Connection;
@@ -429,6 +431,7 @@ describe('Connection', () => {
     statuses = [];
     configs = [];
     offers = [];
+    sized = 0;
     closes = 0;
     hidden = false;
     link = make();
@@ -456,6 +459,10 @@ describe('Connection', () => {
         config: (c) => configs.push(c),
         offer: (o) => offers.push(o),
         closed: () => closes++,
+        size: () => {
+          sized++;
+          return { width: 1024.4, height: 768 };
+        },
       },
       () => hidden,
     );
@@ -489,7 +496,6 @@ describe('Connection', () => {
         orientation: 'auto',
         tapClick: true,
         dragLock: true,
-        haptics: true,
         swipeNavigation: true,
         pinchZoom: true,
         palmRejection: 'auto',
@@ -502,6 +508,43 @@ describe('Connection', () => {
       }),
     );
     expect(configs).toHaveLength(1);
+  });
+
+  it('tells the size of its screen once per connection, when first told what it is', async () => {
+    const config = JSON.stringify({ type: 'config' });
+    const full = JSON.stringify({
+      type: 'config',
+      showButtons: false,
+      showShortcutBar: false,
+      shortcutBarPosition: 'top',
+      orientation: 'auto',
+      tapClick: true,
+      dragLock: true,
+      swipeNavigation: true,
+      pinchZoom: true,
+      palmRejection: 'auto',
+      gestures: [1, 2, 3, 4, 5],
+      shortcuts: [],
+      paused: false,
+      mode: 'monitor',
+      screen: false,
+      screenAspect: 1.6,
+    });
+    const view = '{"type":"view","width":1024,"height":768}';
+    last().open();
+    last().receive(config);
+    expect(last().texts).toEqual([]);
+    last().receive(full);
+    last().receive(full);
+    expect(last().texts).toEqual([view]);
+
+    last().drop();
+    await wait(250);
+    last().open();
+    last().receive(full);
+    expect(sockets).toHaveLength(2);
+    expect(last().texts).toEqual([view]);
+    expect(sized).toBe(2);
   });
 
   it('passes on offers of video, and sends text only while open', () => {
@@ -575,7 +618,7 @@ describe('Connection', () => {
     authStatus = 409;
     last().drop();
     await wait(250);
-    expect(statuses.at(-1)).toBe('別のスマホが接続中です');
+    expect(statuses.at(-1)).toBe('別の端末が接続中です');
     await wait(1999);
     expect(authCalls).toHaveLength(1);
     await wait(1);

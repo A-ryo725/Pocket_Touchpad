@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use futures_util::{SinkExt, StreamExt};
 use pocketpad_lib::config::{Mode, Settings};
 use pocketpad_lib::input::{
-    Contact, InputBackend, InputEngine, InputError, Key, MouseButton, PenPhase, PenSample,
+    Aim, Contact, InputBackend, InputEngine, InputError, Key, MouseButton, PenPhase, PenSample,
     TouchPhase, MAX_TOUCHES,
 };
 use pocketpad_lib::server::{self, Hub, Status, Timing};
@@ -84,6 +84,7 @@ impl InputBackend for Recorder {
     fn zoom(&mut self, delta: i32) -> Result<(), InputError> {
         self.record(Call::Zoom(delta))
     }
+    fn aim(&mut self, _: Option<Aim>) {}
     fn pen(&mut self, sample: PenSample) -> Result<(), InputError> {
         self.record(Call::Pen(sample))
     }

@@ -57,6 +57,17 @@ pub enum Mode {
     Monitor,
 }
 
+/// What a second monitor shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MonitorKind {
+    /// A monitor of its own, which widens the desktop.
+    #[default]
+    Extend,
+    /// The same as the main screen.
+    Mirror,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -70,7 +81,6 @@ pub struct Settings {
     pub show_shortcut_bar: bool,
     pub shortcut_bar_position: BarPosition,
     pub orientation: Orientation,
-    pub haptics: bool,
     /// A quick sideways swipe of two fingers goes back or forward.
     pub swipe_navigation: bool,
     pub pinch_zoom: bool,
@@ -78,12 +88,13 @@ pub struct Settings {
     pub mode: Mode,
     /// As a pen tablet, it shows the main screen in its frame.
     pub mirror_screen: bool,
+    pub monitor_kind: MonitorKind,
+    /// The top left of the extra monitor, where it was last.
+    pub monitor_at: Option<(i32, i32)>,
     /// What three fingers do.
     pub gestures: Gestures,
     pub shortcuts: Vec<Shortcut>,
     pub preferred_ip: Option<Ipv4Addr>,
-    #[serde(deserialize_with = "hotkey::read_pause")]
-    pub pause_hotkey: Hotkey,
     /// Opens the window with the QR code.
     #[serde(deserialize_with = "hotkey::read_open")]
     pub open_hotkey: Hotkey,
@@ -105,16 +116,16 @@ impl Default for Settings {
             show_shortcut_bar: false,
             shortcut_bar_position: BarPosition::Bottom,
             orientation: Orientation::Auto,
-            haptics: true,
             swipe_navigation: true,
             pinch_zoom: true,
             palm_rejection: PalmRejection::Off,
             mode: Mode::Touchpad,
             mirror_screen: false,
+            monitor_kind: MonitorKind::Extend,
+            monitor_at: None,
             gestures: Gestures::default(),
             shortcuts: default_shortcuts(TargetOs::current()),
             preferred_ip: None,
-            pause_hotkey: Hotkey::pause_default(),
             open_hotkey: Hotkey::open_default(),
             start_offered: false,
         }
@@ -161,9 +172,13 @@ impl Settings {
                 tidy_label(label, *key);
             }
         }
-        self.pause_hotkey = self.pause_hotkey.sanitized(default.pause_hotkey);
-        self.open_hotkey = self.open_hotkey.sanitized(default.open_hotkey);
+        self.open_hotkey = self.open_hotkey.sanitized();
         self
+    }
+
+    /// Whether the tablet is to be a monitor of its own.
+    pub fn extends(&self) -> bool {
+        self.mode == Mode::Monitor && self.monitor_kind == MonitorKind::Extend
     }
 
     /// Whether the tablet is to show the screen while it is connected.
@@ -179,6 +194,11 @@ impl Settings {
     /// The config text frame sent to the phone, which is also told whether the
     /// PC is taking its input and of the shape of the screen a pen draws on.
     pub fn client_config_json(&self, paused: bool, screen_aspect: f64) -> String {
+        self.config_json(paused, screen_aspect, self.shows_screen(paused))
+    }
+
+    /// As `client_config_json`, with `screen` false while there is none to show.
+    pub fn config_json(&self, paused: bool, screen_aspect: f64, screen: bool) -> String {
         let config = ClientConfig {
             kind: "config",
             show_buttons: self.show_buttons,
@@ -187,7 +207,6 @@ impl Settings {
             orientation: self.orientation,
             tap_click: self.tap_click,
             drag_lock: self.drag_lock,
-            haptics: self.haptics,
             swipe_navigation: self.swipe_navigation,
             pinch_zoom: self.pinch_zoom,
             palm_rejection: self.palm_rejection,
@@ -206,7 +225,7 @@ impl Settings {
                 .collect(),
             paused,
             mode: self.mode,
-            screen: self.shows_screen(paused),
+            screen,
             screen_aspect,
         };
         serde_json::to_string(&config).expect("plain data serializes")
@@ -214,12 +233,16 @@ impl Settings {
 }
 
 /// Reads a settings file. One from before `mode` says `penMode` instead, which
-/// is carried over before the rest is looked at.
+/// is carried over before the rest is looked at. One that has chosen the second
+/// monitor and says no kind is from when it could only mirror, and stays so.
 fn parse(json: &[u8]) -> serde_json::Result<Settings> {
     let mut file: Value = serde_json::from_slice(json)?;
     if let Some(fields) = file.as_object_mut() {
         if !fields.contains_key("mode") && fields.get("penMode") == Some(&Value::Bool(true)) {
             fields.insert("mode".into(), "pen".into());
+        }
+        if fields.get("mode").is_some_and(|mode| mode == "monitor") {
+            fields.entry("monitorKind").or_insert("mirror".into());
         }
     }
     serde_json::from_value(file)
@@ -245,7 +268,6 @@ struct ClientConfig<'a> {
     orientation: Orientation,
     tap_click: bool,
     drag_lock: bool,
-    haptics: bool,
     swipe_navigation: bool,
     pinch_zoom: bool,
     palm_rejection: PalmRejection,
@@ -388,12 +410,13 @@ mod tests {
             show_shortcut_bar: true,
             shortcut_bar_position: BarPosition::Top,
             orientation: Orientation::Landscape,
-            haptics: false,
             swipe_navigation: false,
             pinch_zoom: false,
             palm_rejection: PalmRejection::Auto,
             mode: Mode::Pen,
             mirror_screen: true,
+            monitor_kind: MonitorKind::Mirror,
+            monitor_at: Some((-1440, 120)),
             gestures: Gestures {
                 swipe_up: Action::Nothing,
                 swipe_down: Action::MiddleClick,
@@ -403,10 +426,6 @@ mod tests {
             },
             shortcuts: vec![shortcut(3, "閉じる", Key::KeyW)],
             preferred_ip: Some(Ipv4Addr::new(192, 168, 1, 20)),
-            pause_hotkey: Hotkey {
-                enabled: false,
-                combo: hotkey(&[Modifier::Shift, Modifier::Meta], Key::F2),
-            },
             open_hotkey: Hotkey {
                 enabled: false,
                 combo: hotkey(&[Modifier::Alt], Key::F3),
@@ -566,6 +585,76 @@ mod tests {
                 let sent: Value = serde_json::from_str(&text).unwrap();
                 assert_eq!(sent["screen"], json!(expected), "{case}");
             }
+        }
+    }
+
+    /// Only mirroring was to be had when such a file was written.
+    #[test]
+    fn a_file_with_a_sub_monitor_and_no_kind_stays_a_mirror() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        fs::write(&path, r#"{"mode":"monitor"}"#).unwrap();
+        let (mut store, settings) = SettingsStore::load(&path);
+        assert_eq!(settings.monitor_kind, MonitorKind::Mirror);
+        assert!(!settings.extends());
+        store.save(&settings).unwrap();
+        assert_eq!(SettingsStore::load(&path).1, settings);
+    }
+
+    #[test]
+    fn a_new_file_extends() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        let extending = |json: Option<&str>| {
+            if let Some(json) = json {
+                fs::write(&path, json).unwrap();
+            }
+            let settings = SettingsStore::load(&path).1;
+            assert_eq!(settings.monitor_kind, MonitorKind::Extend, "{json:?}");
+            settings
+        };
+        assert!(!extending(None).extends(), "a touchpad shows no screen");
+        // Chosen later, by someone who never had the second monitor.
+        for file in [r#"{}"#, r#"{"mode":"pen"}"#, r#"{"penMode":true}"#] {
+            let chosen = Settings {
+                mode: Mode::Monitor,
+                ..extending(Some(file))
+            };
+            assert!(chosen.extends(), "{file}");
+        }
+        let kind = r#"{"mode":"monitor","monitorKind":"extend"}"#;
+        assert!(extending(Some(kind)).extends());
+    }
+
+    #[test]
+    fn where_the_monitor_was_is_saved_and_read_again() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        let (mut store, settings) = SettingsStore::load(&path);
+        assert_eq!(settings.monitor_at, None);
+        let moved = Settings {
+            monitor_at: Some((-1544, -20)),
+            ..settings
+        };
+        store.save(&moved).unwrap();
+        assert_eq!(SettingsStore::load(&path).1, moved);
+        let value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(value["monitorAt"], json!([-1544, -20]));
+        assert_eq!(value["monitorKind"], json!("extend"));
+    }
+
+    /// The phone takes the last picture away when told there is no screen.
+    #[test]
+    fn the_phone_is_told_of_no_screen_while_there_is_none_to_show() {
+        let settings = Settings {
+            mode: Mode::Monitor,
+            ..Settings::default()
+        };
+        for screen in [false, true] {
+            let text = settings.config_json(false, 1.6, screen);
+            let sent: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(sent["screen"], json!(screen));
+            assert_eq!(sent["screenAspect"], json!(1.6));
         }
     }
 
@@ -891,6 +980,32 @@ mod tests {
     }
 
     #[test]
+    fn the_phone_turns_its_screen_by_itself_until_told_otherwise() {
+        assert_eq!(Settings::default().orientation, Orientation::Auto);
+        assert_eq!(parse(b"{}").unwrap().orientation, Orientation::Auto);
+    }
+
+    /// What has since been taken away must cost nothing that is still there.
+    #[test]
+    fn a_file_from_an_earlier_version_keeps_every_setting_there_still_is() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        let mut older = serde_json::to_value(changed()).unwrap();
+        older["haptics"] = json!(false);
+        older["pauseHotkey"] =
+            json!({"enabled": true, "modifiers": ["ctrl", "alt"], "key": "KeyP"});
+        fs::write(&path, older.to_string()).unwrap();
+        let (mut store, loaded) = SettingsStore::load(&path);
+        assert_eq!(loaded, changed());
+        assert_eq!(store.load_problem(), None);
+        assert_eq!(dir.files(), ["settings.json"], "the file was set aside");
+        store.save(&loaded).unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved.get("haptics"), None);
+        assert_eq!(saved.get("pauseHotkey"), None);
+    }
+
+    #[test]
     fn client_config_has_only_what_the_phone_needs() {
         let text = changed().client_config_json(false, 1.6);
         let value: Value = serde_json::from_str(&text).unwrap();
@@ -904,7 +1019,6 @@ mod tests {
                 "orientation": "landscape",
                 "tapClick": false,
                 "dragLock": false,
-                "haptics": false,
                 "swipeNavigation": false,
                 "pinchZoom": false,
                 "palmRejection": "auto",
@@ -925,74 +1039,27 @@ mod tests {
     }
 
     #[test]
-    fn the_pause_hotkey_is_ctrl_alt_p_by_default() {
-        assert_eq!(
-            Settings::default().pause_hotkey,
-            Hotkey {
-                enabled: true,
-                combo: hotkey(&[Modifier::Ctrl, Modifier::Alt], Key::KeyP),
-            }
-        );
-    }
-
-    #[test]
     fn file_holds_the_hotkey_but_never_the_pause() {
         let value = serde_json::to_value(changed()).unwrap();
         assert_eq!(
-            value["pauseHotkey"],
-            json!({"enabled": false, "modifiers": ["shift", "meta"], "key": "F2"})
+            value["openHotkey"],
+            json!({"enabled": false, "modifiers": ["alt"], "key": "F3"})
         );
         assert_eq!(value.get("paused"), None);
-    }
-
-    #[test]
-    fn a_file_from_before_the_hotkey_takes_its_default() {
-        let dir = TempDir::new();
-        let path = dir.0.join("settings.json");
-        let mut older = serde_json::to_value(changed()).unwrap();
-        older.as_object_mut().unwrap().remove("pauseHotkey");
-        fs::write(&path, older.to_string()).unwrap();
-        let expected = Settings {
-            pause_hotkey: Hotkey::pause_default(),
-            ..changed()
-        };
-        assert_eq!(SettingsStore::load(&path).1, expected);
-        assert_eq!(dir.files(), ["settings.json"]);
-    }
-
-    #[test]
-    fn a_hotkey_it_cannot_read_keeps_the_rest_of_the_file() {
-        let dir = TempDir::new();
-        let path = dir.0.join("settings.json");
-        for broken in [
-            json!({"enabled": true, "modifiers": [], "key": "Nope"}),
-            json!("Ctrl+P"),
-            json!(null),
-        ] {
-            let mut file = serde_json::to_value(changed()).unwrap();
-            file["pauseHotkey"] = broken;
-            fs::write(&path, file.to_string()).unwrap();
-            let expected = Settings {
-                pause_hotkey: Hotkey::pause_default(),
-                ..changed()
-            };
-            assert_eq!(SettingsStore::load(&path).1, expected);
-            assert_eq!(dir.files(), ["settings.json"], "the file was set aside");
-        }
     }
 
     #[test]
     fn a_hotkey_needs_a_modifier_unless_it_is_a_function_key() {
         let sanitized = |enabled, modifiers: &[Modifier], key| {
             Settings {
-                pause_hotkey: Hotkey {
+                open_hotkey: Hotkey {
                     enabled,
                     combo: hotkey(modifiers, key),
                 },
                 ..Settings::default()
             }
             .sanitized()
-            .pause_hotkey
+            .open_hotkey
         };
         let kept = |modifiers: &[Modifier], key| {
             assert_eq!(
@@ -1005,7 +1072,7 @@ mod tests {
         kept(&[Modifier::Shift], Key::KeyA);
         kept(&[Modifier::Meta], Key::Space);
 
-        let default = Hotkey::pause_default().combo;
+        let default = Hotkey::open_default().combo;
         for (modifiers, key) in [
             (&[] as &[Modifier], Key::KeyP),
             (&[], Key::Escape),
@@ -1055,6 +1122,7 @@ mod tests {
         let path = dir.0.join("settings.json");
         for broken in [
             json!({"enabled": true, "modifiers": [], "key": "Nope"}),
+            json!("Ctrl+P"),
             json!(null),
             // Readable, but a key typed by itself.
             json!({"enabled": true, "modifiers": [], "key": "KeyA"}),
@@ -1064,24 +1132,9 @@ mod tests {
             fs::write(&path, file.to_string()).unwrap();
             let (_, loaded) = SettingsStore::load(&path);
             assert_eq!(loaded.open_hotkey.combo, Hotkey::open_default().combo);
-            assert_eq!(loaded.pause_hotkey, changed().pause_hotkey);
+            assert_eq!(loaded.pointer_speed, changed().pointer_speed);
             assert_eq!(dir.files(), ["settings.json"], "the file was set aside");
         }
-    }
-
-    #[test]
-    fn combinations_are_the_same_if_they_press_the_same_keys() {
-        use Modifier::{Alt, Ctrl, Meta, Primary};
-        let same = |a: &[Modifier], b: &[Modifier], os| {
-            hotkey(a, Key::KeyO).same_keys(&hotkey(b, Key::KeyO), os)
-        };
-        assert!(same(&[Ctrl, Alt], &[Alt, Ctrl], TargetOs::Windows));
-        assert!(same(&[Primary, Alt], &[Ctrl, Alt], TargetOs::Windows));
-        assert!(same(&[Primary], &[Meta], TargetOs::MacOs));
-        assert!(!same(&[Primary], &[Meta], TargetOs::Windows));
-        assert!(!same(&[Ctrl], &[Ctrl, Alt], TargetOs::Windows));
-        let other = hotkey(&[Ctrl], Key::KeyP);
-        assert!(!hotkey(&[Ctrl], Key::KeyO).same_keys(&other, TargetOs::Windows));
     }
 
     /// Those who already have settings are asked once too.

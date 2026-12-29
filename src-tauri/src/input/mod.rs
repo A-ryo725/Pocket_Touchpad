@@ -1,3 +1,5 @@
+#[cfg(any(target_os = "windows", test))]
+mod apart;
 mod engine;
 #[cfg(any(target_os = "windows", test))]
 mod fingers;
@@ -11,15 +13,29 @@ use std::fmt;
 
 pub use engine::{InputEngine, Navigation, Said, Tuning};
 pub use keys::{Key, Modifier, TargetOs};
+/// For CI's tests, which take its devices away by hand.
+#[cfg(all(test, target_os = "windows"))]
+pub use windows::WindowsBackend;
+
+use crate::display::Area;
 
 pub use crate::protocol::{MouseButton, PenPhase, PenSample, TouchPhase, TouchSample, MAX_TOUCHES};
+
+/// The screen the pen and the fingers are on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Aim {
+    pub screen: Area,
+    /// The top left of the desktop all screens make up, which the OS counts
+    /// the places of a pen or a finger from.
+    pub origin: (i32, i32),
+}
 
 /// A finger on the screen, as the OS is to be told of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Contact {
     /// Which finger, less than `MAX_TOUCHES`.
     pub id: u8,
-    /// From the left and top edge of the main screen, 0 to 65535.
+    /// From the left and top edge of the screen aimed at, 0 to 65535.
     pub x: u16,
     pub y: u16,
     pub phase: TouchPhase,
@@ -56,19 +72,41 @@ pub trait InputBackend: Send {
     /// modifier is pressed and released within the call, with nothing able to
     /// come between; after `Partial` it may still be down.
     fn zoom(&mut self, delta: i32) -> Result<(), InputError>;
-    /// A pen over or on the primary screen, never `PenPhase::Leave`. After an
+    /// Where `pen` and `touch` go from now on; with `None` neither is called.
+    /// Only told while no finger is there. A pen that is there goes with the
+    /// old screen, without being lifted.
+    fn aim(&mut self, aim: Option<Aim>);
+    /// A pen over or on the screen aimed at, never `PenPhase::Leave`. After an
     /// error it has left.
     fn pen(&mut self, sample: PenSample) -> Result<(), InputError>;
     /// Lifts the pen and takes it away, whatever it takes; nothing if it is not
     /// there.
     fn pen_leave(&mut self);
-    /// Every finger that is touching the main screen, as Windows needs all of
-    /// them each time; one that has not changed is a `Move`. After an error no
-    /// finger is touching.
+    /// Every finger that is touching the screen aimed at, as Windows needs all
+    /// of them each time; one that has not changed is a `Move`. After an error
+    /// no finger is touching.
     fn touch(&mut self, contacts: &[Contact]) -> Result<(), InputError>;
     /// Takes every finger away, as if it had never meant to touch. Cannot
     /// fail; nothing if no finger is touching.
     fn touch_cancel(&mut self);
+}
+
+/// The main screen, to aim at while no other is chosen.
+pub fn main_aim() -> Option<Aim> {
+    #[cfg(target_os = "windows")]
+    return windows::main_aim();
+    // Without a backend there is no screen to ask about; this stands in, so
+    // that the development server and its tests hear of pens and fingers.
+    #[cfg(not(target_os = "windows"))]
+    Some(Aim {
+        screen: Area {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        },
+        origin: (0, 0),
+    })
 }
 
 /// Width / height of the primary screen.

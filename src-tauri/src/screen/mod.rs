@@ -1,5 +1,5 @@
-//! Shows the main screen on the tablet, over a connection of its own. Input
-//! neither waits for it nor shares a lock with it.
+//! Shows a screen of this PC on the tablet, over a connection of its own.
+//! Input neither waits for it nor shares a lock with it.
 
 #[cfg(any(windows, test))]
 mod geometry;
@@ -10,6 +10,9 @@ mod stream;
 mod unsupported;
 #[cfg(windows)]
 mod windows;
+
+#[cfg(all(windows, test))]
+pub(crate) use self::windows::filmed;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
@@ -34,6 +37,7 @@ pub struct Wanted {
     key: AtomicBool,
     stop: AtomicBool,
     bits: AtomicU32,
+    screen: Option<String>,
 }
 
 impl Default for Wanted {
@@ -42,11 +46,17 @@ impl Default for Wanted {
             key: AtomicBool::new(true),
             stop: AtomicBool::new(false),
             bits: AtomicU32::new(MAX_BITS_PER_SECOND),
+            screen: None,
         }
     }
 }
 
 impl Wanted {
+    /// Which screen to film, as GDI and DXGI call it; None is the main one.
+    pub fn screen(&self) -> Option<&str> {
+        self.screen.as_deref()
+    }
+
     /// Whether a picture that needs no earlier one is due. Asking settles it.
     pub fn take_key(&self) -> bool {
         self.key.swap(false, Ordering::Relaxed)
@@ -81,7 +91,7 @@ impl Pictures {
 /// and returns when `Wanted::stopped`. The error is shown to the user.
 pub type Source = Arc<dyn Fn(&Wanted, &Pictures) -> Result<(), String> + Send + Sync>;
 
-/// The real screen of this PC.
+/// The real screens of this PC.
 pub fn platform_source() -> Source {
     #[cfg(windows)]
     return windows::source();

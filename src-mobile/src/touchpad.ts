@@ -8,8 +8,6 @@ export interface Output {
   /** A three finger gesture that has an assignment. */
   gesture?(id: Gesture): void;
   button(b: Button, s: ButtonState): void;
-  /** A tap has just turned into a drag. */
-  dragStart?(): void;
   /** Whether a button outside the pad is down, which rules out a swipe. */
   buttonHeld?(): boolean;
 }
@@ -59,8 +57,6 @@ export interface GestureTuning {
   tickMs: number;
   /** How long a pointerup may trail the last touchend before it counts as lost. */
   lostLiftMs: number;
-  /** Length of the haptic pulse. */
-  vibrateMs: number;
   /**
    * A touch whose longer side is this many px or more is a resting palm. On an
    * iPad Air 4, in its steps of 20.8: a fingertip 62 to 83, a flat thumb up to
@@ -98,7 +94,6 @@ export const defaultTuning: GestureTuning = {
   inertiaMaxStepMs: 50,
   tickMs: 8,
   lostLiftMs: 50,
-  vibrateMs: 10,
   palmContactPx: 135,
   palmMinScreenPx: 600,
   palmMatchPx: 10,
@@ -601,7 +596,6 @@ export class TouchpadMachine {
   private startDrag(): void {
     this.mode = 'drag';
     this.noTap = true;
-    this.out.dragStart?.();
   }
 
   private liftDrag(t: number): void {

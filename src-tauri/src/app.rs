@@ -31,11 +31,12 @@ use tokio::time::sleep;
 
 use self::arrow::Arrow;
 use self::autohide::{ask_later, AutoHide, Opening};
-use self::controller::Controller;
-use self::hotkey::{PluginHotkeys, Role};
+use self::controller::{Controller, PlatformInstaller};
+use self::hotkey::PluginHotkeys;
 use self::saver::Saver;
-use self::view::AppState;
+use self::view::{AppState, License};
 use crate::config::{Hotkey, Settings, SettingsStore};
+use crate::display::platform_monitors;
 use crate::input::{platform_backend, InputEngine};
 use crate::network::candidates;
 use crate::server::{self, Hub, Status};
@@ -44,8 +45,8 @@ const WINDOW: &str = "main";
 const TRAY: &str = "main";
 /// With the title bar and the taskbar, the default fits 1920x1080 at 150%; the
 /// minimum also fits 1366x768 at 125% and 1920x1080 at 200%.
-const WINDOW_SIZE: (f64, f64) = (960.0, 640.0);
-const MIN_WINDOW_SIZE: (f64, f64) = (760.0, 460.0);
+const WINDOW_SIZE: (f64, f64) = (1080.0, 640.0);
+const MIN_WINDOW_SIZE: (f64, f64) = (820.0, 460.0);
 /// How often the addresses are looked up while the window exists.
 const NETWORK_INTERVAL: Duration = Duration::from_secs(5);
 /// The window is sent the state at most this often.
@@ -64,13 +65,18 @@ type Shared<'a> = tauri::State<'a, Arc<App>>;
 async fn get_state(app: AppHandle) -> AppState {
     let shared = app.state::<Arc<App>>().inner().clone();
     // The window has just opened, so look the addresses up now, and at what
-    // Windows holds. Both block, so not on the main thread.
+    // Windows holds and what there is of the driver. All of it blocks, so not on
+    // the main thread.
     if let Ok(found) = spawn_blocking(candidates).await {
         shared.controller.set_network(found);
     }
     let looked = shared.clone();
     // Only a panic fails this, and the next look tries again.
-    let _ = spawn_blocking(move || looked.controller.refresh_launch()).await;
+    let _ = spawn_blocking(move || {
+        looked.controller.refresh_launch();
+        looked.controller.refresh_driver();
+    })
+    .await;
     shared.controller.state()
 }
 
@@ -108,6 +114,38 @@ async fn answer_offer(
     .await
 }
 
+/// Installs or removes the driver off the main thread, as it waits for the user
+/// and for Windows. It runs on should the window be closed meanwhile.
+async fn change_display(
+    app: AppHandle,
+    change: fn(&Controller) -> Result<(), String>,
+) -> Result<AppState, String> {
+    let shared = app.state::<Arc<App>>().inner().clone();
+    spawn_blocking(move || {
+        let done = change(&shared.controller);
+        // A window opened meanwhile hears of the end from this.
+        shared.changed.notify_one();
+        done.map(|()| shared.controller.state())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn install_display(app: AppHandle) -> Result<AppState, String> {
+    change_display(app, Controller::install_display).await
+}
+
+#[tauri::command]
+async fn remove_display(app: AppHandle) -> Result<AppState, String> {
+    change_display(app, Controller::remove_display).await
+}
+
+#[tauri::command]
+fn licenses() -> Vec<License> {
+    view::licenses()
+}
+
 #[tauri::command]
 fn update_settings(app: Shared, settings: Settings) -> AppState {
     app.controller.update_settings(settings);
@@ -126,35 +164,32 @@ fn set_paused(app: Shared, paused: bool) -> AppState {
     app.controller.state()
 }
 
-/// Sent while the window records a key combination: the hotkeys are let go of,
-/// so that pressing one is recorded. On the main thread, as below.
+/// Sent while the window records a key combination: the hotkey is let go of,
+/// so that pressing it is recorded. On the main thread, as below.
 #[tauri::command]
 fn set_recording(handle: AppHandle, app: Shared, recording: bool) {
     let os = PluginHotkeys(handle);
     if recording {
-        app.controller.suspend_hotkeys(&os);
+        app.controller.suspend_hotkey(&os);
     } else {
-        app.controller.resume_hotkeys(&os);
+        app.controller.resume_hotkey(&os);
         // Another program may have taken it, which the window says.
         app.changed.notify_one();
     }
 }
 
-/// Takes the hotkeys back when the window cannot say that it is done with them.
-fn resume_hotkeys(app: &AppHandle) {
+/// Takes the hotkey back when the window cannot say that it is done with it.
+fn resume_hotkey(app: &AppHandle) {
     if let Some(shared) = app.try_state::<Arc<App>>() {
-        shared
-            .controller
-            .resume_hotkeys(&PluginHotkeys(app.clone()));
+        shared.controller.resume_hotkey(&PluginHotkeys(app.clone()));
         shared.changed.notify_one();
     }
 }
 
 /// Not async, so that it runs on the main thread, where the OS takes hotkeys.
 #[tauri::command]
-fn set_hotkey(handle: AppHandle, app: Shared, role: Role, hotkey: Hotkey) -> AppState {
-    app.controller
-        .set_hotkey(&PluginHotkeys(handle), role, hotkey);
+fn set_hotkey(handle: AppHandle, app: Shared, hotkey: Hotkey) -> AppState {
+    app.controller.set_hotkey(&PluginHotkeys(handle), hotkey);
     app.changed.notify_one();
     app.controller.state()
 }
@@ -229,7 +264,10 @@ pub fn run() {
             set_start_menu,
             answer_offer,
             touched,
-            auto_hide
+            auto_hide,
+            install_display,
+            remove_display,
+            licenses
         ])
         .setup(move |app| {
             // A returned error would only make Tauri panic, with nothing shown.
@@ -260,7 +298,7 @@ fn shut_down(app: &AppHandle) {
     if let Some(shared) = app.try_state::<Arc<App>>() {
         shared
             .controller
-            .release_hotkeys(&PluginHotkeys(app.clone()));
+            .release_hotkey(&PluginHotkeys(app.clone()));
         shared.controller.shutdown();
     }
     if let Some(arrow) = app.try_state::<Arc<Arrow>>() {
@@ -319,22 +357,31 @@ fn start(app: &tauri::App, launch: Opening) -> Result<(), Box<dyn Error>> {
     };
     let startup = startup::platform(&app.config().identifier);
     let shared = Arc::new(App {
-        controller: Controller::new(hub.clone(), saver.clone(), port, startup),
+        controller: Controller::new(
+            hub.clone(),
+            saver.clone(),
+            port,
+            startup,
+            Box::new(PlatformInstaller),
+        ),
         changed: Notify::new(),
         autohide: Mutex::default(),
     });
     app.manage(shared.clone());
+    // Before serving, so the first tablet finds it.
+    shared.controller.set_monitors(platform_monitors());
     let pause_item = build_tray(app)?;
-    // After `manage`, which the hotkeys' handler reads.
+    // After `manage`, which the hotkey's handler reads.
     shared
         .controller
-        .start_hotkeys(&PluginHotkeys(app.handle().clone()));
+        .start_hotkey(&PluginHotkeys(app.handle().clone()));
     // Windows drops the toasts of a sender it does not know. Without them the
     // app still works, so a failure is ignored.
     #[cfg(windows)]
     let _ = toast::register(&app.config().identifier);
     // The exe may have been moved since it was last run.
     shared.controller.repair_startup();
+    look_at_driver(shared.clone());
 
     let handle = app.handle().clone();
     // Subscribed before serving, so the first phone is not missed.
@@ -385,7 +432,7 @@ fn open_window(app: &AppHandle, by: Opening) -> tauri::Result<()> {
         // A page loaded again has forgotten that it was recording.
         .on_page_load(|window, payload| {
             if payload.event() == PageLoadEvent::Started {
-                resume_hotkeys(window.app_handle());
+                resume_hotkey(window.app_handle());
             }
         })
         .build()?;
@@ -400,13 +447,13 @@ fn open_window(app: &AppHandle, by: Opening) -> tauri::Result<()> {
         }
         // Closed while recording.
         WindowEvent::Destroyed => {
-            resume_hotkeys(painted.app_handle());
+            resume_hotkey(painted.app_handle());
             if let Some(shared) = painted.try_state::<Arc<App>>() {
                 autohide::lock(&shared.autohide).keep();
             }
         }
         // It may have been to Task Manager and back.
-        WindowEvent::Focused(true) => look_at_launch(painted.app_handle()),
+        WindowEvent::Focused(true) => look_again(painted.app_handle()),
         _ => {}
     });
     window.show()?;
@@ -415,13 +462,24 @@ fn open_window(app: &AppHandle, by: Opening) -> tauri::Result<()> {
     Ok(())
 }
 
-fn look_at_launch(app: &AppHandle) {
+/// Looks again at what may have been changed in Windows: what starts by itself,
+/// and the driver, which its Device Manager can take away.
+fn look_again(app: &AppHandle) {
     let Some(shared) = app.try_state::<Arc<App>>() else {
         return;
     };
     let shared = shared.inner().clone();
+    look_at_driver(shared.clone());
     spawn_blocking(move || {
         if shared.controller.refresh_launch() {
+            shared.changed.notify_one();
+        }
+    });
+}
+
+fn look_at_driver(shared: Arc<App>) {
+    spawn_blocking(move || {
+        if shared.controller.refresh_driver() {
             shared.changed.notify_one();
         }
     });
@@ -439,13 +497,11 @@ fn hotkey_pressed(app: &AppHandle, pressed: &Shortcut) {
     let Some(shared) = app.try_state::<Arc<App>>() else {
         return;
     };
-    match shared
+    if shared
         .controller
         .pressed(|combo| hotkey::global(combo).as_ref() == Some(pressed))
     {
-        Some(Role::Pause) => shared.controller.hub.toggle_pause(),
-        Some(Role::Open) => reopen_window(app, Opening::Hotkey),
-        None => {}
+        reopen_window(app, Opening::Hotkey);
     }
 }
 
@@ -479,7 +535,7 @@ fn tooltip(shown: Shown) -> &'static str {
         Shown { paused: true, .. } => "PocketPad（一時停止中）",
         Shown {
             connected: true, ..
-        } => "PocketPad（スマホ接続中）",
+        } => "PocketPad（接続中）",
         _ => "PocketPad（接続待ち）",
     }
 }
@@ -620,7 +676,7 @@ fn announce(app: &AppHandle, pause: &CheckMenuItem<Wry>, shown: Shown) {
             .notification()
             .builder()
             .title("PocketPad")
-            .body("スマホが接続しました")
+            .body("端末が接続しました")
             .show();
     }
 }
@@ -744,7 +800,7 @@ mod tests {
     fn the_tooltip_says_when_input_is_paused() {
         let tip = |connected, paused| tooltip(Shown { connected, paused });
         assert_eq!(tip(false, false), "PocketPad（接続待ち）");
-        assert_eq!(tip(true, false), "PocketPad（スマホ接続中）");
+        assert_eq!(tip(true, false), "PocketPad（接続中）");
         assert_eq!(tip(false, true), "PocketPad（一時停止中）");
         assert_eq!(tip(true, true), "PocketPad（一時停止中）");
     }

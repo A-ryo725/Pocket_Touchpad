@@ -5,6 +5,19 @@ export type Modifier = 'primary' | 'ctrl' | 'alt' | 'shift' | 'meta';
 export type Os = 'windows' | 'macos';
 /** What the phone or tablet is used as. */
 export type Mode = 'touchpad' | 'pen' | 'monitor';
+/** What a sub-monitor shows: a screen of its own, or the main one. */
+export type MonitorKind = 'extend' | 'mirror';
+/**
+ * The driver that widening the desktop needs. `other`: installed some other
+ * way. `unfinished`: PocketPad's install or removal did not get to its end.
+ */
+export type Driver = 'none' | 'ours' | 'other' | 'unfinished' | 'unsupported';
+
+/** The licence of a piece of software that comes with PocketPad. */
+export interface License {
+  name: string;
+  text: string;
+}
 
 export interface Shortcut {
   id: number;
@@ -33,14 +46,9 @@ export interface Hotkey extends KeyCombo {
   enabled: boolean;
 }
 
-/** What a global hotkey is for. */
-export type Role = 'pause' | 'open';
-
 export interface HotkeyState {
   active: boolean;
   refused: KeyCombo | null;
-  /** Refused for being the other hotkey's. */
-  clash: boolean;
 }
 
 export interface Settings {
@@ -54,16 +62,17 @@ export interface Settings {
   showShortcutBar: boolean;
   shortcutBarPosition: 'top' | 'bottom';
   orientation: 'auto' | 'portrait' | 'landscape';
-  haptics: boolean;
   swipeNavigation: boolean;
   pinchZoom: boolean;
   palmRejection: 'auto' | 'on' | 'off';
   mode: Mode;
   mirrorScreen: boolean;
+  monitorKind: MonitorKind;
+  /** Where the extra monitor was. Kept by the PC, whatever the window sends. */
+  monitorAt: [number, number] | null;
   gestures: Gestures;
   shortcuts: Shortcut[];
   preferredIp: string | null;
-  pauseHotkey: Hotkey;
   openHotkey: Hotkey;
   /** The offer of the first run has been answered. */
   startOffered: boolean;
@@ -107,8 +116,17 @@ export interface AppState {
   };
   os: Os;
   notices: string[];
-  hotkeys: Record<Role, HotkeyState>;
+  hotkey: HotkeyState;
   launch: Launch;
+  display: {
+    driver: Driver;
+    /** It is being installed or removed. */
+    busy: boolean;
+    /** Windows has to restart to finish that. */
+    restart: boolean;
+    /** What came of it, where there is something to say. */
+    message: string | null;
+  };
 }
 
 export const getState = () => invoke<AppState>('get_state');
@@ -117,16 +135,19 @@ export const updateSettings = (settings: Settings) =>
 export const resetShortcuts = () => invoke<AppState>('reset_shortcuts');
 export const regenerate = () => invoke<AppState>('regenerate');
 export const selectIp = (ip: string | null) => invoke<AppState>('select_ip', { ip });
-/** While a key is being read, so that the hotkeys reach the window. */
+/** While a key is being read, so that the hotkey reaches the window. */
 export const setRecording = (recording: boolean) =>
   invoke<void>('set_recording', { recording });
 export const setPaused = (paused: boolean) => invoke<AppState>('set_paused', { paused });
-export const setHotkey = (role: Role, hotkey: Hotkey) =>
-  invoke<AppState>('set_hotkey', { role, hotkey });
+export const setHotkey = (hotkey: Hotkey) => invoke<AppState>('set_hotkey', { hotkey });
 export const setAutostart = (on: boolean) => invoke<AppState>('set_autostart', { on });
 export const setStartMenu = (on: boolean) => invoke<AppState>('set_start_menu', { on });
 export const answerOffer = (autostart: boolean, startMenu: boolean) =>
   invoke<AppState>('answer_offer', { autostart, startMenu });
+/** Both wait for the user and for Windows. A refusal comes with its reason. */
+export const installDisplay = () => invoke<AppState>('install_display');
+export const removeDisplay = () => invoke<AppState>('remove_display');
+export const licenses = () => invoke<License[]>('licenses');
 /** The window has been used, so it is not to close by itself. */
 export const touched = () => invoke<void>('touched');
 /** Nothing stands in the way of the window closing. */

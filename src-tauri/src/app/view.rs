@@ -6,6 +6,7 @@ use serde::Serialize;
 
 use super::startup::Autostart;
 use crate::config::{KeyCombo, Settings};
+use crate::display::driver::{file, Driver, LICENSES};
 use crate::input::TargetOs;
 use crate::network::{qr_svg, Candidate};
 use crate::server::Status;
@@ -37,8 +38,33 @@ pub struct AppState {
     pub os: TargetOs,
     /// Settings file trouble.
     pub notices: Vec<String>,
-    pub hotkeys: Hotkeys,
+    pub hotkey: HotkeyState,
     pub launch: Launch,
+    pub display: DisplayState,
+}
+
+/// The driver of the extra monitor, and what was last done with it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DisplayState {
+    /// As last read, which is not for twice a second.
+    pub driver: Driver,
+    /// It is being installed or removed.
+    pub busy: bool,
+    /// Windows has to restart to finish that.
+    pub restart: bool,
+    /// What came of it, in words for the user, where there is something to say.
+    pub message: Option<String>,
+}
+
+impl Default for DisplayState {
+    fn default() -> Self {
+        Self {
+            driver: Driver::None,
+            busy: false,
+            restart: false,
+            message: None,
+        }
+    }
 }
 
 /// Starting without a mouse.
@@ -52,22 +78,31 @@ pub struct Launch {
     pub offer: bool,
 }
 
-/// The hotkeys of the settings, as the OS has them.
-#[derive(Clone, Debug, Default, Serialize)]
-pub struct Hotkeys {
-    pub pause: HotkeyState,
-    pub open: HotkeyState,
-}
-
-/// Whether a hotkey is at work.
+/// Whether the global hotkey is at work.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct HotkeyState {
     /// Registered with the OS.
     pub active: bool,
     /// The combination that was not registered at the last attempt.
     pub refused: Option<KeyCombo>,
-    /// It was refused for being the other hotkey's, not by the OS.
-    pub clash: bool,
+}
+
+/// The licence of a piece of software that comes with PocketPad.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct License {
+    pub name: &'static str,
+    pub text: String,
+}
+
+/// As the exe has them, so that they go wherever it goes.
+pub fn licenses() -> Vec<License> {
+    LICENSES
+        .into_iter()
+        .filter_map(|(name, path)| {
+            let text = String::from_utf8_lossy(&file(path)?).into_owned();
+            Some(License { name, text })
+        })
+        .collect()
 }
 
 /// The QR image of the last URL, which is asked for twice a second.
@@ -224,6 +259,25 @@ mod tests {
     }
 
     #[test]
+    fn the_licences_of_what_comes_along_are_read_from_the_exe() {
+        let all = licenses();
+        let names: Vec<&str> = all.iter().map(|license| license.name).collect();
+        assert_eq!(
+            names,
+            [
+                "Virtual Display Driver 26.12.3",
+                "Windows-driver-samples（Microsoft）"
+            ]
+        );
+        assert!(all[0].text.starts_with("MIT License"), "{}", all[0].text);
+        assert!(all[0].text.contains("Copyright (c) 2024 Virtual Display"));
+        assert!(all[1]
+            .text
+            .starts_with("The Microsoft Public License (MS-PL)"));
+        assert!(all[1].text.contains("Copyright (c) 2015 Microsoft"));
+    }
+
+    #[test]
     fn serializes_with_the_names_the_window_reads() {
         let state = AppState {
             connection: connection(&Ok(47800), &found(), None, "abc", &mut QrCache::default()),
@@ -231,8 +285,9 @@ mod tests {
             status: Status::default(),
             os: TargetOs::Windows,
             notices: Vec::new(),
-            hotkeys: Default::default(),
+            hotkey: Default::default(),
             launch: Default::default(),
+            display: Default::default(),
         };
         let value = serde_json::to_value(state).unwrap();
         let mut names: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
@@ -241,7 +296,8 @@ mod tests {
             names,
             [
                 "candidates",
-                "hotkeys",
+                "display",
+                "hotkey",
                 "ip",
                 "launch",
                 "notices",
@@ -263,11 +319,12 @@ mod tests {
         for name in ["startMenu", "temporary", "offer"] {
             assert_eq!(value["launch"][name], Value::from(false), "{name}");
         }
-        for name in ["pause", "open"] {
-            let hotkey = &value["hotkeys"][name];
-            assert_eq!(hotkey["active"], Value::from(false), "{name}");
-            assert_eq!(hotkey["refused"], Value::Null, "{name}");
-            assert_eq!(hotkey["clash"], Value::from(false), "{name}");
+        assert_eq!(value["display"]["driver"], Value::from("none"));
+        assert_eq!(value["display"]["message"], Value::Null);
+        for name in ["busy", "restart"] {
+            assert_eq!(value["display"][name], Value::from(false), "{name}");
         }
+        assert_eq!(value["hotkey"]["active"], Value::from(false));
+        assert_eq!(value["hotkey"]["refused"], Value::Null);
     }
 }

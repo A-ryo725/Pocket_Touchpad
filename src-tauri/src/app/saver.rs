@@ -33,8 +33,12 @@ impl Saver {
         })
     }
 
-    pub fn schedule(&self, settings: Settings) {
-        *lock(&self.pending) = Some(settings);
+    /// Has what `latest` says written. It is asked with the pending value held,
+    /// so that of two who schedule, an older reading cannot be left.
+    pub fn schedule(&self, latest: impl FnOnce() -> Settings) {
+        let mut pending = lock(&self.pending);
+        *pending = Some(latest());
+        drop(pending);
         self.changed.notify_one();
     }
 
@@ -138,16 +142,16 @@ mod tests {
         let (saver, path) = saver(&dir);
         tokio::spawn(saver.clone().run(|| {}));
 
-        saver.schedule(speed(2.0));
+        saver.schedule(|| speed(2.0));
         after(200).await;
         assert_eq!(saved(&path), None);
-        saver.schedule(speed(3.0));
+        saver.schedule(|| speed(3.0));
         after(200).await;
         assert_eq!(saved(&path), None);
         after(150).await;
         assert_eq!(saved(&path), Some(3.0));
 
-        saver.schedule(speed(4.0));
+        saver.schedule(|| speed(4.0));
         after(350).await;
         assert_eq!(saved(&path), Some(4.0));
     }
@@ -158,7 +162,7 @@ mod tests {
         let (saver, path) = saver(&dir);
         saver.flush();
         assert_eq!(saved(&path), None);
-        saver.schedule(speed(2.0));
+        saver.schedule(|| speed(2.0));
         saver.flush();
         assert_eq!(saved(&path), Some(2.0));
         fs::remove_file(&path).unwrap();
@@ -174,7 +178,7 @@ mod tests {
         let blocker = dir.0.join("settings.json.tmp");
         fs::create_dir_all(&blocker).unwrap();
 
-        saver.schedule(speed(2.0));
+        saver.schedule(|| speed(2.0));
         assert!(saver.flush());
         let notices = saver.notices();
         assert_eq!(notices.len(), 1);
@@ -200,10 +204,10 @@ mod tests {
             seen.fetch_add(1, Ordering::SeqCst);
         }));
 
-        saver.schedule(speed(2.0));
+        saver.schedule(|| speed(2.0));
         after(350).await;
         assert_eq!(count.load(Ordering::SeqCst), 1);
-        saver.schedule(speed(3.0));
+        saver.schedule(|| speed(3.0));
         after(350).await;
         // The same trouble again is not news.
         assert_eq!(count.load(Ordering::SeqCst), 1);
@@ -212,7 +216,7 @@ mod tests {
     #[test]
     fn without_a_folder_saving_reports_it() {
         let saver = Saver::new(None);
-        saver.schedule(speed(2.0));
+        saver.schedule(|| speed(2.0));
         assert!(saver.flush());
         assert_eq!(saver.notices().len(), 1);
     }

@@ -6,9 +6,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
-use pocketpad_lib::config::{Mode, Settings};
+use pocketpad_lib::config::{Mode, MonitorKind, Settings};
+use pocketpad_lib::display::{Area, Layout, Look, Monitors, Shown, Size};
 use pocketpad_lib::input::{
-    Contact, InputBackend, InputEngine, InputError, Key, MouseButton, PenSample,
+    Aim, Contact, InputBackend, InputEngine, InputError, Key, MouseButton, PenSample,
 };
 use pocketpad_lib::screen::{Picture, Pictures, Source, Wanted};
 use pocketpad_lib::server::{self, Hub, Timing};
@@ -48,6 +49,7 @@ impl InputBackend for Pens {
     fn zoom(&mut self, _: i32) -> Result<(), InputError> {
         Ok(())
     }
+    fn aim(&mut self, _: Option<Aim>) {}
     fn pen(&mut self, sample: PenSample) -> Result<(), InputError> {
         let _ = self.0.send(sample);
         Ok(())
@@ -65,6 +67,8 @@ struct Camera {
     running: AtomicI32,
     started: AtomicU32,
     failing: Mutex<Option<String>>,
+    /// The screen asked for, each time it started.
+    screens: Mutex<Vec<Option<String>>>,
 }
 
 impl Camera {
@@ -72,6 +76,8 @@ impl Camera {
         let camera = self.clone();
         Arc::new(move |wanted: &Wanted, pictures: &Pictures| {
             camera.started.fetch_add(1, Ordering::SeqCst);
+            let screen = wanted.screen().map(str::to_string);
+            camera.screens.lock().unwrap().push(screen);
             camera.running.fetch_add(1, Ordering::SeqCst);
             let result = camera.film(wanted, pictures);
             camera.running.fetch_sub(1, Ordering::SeqCst);
@@ -306,6 +312,88 @@ async fn a_second_monitor_is_shown_without_the_switch_and_through_a_pause() {
     assert!(again.is_err());
     assert_eq!(server.camera.running(), 1);
     assert_eq!(server.camera.started.load(Ordering::SeqCst), 1);
+}
+
+/// The screens of a pretend PC, with room for one monitor more.
+#[derive(Default)]
+struct Desk(Option<Shown>);
+
+const EXTRA: &str = r"\\.\DISPLAY2";
+
+impl Monitors for Desk {
+    fn attach(&mut self, _: Size, _: Option<(i32, i32)>) -> Result<Shown, String> {
+        let shown = Shown {
+            name: Some(EXTRA.into()),
+            area: Area {
+                x: 1920,
+                y: 0,
+                width: 1440,
+                height: 1080,
+            },
+        };
+        self.0 = Some(shown.clone());
+        Ok(shown)
+    }
+
+    fn detach(&mut self) -> Result<(), String> {
+        self.0 = None;
+        Ok(())
+    }
+
+    fn tidy(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn look(&self) -> Option<Look> {
+        let main = Area {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        Some(Look {
+            layout: Layout {
+                main,
+                origin: (0, 0),
+                extra: self.0.clone(),
+            },
+            ours: self.0.is_some(),
+        })
+    }
+
+    fn watch(&mut self, _: Box<dyn Fn() + Send>) {}
+}
+
+#[tokio::test]
+async fn a_wider_desktop_films_the_monitor_it_attached() {
+    let server = start().await;
+    server.hub.set_monitors(Box::new(Desk::default()));
+    server.change(|settings| settings.mode = Mode::Monitor);
+    let mut socket = server.connect().await;
+    let early = timeout(Duration::from_millis(300), next(&mut socket, "offer")).await;
+    assert!(early.is_err(), "before the tablet has said its size");
+
+    let view = json!({"type": "view", "width": 1024, "height": 768});
+    say(&mut socket, view).await;
+    let offer = next(&mut socket, "offer").await;
+    let _video = watch(&mut socket, &offer).await;
+    server.camera.until_running(1).await;
+    assert_eq!(
+        *server.camera.screens.lock().unwrap(),
+        [Some(EXTRA.to_string())]
+    );
+
+    // The same as the main screen instead.
+    server.change(|settings| settings.monitor_kind = MonitorKind::Mirror);
+    let offer = next(&mut socket, "offer").await;
+    let _video = watch(&mut socket, &offer).await;
+    server.camera.until_running(1).await;
+    let main = async {
+        while server.camera.screens.lock().unwrap().last() != Some(&None) {
+            sleep(Duration::from_millis(5)).await;
+        }
+    };
+    timeout(PATIENCE, main).await.expect("the main screen");
 }
 
 #[tokio::test]

@@ -1,4 +1,4 @@
-//! What the main screen shows, and its cursor.
+//! What a screen shows, and its cursor.
 
 use std::time::Duration;
 

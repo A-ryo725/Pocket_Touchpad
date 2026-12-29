@@ -6,8 +6,7 @@ type Event =
   | ['move' | 'scroll', number, number]
   | ['button', Button, ButtonState]
   | ['pinch', number]
-  | ['gesture', Gesture]
-  | ['dragStart'];
+  | ['gesture', Gesture];
 
 let events: Event[];
 let pad: TouchpadMachine;
@@ -70,7 +69,6 @@ beforeEach(() => {
     button: (b, s) => events.push(['button', b, s]),
     pinch: (ratio) => events.push(['pinch', ratio]),
     gesture: (id) => events.push(['gesture', id]),
-    dragStart: () => events.push(['dragStart']),
     buttonHeld: () => held,
   });
 });
@@ -149,7 +147,7 @@ describe('one finger', () => {
 describe('tap and drag', () => {
   it('tapThenDragSendsSingleDown', () => {
     startDrag(0);
-    expect(events).toEqual([down, ['dragStart'], ['move', 20, 0]]);
+    expect(events).toEqual([down, ['move', 20, 0]]);
     pad.up(2, 200);
     pad.tick(200 + defaultTuning.dragLockMs);
     expect(buttons()).toEqual([down, up]);
@@ -176,7 +174,7 @@ describe('tap and drag', () => {
     pad.down(2, 100, 100, 100);
     expect(pad.needsTick()).toBe(true);
     pad.tick(101 + defaultTuning.tapMaxMs);
-    expect(events).toEqual([down, ['dragStart']]);
+    expect(events).toEqual([down]);
     expect(pad.needsTick()).toBe(false);
     pad.up(2, 600);
     pad.tick(600 + defaultTuning.dragLockMs);
@@ -786,7 +784,7 @@ describe('no click around a scroll', () => {
     startDrag(t);
     pad.up(2, t + 200);
     pad.tick(t + 200 + defaultTuning.dragLockMs);
-    expect(events).toEqual([down, ['dragStart'], ['move', 20, 0], up]);
+    expect(events).toEqual([down, ['move', 20, 0], up]);
   });
 });
 

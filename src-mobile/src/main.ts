@@ -8,6 +8,7 @@ import { createScreen } from './screen';
 import { createTouch } from './touch';
 import { TouchpadMachine, defaultTuning } from './touchpad';
 import { createUi } from './ui';
+import { goesFullscreen, viewSize } from './view';
 
 let config: ClientConfig | undefined;
 
@@ -46,6 +47,18 @@ const link = new Connection(
       lockOrientation();
     },
     offer: (offer) => void screenView.offer(offer),
+    size() {
+      const page = document.documentElement;
+      // Named in style.css, as `env()` cannot be read from here.
+      const style = getComputedStyle(page);
+      const safe = (edge: string) => parseFloat(style.getPropertyValue(`--safe-${edge}`)) || 0;
+      return viewSize(
+        screen,
+        { width: page.clientWidth, height: page.clientHeight },
+        { width: safe('left') + safe('right'), height: safe('top') + safe('bottom') },
+        goesFullscreen(window, document),
+      );
+    },
     closed() {
       screenView.stop();
       lostLifts.clear();
@@ -71,22 +84,12 @@ const sender = new Sender(
 
 const arbiter = new ButtonArbiter((button, state) => sender.button(button, state));
 
-function vibrate() {
-  if (config?.haptics && link.socket) navigator.vibrate?.(defaultTuning.vibrateMs);
-}
-
 const machine = new TouchpadMachine({
   move: (dx, dy) => sender.move(dx, dy),
   scroll: (dx, dy) => sender.scroll(dx, dy),
   pinch: (ratio) => sender.pinch(ratio),
-  gesture(id) {
-    sender.gesture(id);
-    vibrate();
-  },
-  button(button, state) {
-    if (arbiter.set('pad', button, state) && state !== ButtonState.Up) vibrate();
-  },
-  dragStart: vibrate,
+  gesture: (id) => sender.gesture(id),
+  button: (button, state) => arbiter.set('pad', button, state),
   buttonHeld: () => arbiter.holds('zone'),
 });
 
@@ -94,11 +97,10 @@ const ui = createUi({
   shortcut(shortcutId) {
     machine.stopInertia();
     sender.shortcut(shortcutId);
-    vibrate();
   },
   press(button) {
     machine.stopInertia();
-    if (arbiter.set('zone', button, ButtonState.Down)) vibrate();
+    arbiter.set('zone', button, ButtonState.Down);
   },
   release: (button) => arbiter.set('zone', button, ButtonState.Up),
 });
@@ -226,9 +228,7 @@ function lockOrientation() {
 // Capturing, as a finger in pen mode gets no further but may do this.
 addEventListener('pointerup', async () => {
   screenView.touched();
-  // Element fullscreen on WebKit has an exit gesture and overlay that fight a touchpad.
-  if ('ongesturestart' in window) return;
-  if (!document.fullscreenEnabled || document.fullscreenElement) return;
+  if (!goesFullscreen(window, document) || document.fullscreenElement) return;
   try {
     await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
   } catch {

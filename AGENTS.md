@@ -31,6 +31,7 @@
   - `rust-embed`：スマホ側Webアセットのバイナリ内包
   - `str0m`：PC画面の映像の送信（WebRTC）。取り込みと圧縮はWindowsの標準機能（DXGI、Media Foundation）
   - OS低レベル入力API：Windowsは `windows` (`SendInput`)、macOSは `core-graphics` (`CGEventPost`)
+  - 仮想モニター（サブモニターの「画面を広げる」）：同梱する署名済みの Virtual Display Driver と、Windowsの標準機能（SetupAPI、ディスプレイ設定）
   - `if-addrs`（LAN IP自動判別）、`qrcode`、`serde` / `serde_json`、`rand`
 - **スマホ側クライアント**: **Vanilla TypeScript + Vite**（React/Vue等のフレームワーク禁止）
 - **通信**: 同一LAN内ローカルHTTP + ローカルWebSocket（Binary Frame、`TCP_NODELAY` 有効）。PC画面の映像だけは、同一LAN内のWebRTC（UDP）で送る
@@ -57,6 +58,7 @@
 │   └── dist/                # ビルド成果物（PC側バイナリへ rust-embed で内包）
 ├── src-desktop/             # PC側設定UI（Tauri WebView用：QR・感度・ショートカット・表示設定）
 └── src-tauri/               # PC側Rustバックエンド
+    ├── driver/              # 同梱する仮想モニターのドライバとライセンス（中身を変えない）
     └── src/
         ├── main.rs / lib.rs # Tauri起動・トレイ・グローバルホットキー
         ├── server/          # 内蔵HTTP / WebSocketサーバー（TCP_NODELAY必須）
@@ -69,6 +71,13 @@
         │   ├── mod.rs       # 映像の取得元の型、OSごとの選択
         │   ├── stream.rs    # WebRTCでの送信（OS非依存）
         │   └── windows/     # 取り込み・変換・圧縮 (#[cfg(windows)])
+        ├── display/         # サブモニターで足す仮想モニター
+        │   ├── mod.rs       # 型、Monitors トレイト、OSごとの選択
+        │   ├── keeper.rs    # 出す・消す・待つの判断（OS非依存）
+        │   ├── layout.rs    # 解像度選び、置く場所（OS非依存）
+        │   ├── worker.rs    # 出し入れを行う専用スレッド
+        │   ├── driver.rs    # 導入の結果と記録（OS非依存）
+        │   └── windows/     # 出し入れ、ドライバの導入と削除 (#[cfg(windows)])
         ├── config/          # 設定永続化・OS別デフォルトショートカット管理
         └── network/         # LAN IP自動判別・ワンタイムトークン・QR生成
 ```
@@ -96,6 +105,7 @@
 
 ### 4.3 クロスプラットフォーム・OS抽象化ルール
 - Phase 1 は Windows 10/11 を先行実装するが、OS固有コード（`windows-rs` の `SendInput` 等）をサーバー層やジェスチャー処理に直接書いてはならない。
+- 仮想モニターの出し入れと、ドライバの導入・削除のOS固有コードは `src-tauri/src/display/windows/` の中だけに置き、出し入れは `Monitors` トレイト経由で使う。
 - 画面の取り込みと圧縮のOS固有コードは `src-tauri/src/screen/` の中だけに置き、外からは `Source` として使う。入力は次のとおり。
 - 必ず `src-tauri/src/input/mod.rs` の `InputBackend` トレイト経由で呼び出し、OS固有実装は `#[cfg(target_os = "windows")]` / `#[cfg(target_os = "macos")]` で分離する。
 - ショートカット定義はOS非依存の論理キー表現を用い、Windows（`Ctrl`/`Alt`/`Win`）と macOS（`Cmd`/`Option`）の変換およびデフォルトプリセット自動切替を綺麗に行える構造にする。
@@ -104,7 +114,7 @@
 - **切断時フェイルセーフ（必須）**: WebSocket切断・タイムアウト・エラー発生時、押下状態にあるすべてのマウスボタンおよび修飾キーをPC側で即座に強制解放する（「クリック/Ctrl押しっぱなし」を絶対に起こさない）。
 - **ワンタイムトークン認証**: 起動ごとに128bit以上のランダムトークンを生成し、未認証またはトークン不一致のWebSocket接続は即座に拒否する。
 - **プライバシー**: 外部サーバーへの通信・アナリティクス・テレメトリ送信を一切実装しない。
-- **単一配布維持**: 仮想マウスドライバや外部ランタイムの別途インストールを必要とする依存関係を追加しない。`src-mobile/dist` は必ず `rust-embed` でPCバイナリに内包する。
+- **単一配布維持**: 仮想マウスドライバや外部ランタイムの別途インストールを必要とする依存関係を追加しない。`src-mobile/dist` は必ず `rust-embed` でPCバイナリに内包する。例外：基本機能はドライバなしで動くこと。サブモニターの拡張だけは、同梱した署名済みドライバを使う人の操作で入れてよい。
 
 ---
 
@@ -142,7 +152,7 @@ cargo clippy --all-targets -- -D warnings
 - [ ] ホットパスにJSONパースや不要な待ち時間が混入していないか
 - [ ] スマホ画面に設定ボタンなど誤操作を招く要素が増えていないか
 - [ ] `src-mobile/dist` の合計サイズが 100KB 以下か
-- [ ] OS固有APIが `input/`・`screen/` 抽象化層の外に漏れていないか
+- [ ] OS固有APIが `input/`・`screen/`・`display/` 抽象化層の外に漏れていないか
 - [ ] 異常切断時のマウスボタン・修飾キー自動解放が壊れていないか
 - [ ] Phase 1（MVP）のスコープを逸脱した過剰実装になっていないか
 

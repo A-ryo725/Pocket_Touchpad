@@ -53,6 +53,11 @@ it('chooses when a resting palm is ignored', () => {
   expect(changes.at(-1)).toEqual({ palmRejection: 'off' });
 });
 
+it('offers no vibration of the phone', () => {
+  expect(document.querySelector('[data-setting="haptics"]')).toBeNull();
+  expect(document.body.textContent).not.toContain('振動');
+});
+
 it('switches pinch to zoom', () => {
   const form = document.getElementById('settings') as HTMLFormElement;
   const pinch = form.querySelector<HTMLInputElement>('[data-setting="pinchZoom"]')!;
@@ -84,8 +89,8 @@ describe('what the phone or tablet is used as', () => {
     const texts = modes.map((radio) => radio.closest('label')!.textContent!.trim());
     for (const [i, [name, does]] of [
       ['タッチパッド', '指でカーソルを動かします'],
-      ['ペンタブ', 'ペンだけで描けます'],
-      ['サブモニター', 'メインの画面を映し、触れて操作できます'],
+      ['ペンタブ（タブレットのみ）', 'ペンだけで描けます'],
+      ['サブモニター（タブレットのみ）', '端末の画面をPCの画面として使い、触れて操作できます'],
     ].entries()) {
       expect(texts[i]).toBe(name + does);
     }

@@ -1,10 +1,9 @@
 //! Fingers that Windows takes for real ones, with no driver. Needs Windows 10
 //! 1809 or later.
 
-use ::windows::Win32::Foundation::RECT;
 use ::windows::Win32::UI::Controls::{
-    CreateSyntheticPointerDevice, DestroySyntheticPointerDevice, HSYNTHETICPOINTERDEVICE,
-    POINTER_FEEDBACK_DEFAULT, POINTER_TYPE_INFO, POINTER_TYPE_INFO_0,
+    CreateSyntheticPointerDevice, HSYNTHETICPOINTERDEVICE, POINTER_FEEDBACK_DEFAULT,
+    POINTER_TYPE_INFO, POINTER_TYPE_INFO_0,
 };
 use ::windows::Win32::UI::Input::Pointer::{
     InjectSyntheticPointerInput, POINTER_FLAGS, POINTER_FLAG_CANCELED, POINTER_FLAG_DOWN,
@@ -13,58 +12,62 @@ use ::windows::Win32::UI::Input::Pointer::{
 };
 use ::windows::Win32::UI::WindowsAndMessaging::PT_TOUCH;
 
-use super::{desktop_origin, main_screen, pixel_at};
+use super::{destroy, pixel_at};
+use crate::input::apart::Kind;
 use crate::input::fingers::{Fingers, Injector};
-use crate::input::{Contact, InputError, TouchPhase, MAX_TOUCHES};
+use crate::input::{Aim, Contact, InputError, TouchPhase, MAX_TOUCHES};
 
 /// What `input::fingers` says which frames to give to.
 pub type Touch = Fingers<Device>;
 
-pub struct Device(HSYNTHETICPOINTERDEVICE);
+/// A device for the fingers on one screen.
+pub struct Device {
+    handle: HSYNTHETICPOINTERDEVICE,
+    aim: Aim,
+}
 
 // SAFETY: the handle has one owner and is not bound to the thread that made it.
 unsafe impl Send for Device {}
 
 impl Device {
-    pub fn new() -> std::result::Result<Self, InputError> {
+    pub fn new(aim: Aim) -> std::result::Result<Self, InputError> {
         // With Windows' own circles, so that the touches can be seen.
         // SAFETY: takes plain values.
         unsafe {
             CreateSyntheticPointerDevice(PT_TOUCH, MAX_TOUCHES as u32, POINTER_FEEDBACK_DEFAULT)
         }
-        .map(Self)
+        .map(|handle| Self { handle, aim })
         .map_err(|_| InputError::Rejected)
     }
 }
 
 impl Injector for Device {
     fn inject(&self, contacts: &[Contact]) -> std::result::Result<(), InputError> {
-        let (screen, origin) = (main_screen(), desktop_origin());
         let mut frame = [POINTER_TYPE_INFO::default(); MAX_TOUCHES];
         let count = contacts.len().min(MAX_TOUCHES);
         for (slot, &contact) in frame.iter_mut().zip(contacts) {
-            *slot = info(contact, screen, origin);
+            *slot = info(contact, self.aim);
         }
         // SAFETY: the device is alive, and each union holds what `type` says.
-        unsafe { InjectSyntheticPointerInput(self.0, &frame[..count]) }
+        unsafe { InjectSyntheticPointerInput(self.handle, &frame[..count]) }
             .map_err(|_| InputError::Rejected)
     }
 }
 
 impl Drop for Device {
     fn drop(&mut self) {
-        // SAFETY: made by `new` and destroyed only here.
-        unsafe { DestroySyntheticPointerDevice(self.0) };
+        // A device of the fingers is only kept while it may be used.
+        destroy(Kind::Touch, true, self.handle);
     }
 }
 
-fn info(contact: Contact, screen: RECT, origin: (i32, i32)) -> POINTER_TYPE_INFO {
+fn info(contact: Contact, aim: Aim) -> POINTER_TYPE_INFO {
     let touch = POINTER_TOUCH_INFO {
         pointerInfo: POINTER_INFO {
             pointerType: PT_TOUCH,
             pointerId: contact.id.into(),
             pointerFlags: flags(contact.phase),
-            ptPixelLocation: pixel_at(contact.x, contact.y, screen, origin),
+            ptPixelLocation: pixel_at(contact.x, contact.y, aim),
             ..Default::default()
         },
         ..Default::default()
@@ -90,13 +93,7 @@ fn flags(phase: TouchPhase) -> POINTER_FLAGS {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const MAIN: RECT = RECT {
-        left: 0,
-        top: 0,
-        right: 1920,
-        bottom: 1080,
-    };
+    use crate::testing::MAIN;
 
     #[test]
     fn each_phase_has_its_flags() {
@@ -118,7 +115,11 @@ mod tests {
             y: 0,
             phase: TouchPhase::Down,
         };
-        let info = info(contact, MAIN, (-1280, -200));
+        let left_of_it = Aim {
+            origin: (-1280, -200),
+            ..MAIN
+        };
+        let info = info(contact, left_of_it);
         assert_eq!(info.r#type, PT_TOUCH);
         // SAFETY: a touch holds `touchInfo`.
         let pointer = unsafe { info.Anonymous.touchInfo }.pointerInfo;

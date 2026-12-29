@@ -10,7 +10,8 @@ import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
-const TIME_LIMIT_MS = 60_000;
+// One step sits out the 10s the PC keeps an extra monitor for a lost tablet.
+const TIME_LIMIT_MS = 75_000;
 const WAIT_MS = 5_000;
 const CLOSE_MS = 5_000;
 /** The phone is dropped after 2s of silence, which would release as well. */
@@ -132,17 +133,12 @@ function total(lines, kind) {
     .reduce(([x, y], [dx, dy]) => [x + dx, y + dy], [0, 0]);
 }
 
-async function newContext(browser, size = { width: 390, height: 760 }) {
+async function newContext(browser, size = { width: 390, height: 760 }, screen = size) {
   const context = await browser.newContext({
     viewport: size,
-    screen: size,
+    screen,
     hasTouch: true,
     isMobile: true,
-  });
-  // Counts the haptic pulses.
-  await context.addInitScript(() => {
-    window.vibrations = 0;
-    navigator.vibrate = () => ++window.vibrations > 0;
   });
   // Lets a step keep the PC's word from the page for a while, so that what the
   // page sends meanwhile is as sent before it heard. Pings are not text.
@@ -162,6 +158,31 @@ async function newContext(browser, size = { width: 390, height: 760 }) {
   });
   return context;
 }
+
+/**
+ * An iPad Air 4 in Safari, held one way: no fullscreen there, so the browser's
+ * bars stay and take 74px of the screen's height.
+ */
+async function openIpad(browser, url, held) {
+  const [viewport, screen] =
+    held === 'wide'
+      ? [{ width: 1180, height: 746 }, { width: 1180, height: 820 }]
+      : [{ width: 820, height: 1106 }, { width: 820, height: 1180 }];
+  const context = await newContext(browser, viewport, screen);
+  // The page tells WebKit by its gesture events.
+  await context.addInitScript(() => (window.ongesturestart = null));
+  return openPhone(context, url);
+}
+
+/** The sizes of screen the page has told the PC, once there are `count`. */
+const viewsSent = (phone, count) =>
+  until(() => {
+    const views = phone.sent
+      .filter((frame) => typeof frame === 'string' && frame.includes('"type":"view"'))
+      .map((frame) => JSON.parse(frame))
+      .map(({ width, height }) => ({ width, height }));
+    return views.length >= count ? views : undefined;
+  }, `${count} sizes of screen`);
 
 /** A new tab in `context`, which is a phone of its own to the PC. */
 async function openPhone(context, url) {
@@ -517,8 +538,6 @@ async function main(browser, binary, host) {
   });
 
   await step('the left button holds while another finger moves and taps', async (from) => {
-    const buzzes = () => phone.page.evaluate(() => window.vibrations);
-    const before = await buzzes();
     const left = await phone.center('#zone [data-button=left]');
     await phone.start(left);
     await server.wait(from, 'button left down');
@@ -526,11 +545,9 @@ async function main(browser, binary, host) {
     for (let i = 1; i <= 5; i++) await phone.move(left, [x + i * 10, y, 1]);
     await server.wait(from, isMove);
     await phone.end([x + 50, y, 1]);
-    assert.equal(await buzzes(), before + 1, 'the button press buzzes once');
-    // A tap of a button that is already held does nothing, so it must not buzz.
+    // A tap of a button that is already held does nothing.
     await phone.start(left, [x, y, 3]);
     await phone.end([x, y, 3]);
-    assert.equal(await buzzes(), before + 1, 'a suppressed tap buzzed');
     await phone.end();
     await server.wait(from, 'button left up');
     const printed = await settle(from);
@@ -576,7 +593,7 @@ async function main(browser, binary, host) {
 
   await step('a second phone is told the PC is in use', async (from) => {
     const other = await openPhone(await newContext(browser), server.url);
-    await other.status('別のスマホが接続中です');
+    await other.status('別の端末が接続中です');
     await other.tap(pad);
     assert.deepEqual(other.sent, []);
     assert.deepEqual(other.received, []);
@@ -1003,19 +1020,19 @@ async function main(browser, binary, host) {
         const got = text.split(' ').slice(2).map(Number);
         got.forEach((value, i) => assert.ok(Math.abs(value - wanted[i]) <= 200, text));
       };
-      assert.deepEqual(await slate.controls(), LABELS);
+      // Neither the shortcuts nor the click buttons, though the PC has both on.
+      assert.deepEqual(await slate.controls(), []);
       const box = await slate.page.locator('#sheet').boundingBox();
       assert.ok(Math.abs(box.width / box.height - 16 / 9) < 0.01, 'the shape of the screen');
       const middle = await slate.center('#sheet');
       const [x, y] = middle;
 
-      // Fingers: on the pad and on a shortcut.
+      // Fingers on the pad.
       let from = desk.mark();
       await slate.start([x, y, 1]);
       await slate.slide([x, y, 1], 5);
       await slate.end();
       await slate.tap([x, y, 1]);
-      await slate.tap(await slate.center('#bar button >> nth=0'));
       await sleep(300);
       assert.deepEqual(desk.since(from), []);
 
@@ -1034,14 +1051,10 @@ async function main(browser, binary, host) {
       await pen('mouseReleased', middle);
       await desk.wait(down, (text) => text.startsWith('pen hover '));
 
-      // The pen presses shortcuts.
+      // In the dead zone at the edge the pen is off the pad.
       from = desk.mark();
-      const copy = await slate.center('#bar button >> nth=0');
-      await pen('mouseMoved', copy);
+      await pen('mouseMoved', [4, y]);
       await desk.wait(from, 'pen leave', 'the pen to leave the pad');
-      await pen('mousePressed', copy, 0.5);
-      await desk.wait(from, COPY[3], 'the copy shortcut');
-      await pen('mouseReleased', copy);
 
       // A pause in the middle of a stroke lifts the pen, and it stays away.
       from = desk.mark();
@@ -1196,23 +1209,51 @@ async function main(browser, binary, host) {
   }
 
   await step(
+    'the size a WebKit tablet tells is that of the picture as a wide monitor, the whole page',
+    async () => {
+      const wide = await openIpad(browser, second.url, 'wide');
+      await wide.page.locator('#app[data-mode="monitor"]').waitFor();
+      const [view] = await viewsSent(wide, 1);
+      const { width, height } = await wide.page.locator('#pad').boundingBox();
+      // The PC has the bar on, which takes nothing here.
+      assert.deepEqual([width, height], [1180, 746]);
+      assert.deepEqual(view, { width, height });
+
+      // With a home indicator below, as that iPad has.
+      const cdp = await wide.context.newCDPSession(wide.page);
+      await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { bottom: 20 } });
+      await wide.setHidden(true);
+      await wide.status('接続中…');
+      await wide.setHidden(false);
+      const [, indicated] = await viewsSent(wide, 2);
+      const less = await wide.page.locator('#pad').boundingBox();
+      assert.equal(less.height, height - 20);
+      assert.deepEqual(indicated, { width: less.width, height: less.height });
+      assert.deepEqual(wide.errors, []);
+      await wide.context.close();
+
+      const upright = await openIpad(browser, second.url, 'upright');
+      assert.deepEqual(await viewsSent(upright, 1), [view]);
+      assert.deepEqual(upright.errors, []);
+      await upright.context.close();
+    },
+    second,
+  );
+
+  await step(
     'as a second monitor a finger touches the picture, and one from the margin does not',
     async (from) => {
       const size = { width: 1180, height: 820 };
       const context = await newContext(browser, size);
       monitor = await openPhone(context, second.url);
       await monitor.status('');
-      await monitor.page.locator('#bar button').first().waitFor();
+      await monitor.page.locator('#app[data-mode="monitor"]').waitFor();
+      assert.deepEqual(await monitor.controls(), []);
       const box = await monitor.page.locator('#sheet').boundingBox();
       const [x, y] = await monitor.center('#sheet');
       assert.ok(box.y >= 20, `no margin above the picture: ${box.y}`);
-      // The picture reaches the sides; the bar keeps clear of the edges.
+      // The picture reaches the sides.
       assert.equal(box.width, size.width);
-      const bar = await monitor.page.locator('#bar').boundingBox();
-      assert.ok(
-        bar.x >= 12 && bar.x + bar.width <= size.width - 12 && bar.y + bar.height <= size.height - 20,
-        `the bar is at an edge: ${JSON.stringify(bar)}`,
-      );
 
       await monitor.start([x, box.y / 2, 2]);
       await monitor.move([x, y, 2]);
@@ -1220,12 +1261,9 @@ async function main(browser, binary, host) {
       await monitor.start([x, y, 1]);
       await monitor.move([x + box.width / 4, y, 1]);
       await monitor.end();
-      await monitor.tap(await monitor.center('#bar button >> nth=0'));
-      await second.wait(from, COPY[3], 'the copy shortcut');
+      await second.wait(from, touchLine(0, 'up'));
 
-      const printed = second.since(from);
-      const touches = printed.slice(0, -COPY.length).map((line) => line.split(' '));
-      assert.deepEqual(printed.slice(-COPY.length), COPY);
+      const touches = second.since(from).map((line) => line.split(' '));
       assert.deepEqual(touched(from), ['0 down', '0 move', '0 up']);
       const near = (got, wanted) => assert.ok(Math.abs(got - wanted) <= 200, `${got} ${wanted}`);
       for (const [i, across] of [32768, 49151, 49151].entries()) {
@@ -1472,6 +1510,77 @@ async function main(browser, binary, host) {
     assert.deepEqual(touched(from), ['0 down', 'cancel']);
     await monitor.context.close();
   });
+
+  const wider = await startServer(binary, host, ['--extend', '--screen', film]);
+  await step(
+    'as a wider desktop the monitor comes with the tablet, takes its touches and goes after it',
+    async (from) => {
+      const context = await newContext(browser, { width: 1024, height: 768 });
+      const tablet = await openPhone(context, wider.url);
+      const video = tablet.page.locator('#sheet video');
+      const shown = () => video.waitFor({ state: 'visible', timeout: WAIT_MS });
+      const displays = () => wider.since(from).filter((text) => text.startsWith('display '));
+      // 4:3, so the 1440x1080 one, to the right of the main screen.
+      const attach = 'display attach 1440x1080 at 1920,0';
+      await wider.wait(from, attach);
+      await shown();
+      const box = await tablet.page.locator('#sheet').boundingBox();
+      assert.ok(Math.abs(box.width / box.height - 4 / 3) < 0.01, `${box.width}x${box.height}`);
+      await tablet.tap(await tablet.center('#sheet'));
+      await wider.wait(from, (text) => text.startsWith('touch 0 up '));
+
+      // Back before the time is up, it stays. Long enough apart that the first
+      // wait, were it still running, would end well before the second.
+      await tablet.setHidden(true);
+      await tablet.status('接続中…');
+      await tablet.setHidden(false);
+      await shown();
+      await sleep(1000);
+      const lost = performance.now();
+      await tablet.setHidden(true);
+      const gone = await wider.wait(from, 'display detach', 'the detach', 12_000);
+      const after = wider.lines[gone].at - lost;
+      assert.ok(after >= 9900, `detached after ${after.toFixed(0)}ms`);
+      assert.deepEqual(displays(), [attach, 'display detach']);
+
+      const again = wider.mark();
+      await tablet.setHidden(false);
+      await wider.wait(again, attach);
+      await shown();
+      // Another use takes it away at once.
+      wider.tell('mode pen');
+      await wider.wait(again, 'display detach', 'the detach at once', 1000);
+      assert.deepEqual(tablet.errors, []);
+      await context.close();
+    },
+    wider,
+  );
+
+  await step(
+    'a WebKit tablet with its bars showing gets a monitor of the shape that is left',
+    async (from) => {
+      // Not the 1544x1080 that its screen would get: that leaves black at the sides.
+      const attach = 'display attach 1728x1080 at 1920,0';
+      // The step before left the pen tablet chosen.
+      wider.tell('mode monitor');
+      const tablet = await openIpad(browser, wider.url, 'wide');
+      const at = await wider.wait(from, attach);
+      assert.deepEqual(await viewsSent(tablet, 1), [{ width: 1180, height: 746 }]);
+      // The same again on reconnecting, so the monitor stays.
+      await tablet.setHidden(true);
+      await tablet.status('接続中…');
+      await tablet.setHidden(false);
+      await tablet.status('');
+      assert.deepEqual(await viewsSent(tablet, 2), Array(2).fill({ width: 1180, height: 746 }));
+      await tablet.page.locator('#sheet video').waitFor({ state: 'visible', timeout: WAIT_MS });
+      assert.deepEqual(wider.since(at + 1).filter((text) => text.startsWith('display ')), []);
+      wider.tell('mode pen');
+      await wider.wait(at, 'display detach', 'the detach', 1000);
+      assert.deepEqual(tablet.errors, []);
+      await tablet.context.close();
+    },
+    wider,
+  );
 
   const plain = await startServer(binary, host, []);
   await step(

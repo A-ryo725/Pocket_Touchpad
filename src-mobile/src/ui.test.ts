@@ -228,13 +228,27 @@ describe('as a pen tablet or a second monitor', () => {
       ['monitor', 'サブモニター'],
     ] as const) {
       ui.apply(config(mode));
-      expect([zone.hidden, sheet.hidden, bar.hidden]).toEqual([true, false, false]);
+      expect([zone.hidden, sheet.hidden, bar.hidden]).toEqual([true, false, true]);
       expect([sheetName.textContent, app.dataset.mode]).toEqual([name, mode]);
       expect(sheet.properties['--aspect']).toBe('1.6');
     }
     ui.apply(config('touchpad'));
     expect([zone.hidden, sheet.hidden, bar.hidden]).toEqual([false, true, false]);
     expect(app.dataset.mode).toBe('touchpad');
+  });
+
+  it('has no shortcut bar, whatever the setting says, and lets go of a button held on it', () => {
+    const pad = { ...config('touchpad'), shortcuts: [{ id: 7, label: 'コピー' }] };
+    for (const mode of ['pen', 'monitor'] as const) {
+      ui.apply(pad);
+      const key = bar.children[0]!;
+      key.dispatchEvent(pointer('pointerdown', 1));
+      ui.apply({ ...pad, mode });
+      expect([bar.hidden, key.classes.has('pressed')]).toEqual([true, false]);
+    }
+    // The setting is as it was, so the bar is back with the touchpad.
+    ui.apply(pad);
+    expect(bar.hidden).toBe(false);
   });
 
   it('forgets what a finger held before, whose lift it will not hear of', () => {

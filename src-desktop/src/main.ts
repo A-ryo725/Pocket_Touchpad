@@ -6,8 +6,10 @@ import { createShortcutEditor } from './editor';
 import { createGestureSettings } from './gestures';
 import { createHotkeySettings, hotkeyWarning } from './hotkey';
 import { icon } from './icon';
-import { bindControls, createStore, showScreenProblem, showSettings } from './settings';
+import { createMonitorSettings, showLicenses } from './monitor';
+import { bindControls, createStore, showScreenProblem } from './settings';
 import { createStartup } from './startup';
+import { createTabs } from './tabs';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -28,12 +30,8 @@ function setText(id: string, text: string) {
 
 function showNotices() {
   const warnings = [...(latest?.notices ?? [])];
-  if (latest) {
-    for (const role of ['pause', 'open'] as const) {
-      const refused = hotkeyWarning(latest, role);
-      if (refused) warnings.push(refused);
-    }
-  }
+  const refused = latest && hotkeyWarning(latest);
+  if (refused) warnings.push(refused);
   const messages = warnings.map((text) => ({ text, kind: 'warning' }));
   if (failure) messages.push({ text: failure, kind: 'error' });
   // Unchanged text must stay, or a screen reader announces it again.
@@ -72,7 +70,7 @@ function showConnection(state: AppState) {
       : paused
         ? '一時停止中'
         : connected
-          ? 'スマホ接続中'
+          ? '接続中'
           : '接続待ち',
   );
   pause.disabled = false;
@@ -84,14 +82,13 @@ function showConnection(state: AppState) {
     connected
       ? paused
         ? 'スマホの操作はPCに届きません。\n「再開」で元に戻ります。'
-        : '別のスマホをつなぐには、\n「切断してQRを更新」を押します。'
+        : '別の端末をつなぐには、\n「切断してQRを更新」を押します。'
       : url
         ? paused
           ? 'QRコードで接続できますが、\n「再開」まで操作は届きません。'
-          : 'PCと同じWi-Fiのスマホで\nQRコードを読み取ってください。'
+          : 'PCと同じWi-Fiのスマホまたはタブレットで\nQRコードを読み取ってください。'
         : '',
   );
-  setText('url', url ?? '');
   $('firewall').hidden = status.connected || !url;
 
   const ms = (value: number | null) => (value === null ? '–' : `${value.toFixed(1)} ms`);
@@ -102,9 +99,9 @@ function showConnection(state: AppState) {
 }
 
 function showNetworks(state: AppState) {
-  const { candidates, ip, settings } = state;
+  const { candidates, settings } = state;
   const chosen = settings.preferredIp;
-  const signature = JSON.stringify([candidates, ip, chosen]);
+  const signature = JSON.stringify([candidates, chosen]);
   // An open list must not be rebuilt under the pointer; `blur` catches up.
   if (signature !== shownNetworks && document.activeElement !== network) {
     shownNetworks = signature;
@@ -115,10 +112,10 @@ function showNetworks(state: AppState) {
   if (network.value !== value) network.value = value;
 }
 
-function rebuildNetworks({ candidates, ip, settings }: AppState) {
+function rebuildNetworks({ candidates, settings }: AppState) {
   const chosen = settings.preferredIp;
   const options = [
-    new Option(!chosen && ip ? `自動（${ip}）` : '自動', ''),
+    new Option('自動', ''),
     ...candidates.map(
       (c) => new Option(`${c.name}（${c.ip}）${c.isVirtual ? '・仮想' : ''}`, c.ip),
     ),
@@ -134,7 +131,7 @@ function render(state: AppState) {
   showConnection(state);
   showNetworks(state);
   diagnosis.show(state);
-  showSettings(form, state.settings);
+  monitor.show(state);
   showScreenProblem(state.status.screenProblem);
   hotkey.show(state);
   startup.show(state);
@@ -172,7 +169,7 @@ const shortcuts = createShortcutEditor({
 const gestures = createGestureSettings({ change: store.change, record: shortcuts.record });
 
 const hotkey = createHotkeySettings({
-  set: (role, chosen) => store.run(() => api.setHotkey(role, chosen)),
+  set: (chosen) => store.run(() => api.setHotkey(chosen)),
   record: shortcuts.record,
 });
 
@@ -184,6 +181,15 @@ const startup = createStartup({
 
 const diagnosis = createDiagnosis();
 
+createTabs();
+
+const monitor = createMonitorSettings(form, {
+  change: store.change,
+  install: api.installDisplay,
+  remove: api.removeDisplay,
+  reload: () => store.run(api.getState),
+});
+
 const autoHide = watchAutoHide({
   // Left to close, the window is at worst one the user opens again.
   touched: () => void api.touched().catch(() => {}),
@@ -191,6 +197,7 @@ const autoHide = watchAutoHide({
   keep: () =>
     !latest ||
     store.unsaved() ||
+    latest.display.busy ||
     latest.status.paused ||
     latest.launch.temporary ||
     !$('problem').hidden ||
@@ -198,7 +205,7 @@ const autoHide = watchAutoHide({
     document.querySelector('dialog[open]') !== null,
 });
 
-bindControls(form, store.change);
+bindControls(form, monitor.change);
 network.addEventListener('change', () => {
   const ip = network.value || null;
   store.run(() => api.selectIp(ip));
@@ -215,6 +222,8 @@ async function start() {
   await api.onState(store.receive);
   // As a command, so that its settings are taken.
   store.run(api.getState);
+  // Without them the window works all the same.
+  api.licenses().then(showLicenses, () => {});
 }
 
 start().catch((error) => {

@@ -13,6 +13,7 @@ const state = {
   ],
   problem: null,
   settings: {
+    mode: 'touchpad',
     preferredIp: null,
     shortcuts: [],
     gestures: {
@@ -22,7 +23,6 @@ const state = {
       swipeRight: { type: 'none' },
       tap: { type: 'none' },
     },
-    pauseHotkey: { enabled: true, modifiers: ['ctrl', 'alt'], key: 'KeyP' },
     openHotkey: { enabled: true, modifiers: ['ctrl', 'alt'], key: 'KeyO' },
   },
   status: {
@@ -37,11 +37,9 @@ const state = {
   },
   os: 'windows',
   notices: [],
-  hotkeys: {
-    pause: { active: true, refused: null, clash: false },
-    open: { active: true, refused: null, clash: false },
-  },
+  hotkey: { active: true, refused: null },
   launch: { autostart: 'off', startMenu: false, temporary: false, offer: false },
+  display: { driver: 'none', busy: false, restart: false, message: null },
 } as unknown as AppState;
 
 /** What the app would emit, and what it was asked. */
@@ -53,6 +51,7 @@ const app = vi.hoisted(() => ({
   touched: 0,
   paused: [] as boolean[],
   recording: [] as boolean[],
+  installed: 0,
 }));
 
 vi.mock('./api', () => ({
@@ -85,6 +84,12 @@ vi.mock('./api', () => ({
   selectIp: async () => {
     throw 'refused';
   },
+  installDisplay: async () => {
+    app.installed++;
+    return state;
+  },
+  removeDisplay: async () => state,
+  licenses: async () => [{ name: 'A driver', text: 'MIT License' }],
 }));
 
 const settle = () => new Promise((resolve) => setTimeout(resolve));
@@ -126,6 +131,11 @@ it('goes when asked, unless something is showing', async () => {
   expect(asked()).toBe(0);
   app.emit({ ...connected, launch: { ...state.launch, temporary: true } });
   expect(asked()).toBe(0);
+  app.emit({ ...connected, display: { ...state.display, busy: true } });
+  expect(asked()).toBe(0);
+  app.emit(connected);
+  // The settings are taken again once the work on the driver is done.
+  await settle();
   app.emit(connected);
   const dialog = document.getElementById('diagnosis') as HTMLDialogElement;
   dialog.showModal();
@@ -144,6 +154,17 @@ it('mentions the firewall only while a phone could be waiting to get through', (
   expect(hint().hidden).toBe(true);
   app.emit(state); // No address, so there is no page to open.
   expect(hint().hidden).toBe(true);
+});
+
+it('shows no address of this PC beside the code', () => {
+  const url = 'http://192.168.1.2:47800/?t=abc';
+  // A list in use is left as it is.
+  document.getElementById('network')!.blur();
+  app.emit({ ...state, url, ip: '192.168.1.2', candidates: [] });
+  const auto = document.querySelector<HTMLOptionElement>('#network option[value=""]')!;
+  expect(auto.textContent).toBe('自動');
+  expect(document.getElementById('connection')!.textContent).not.toContain('192.168.1.2');
+  app.emit(state);
 });
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -171,7 +192,15 @@ it('pauses and resumes, and shows which it is', async () => {
   await settle();
   expect(app.paused).toEqual([true, false]);
   app.emit(connected());
-  expect($('status').textContent).toBe('スマホ接続中');
+  expect($('status').textContent).toBe('接続中');
+});
+
+it('says what to read the code with', () => {
+  app.emit({ ...state, url: 'http://192.168.1.2:47800/?t=abc' });
+  expect($('hint').textContent!.replace('\n', '')).toBe(
+    'PCと同じWi-FiのスマホまたはタブレットでQRコードを読み取ってください。',
+  );
+  app.emit(state);
 });
 
 it('says it is paused with no phone there too', () => {
@@ -193,12 +222,8 @@ it('shows how much comes from the phone', () => {
 it('says at the top that the hotkey was refused', () => {
   app.emit({
     ...state,
-    hotkeys: {
-      pause: { active: false, refused: { modifiers: ['ctrl', 'alt'], key: 'KeyP' }, clash: false },
-      open: { active: false, refused: { modifiers: ['ctrl', 'alt'], key: 'KeyO' }, clash: false },
-    },
+    hotkey: { active: false, refused: { modifiers: ['ctrl', 'alt'], key: 'KeyO' } },
   });
-  expect($('notices').textContent).toContain('Ctrl + Alt + P は登録できませんでした');
   expect($('notices').textContent).toContain('Ctrl + Alt + O は登録できませんでした');
   app.emit(state);
   expect($('notices').textContent).not.toContain('登録できません');
@@ -213,4 +238,31 @@ it('tells the PC when a key is being recorded, in order', async () => {
   (document.getElementById('editor') as HTMLDialogElement).close();
   await settle();
   expect(app.recording).toEqual([true, false, true, false]);
+});
+
+it('lists the licences and installs only when the button is pressed', async () => {
+  expect($('licenses').textContent).toContain('A driver');
+  app.emit({ ...state, settings: { ...state.settings, mode: 'monitor' } });
+  await settle();
+  expect(app.installed).toBe(0);
+  $('driver-install').click();
+  await settle();
+  expect(app.installed).toBe(1);
+});
+
+it('keeps the tab, the scroll and the focus while states come', () => {
+  const tab = $('tab-startup');
+  tab.click();
+  tab.focus();
+  const main = document.querySelector('main')!;
+  main.scrollTop = 40;
+  app.emit(state);
+  app.emit(connected());
+  app.emit({ ...state, launch: { ...state.launch, autostart: 'blocked' } });
+  app.emit(state);
+  expect(tab.getAttribute('aria-selected')).toBe('true');
+  expect($('panel-startup').hidden).toBe(false);
+  expect($('panel-home').hidden).toBe(true);
+  expect(main.scrollTop).toBe(40);
+  expect(document.activeElement).toBe(tab);
 });

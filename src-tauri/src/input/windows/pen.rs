@@ -3,8 +3,8 @@
 
 use ::windows::core::Result;
 use ::windows::Win32::UI::Controls::{
-    CreateSyntheticPointerDevice, DestroySyntheticPointerDevice, HSYNTHETICPOINTERDEVICE,
-    POINTER_FEEDBACK_NONE, POINTER_TYPE_INFO, POINTER_TYPE_INFO_0,
+    CreateSyntheticPointerDevice, HSYNTHETICPOINTERDEVICE, POINTER_FEEDBACK_NONE,
+    POINTER_TYPE_INFO, POINTER_TYPE_INFO_0,
 };
 use ::windows::Win32::UI::Input::Pointer::{
     InjectSyntheticPointerInput, POINTER_FLAGS, POINTER_FLAG_DOWN, POINTER_FLAG_INCONTACT,
@@ -12,8 +12,9 @@ use ::windows::Win32::UI::Input::Pointer::{
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{PEN_MASK_PRESSURE, PT_PEN};
 
-use super::{desktop_origin, main_screen, pixel_at};
-use crate::input::{InputError, PenPhase, PenSample};
+use super::{destroy, pixel_at};
+use crate::input::apart::Kind;
+use crate::input::{Aim, InputError, PenPhase, PenSample};
 
 /// Made with the first sample, as few people have a pen.
 #[derive(Default)]
@@ -24,31 +25,44 @@ pub struct Pen {
 }
 
 impl Pen {
+    /// On the screen of `aim`, where a device made before stays until `cancel`.
     /// After an error the pen has left.
-    pub fn send(&mut self, sample: PenSample) -> std::result::Result<(), InputError> {
-        self.go_to(sample).map_err(|_| {
-            self.discard();
+    pub fn send(&mut self, sample: PenSample, aim: Aim) -> std::result::Result<(), InputError> {
+        self.go_to(sample, aim).map_err(|_| {
+            self.cancel();
             InputError::Rejected
         })
     }
 
     pub fn leave(&mut self) {
-        let Some(last) = self.last else { return };
+        let (Some(last), Some(device)) = (self.last, &self.device) else {
+            return;
+        };
         let gone = PenSample {
             phase: PenPhase::Leave,
             pressure: 0,
             ..last
         };
-        if self.go_to(gone).is_err() {
-            self.discard();
+        let aim = device.aim;
+        if self.go_to(gone, aim).is_err() {
+            self.cancel();
         }
     }
 
-    fn go_to(&mut self, sample: PenSample) -> Result<()> {
+    /// Takes the pen away, touching or not, by destroying its device: Windows
+    /// ends a contact of it as cancelled, where a lift would be a click.
+    pub fn cancel(&mut self) {
+        if let Some(mut device) = self.device.take() {
+            device.may_hold = self.last.is_some();
+        }
+        self.last = None;
+    }
+
+    fn go_to(&mut self, sample: PenSample, aim: Aim) -> Result<()> {
         let before = self.last.map_or(PenPhase::Leave, |last| last.phase);
         let device = match &self.device {
             Some(device) => device,
-            None => self.device.insert(Device::new()?),
+            None => self.device.insert(Device::new(aim)?),
         };
         for &flags in steps(before, sample.phase) {
             device.inject(sample, flags)?;
@@ -56,23 +70,29 @@ impl Pen {
         self.last = (sample.phase != PenPhase::Leave).then_some(sample);
         Ok(())
     }
-
-    /// Without its device the pen is gone, touching or not.
-    fn discard(&mut self) {
-        self.device = None;
-        self.last = None;
-    }
 }
 
-struct Device(HSYNTHETICPOINTERDEVICE);
+/// A device for the pen on one screen.
+struct Device {
+    handle: HSYNTHETICPOINTERDEVICE,
+    aim: Aim,
+    /// Said as it goes: whether a pen of it may still be there.
+    may_hold: bool,
+}
 
 // SAFETY: the handle has one owner and is not bound to the thread that made it.
 unsafe impl Send for Device {}
 
 impl Device {
-    fn new() -> Result<Self> {
+    fn new(aim: Aim) -> Result<Self> {
         // SAFETY: takes plain values.
-        unsafe { CreateSyntheticPointerDevice(PT_PEN, 1, POINTER_FEEDBACK_NONE) }.map(Self)
+        unsafe { CreateSyntheticPointerDevice(PT_PEN, 1, POINTER_FEEDBACK_NONE) }.map(|handle| {
+            Self {
+                handle,
+                aim,
+                may_hold: false,
+            }
+        })
     }
 
     fn inject(&self, sample: PenSample, flags: POINTER_FLAGS) -> Result<()> {
@@ -80,7 +100,7 @@ impl Device {
             pointerInfo: POINTER_INFO {
                 pointerType: PT_PEN,
                 pointerFlags: flags,
-                ptPixelLocation: pixel_at(sample.x, sample.y, main_screen(), desktop_origin()),
+                ptPixelLocation: pixel_at(sample.x, sample.y, self.aim),
                 ..Default::default()
             },
             penMask: PEN_MASK_PRESSURE,
@@ -92,14 +112,13 @@ impl Device {
             Anonymous: POINTER_TYPE_INFO_0 { penInfo: pen },
         };
         // SAFETY: the device is alive, and the union holds what `type` says.
-        unsafe { InjectSyntheticPointerInput(self.0, &[info]) }
+        unsafe { InjectSyntheticPointerInput(self.handle, &[info]) }
     }
 }
 
 impl Drop for Device {
     fn drop(&mut self) {
-        // SAFETY: made by `new` and destroyed only here.
-        unsafe { DestroySyntheticPointerDevice(self.0) };
+        destroy(Kind::Pen, self.may_hold, self.handle);
     }
 }
 

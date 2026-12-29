@@ -89,9 +89,11 @@ export function createStore(options: StoreOptions) {
         return options.update({ ...confirmed!, ...update.patch });
       });
     },
-    run(command: () => Promise<AppState>): void {
+    /** Done once the command's answer has been shown, or it has failed. */
+    run(command: () => Promise<AppState>): Promise<void> {
       waiting = null;
       enqueue(command);
+      return queue;
     },
   };
 }

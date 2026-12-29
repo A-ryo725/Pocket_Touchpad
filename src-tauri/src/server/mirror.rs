@@ -9,7 +9,8 @@ use std::time::Duration;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::{sleep_until, Instant};
 
-use super::hub::Hub;
+use super::hub::{Hub, Showing};
+use crate::display::Size;
 use crate::protocol::screen::{self, FromTablet};
 use crate::screen::{Event, Mirror};
 
@@ -23,6 +24,8 @@ pub(super) struct Show {
     /// Of the last offer.
     id: u32,
     current: Option<(Mirror, UnboundedReceiver<Event>)>,
+    /// The screen to show, by its name, while one is.
+    screen: Option<String>,
     /// When to start; nothing is to be shown without it or `current`.
     due: Option<Instant>,
     started: Option<Instant>,
@@ -39,6 +42,7 @@ impl Show {
             tablet,
             id: 0,
             current: None,
+            screen: None,
             due: None,
             started: None,
             wait,
@@ -46,10 +50,16 @@ impl Show {
     }
 
     /// Starts anew, or stops.
-    pub(super) fn set(&mut self, on: bool) {
+    pub(super) fn set(&mut self, showing: Showing) {
         self.current = None;
         self.wait = self.hub.timing.screen_restart;
-        self.due = on.then(Instant::now);
+        self.due = match showing {
+            Showing::Off => None,
+            Showing::On(screen) => {
+                self.screen = screen;
+                Some(Instant::now())
+            }
+        };
     }
 
     /// A text from the tablet.
@@ -59,6 +69,9 @@ impl Show {
                 if let Some((mirror, _)) = &self.current {
                     mirror.answer(sdp);
                 }
+            }
+            Some(FromTablet::View { width, height }) => {
+                self.hub.view(self.session, Size { width, height });
             }
             // Without a current one, it is about to start already.
             Some(FromTablet::Retry) if self.current.is_some() => {
@@ -92,7 +105,8 @@ impl Show {
                 self.due = None;
                 self.started = Some(Instant::now());
                 self.id = self.id.wrapping_add(1);
-                self.current = Some(Mirror::start(self.tablet, self.hub.screen_source()));
+                let (source, screen) = (self.hub.screen_source(), self.screen.clone());
+                self.current = Some(Mirror::start(self.tablet, source, screen));
             } else {
                 pending::<()>().await;
             }

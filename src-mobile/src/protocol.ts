@@ -134,7 +134,6 @@ export interface ClientConfig {
   orientation: 'auto' | 'portrait' | 'landscape';
   tapClick: boolean;
   dragLock: boolean;
-  haptics: boolean;
   swipeNavigation: boolean;
   pinchZoom: boolean;
   palmRejection: PalmRejection;
@@ -168,7 +167,6 @@ export function parseConfig(text: string): ClientConfig | null {
     'showShortcutBar',
     'tapClick',
     'dragLock',
-    'haptics',
     'swipeNavigation',
     'pinchZoom',
     'paused',
@@ -211,6 +209,11 @@ export function parseOffer(text: string): Offer | null {
 
 export function encodeAnswer(id: number, sdp: string): string {
   return JSON.stringify({ type: 'answer', id, sdp });
+}
+
+/** How large the picture can be, in CSS pixels, for the PC to shape a monitor to it. */
+export function encodeView(width: number, height: number): string {
+  return JSON.stringify({ type: 'view', width: Math.round(width), height: Math.round(height) });
 }
 
 /** The video has broken off: asks for another offer. */
