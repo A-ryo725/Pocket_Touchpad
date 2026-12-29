@@ -162,9 +162,9 @@ it('offers the driver to whoever had it removed elsewhere', () => {
 
 it('says what there is of the driver, with what can be done about it', () => {
   const rows: [Driver, string, string[]][] = [
-    ['ours', 'ドライバ: 入っています', ['driver-remove']],
-    ['other', 'ドライバ: ほかの方法で入っています', []],
-    ['unfinished', 'ドライバ: 途中で止まっています', ['driver-cleanup']],
+    ['ours', 'ドライバ：入っています', ['driver-remove']],
+    ['other', 'ドライバ：ほかの方法で入っています', []],
+    ['unfinished', 'ドライバ：途中で止まっています', ['driver-cleanup']],
     ['unsupported', 'このPCでは画面を広げられません。', []],
   ];
   for (const [driver, text, buttons] of rows) {
@@ -230,7 +230,7 @@ it('installs once however often it is pressed, then shows what the PC saved', as
   install.end();
   await settle();
   expect(visible('driver-setup')).toBe(false);
-  expect($('driver-status').textContent).toBe('ドライバ: 入っています');
+  expect($('driver-status').textContent).toBe('ドライバ：入っています');
   expect(button('driver-remove').disabled).toBe(false);
   expect(checked('mode')).toBe('monitor');
   expect(checked('monitorKind')).toBe('extend');

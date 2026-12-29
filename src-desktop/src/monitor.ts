@@ -12,9 +12,9 @@ export interface MonitorOptions {
 
 /** What is said of a driver that is not simply missing. */
 const STATUS: Partial<Record<Driver, string>> = {
-  ours: 'ドライバ: 入っています',
-  other: 'ドライバ: ほかの方法で入っています',
-  unfinished: 'ドライバ: 途中で止まっています',
+  ours: 'ドライバ：入っています',
+  other: 'ドライバ：ほかの方法で入っています',
+  unfinished: 'ドライバ：途中で止まっています',
   unsupported: 'このPCでは画面を広げられません。',
 };
 
