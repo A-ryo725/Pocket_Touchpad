@@ -159,6 +159,17 @@ it('mentions the firewall only while a phone could be waiting to get through', (
   expect(hint().hidden).toBe(true);
 });
 
+it('shows no address of this PC beside the code', () => {
+  const url = 'http://192.168.1.2:47800/?t=abc';
+  // A list in use is left as it is.
+  document.getElementById('network')!.blur();
+  app.emit({ ...state, url, ip: '192.168.1.2', candidates: [] });
+  const auto = document.querySelector<HTMLOptionElement>('#network option[value=""]')!;
+  expect(auto.textContent).toBe('自動');
+  expect(document.getElementById('connection')!.textContent).not.toContain('192.168.1.2');
+  app.emit(state);
+});
+
 const $ = (id: string) => document.getElementById(id)!;
 const connected = (status: object = {}) => ({
   ...state,

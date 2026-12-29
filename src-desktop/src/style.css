@@ -530,17 +530,8 @@ input[type='radio'] {
   white-space: pre-line;
 }
 
-#hint:empty,
-#url:empty {
+#hint:empty {
   display: none;
-}
-
-#url {
-  color: var(--text-2);
-  font: 12px/16px 'Cascadia Mono', Consolas, monospace;
-  overflow-wrap: anywhere;
-  user-select: text;
-  word-break: normal;
 }
 
 #rtt {
@@ -637,13 +628,6 @@ input[type='radio'] {
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
-}
-
-.note {
-  margin-top: auto;
-  color: var(--text-2);
-  font-size: 12px;
-  line-height: 16px;
 }
 
 /* Settings */
@@ -1196,10 +1180,6 @@ dialog {
       line-height: 20px;
     }
   }
-
-  .note span {
-    display: none;
-  }
 }
 
 /* Near the smallest window, where the pane no longer fits. */
@@ -1211,11 +1191,6 @@ dialog {
 
   #qr {
     width: 221px;
-  }
-
-  /* The phone is already there, so the pane has more to show. */
-  #status.connected ~ .note {
-    display: none;
   }
 }
 
@@ -1236,10 +1211,6 @@ dialog {
 
   #rtt {
     border-bottom: 0;
-  }
-
-  .note {
-    padding-bottom: 12px;
   }
 }
 

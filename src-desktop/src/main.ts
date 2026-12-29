@@ -92,7 +92,6 @@ function showConnection(state: AppState) {
           : 'PCと同じWi-Fiのスマホで\nQRコードを読み取ってください。'
         : '',
   );
-  setText('url', url ?? '');
   $('firewall').hidden = status.connected || !url;
 
   const ms = (value: number | null) => (value === null ? '–' : `${value.toFixed(1)} ms`);
@@ -103,9 +102,9 @@ function showConnection(state: AppState) {
 }
 
 function showNetworks(state: AppState) {
-  const { candidates, ip, settings } = state;
+  const { candidates, settings } = state;
   const chosen = settings.preferredIp;
-  const signature = JSON.stringify([candidates, ip, chosen]);
+  const signature = JSON.stringify([candidates, chosen]);
   // An open list must not be rebuilt under the pointer; `blur` catches up.
   if (signature !== shownNetworks && document.activeElement !== network) {
     shownNetworks = signature;
@@ -116,10 +115,10 @@ function showNetworks(state: AppState) {
   if (network.value !== value) network.value = value;
 }
 
-function rebuildNetworks({ candidates, ip, settings }: AppState) {
+function rebuildNetworks({ candidates, settings }: AppState) {
   const chosen = settings.preferredIp;
   const options = [
-    new Option(!chosen && ip ? `自動（${ip}）` : '自動', ''),
+    new Option('自動', ''),
     ...candidates.map(
       (c) => new Option(`${c.name}（${c.ip}）${c.isVirtual ? '・仮想' : ''}`, c.ip),
     ),
