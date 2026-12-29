@@ -86,7 +86,7 @@ function showConnection(state: AppState) {
       : url
         ? paused
           ? 'QRコードで接続できますが、\n「再開」まで操作は届きません。'
-          : 'PCと同じWi-Fiのスマホで\nQRコードを読み取ってください。'
+          : 'PCと同じWi-Fiのスマホまたはタブレットで\nQRコードを読み取ってください。'
         : '',
   );
   $('firewall').hidden = status.connected || !url;

@@ -195,6 +195,14 @@ it('pauses and resumes, and shows which it is', async () => {
   expect($('status').textContent).toBe('スマホ接続中');
 });
 
+it('says what to read the code with', () => {
+  app.emit({ ...state, url: 'http://192.168.1.2:47800/?t=abc' });
+  expect($('hint').textContent!.replace('\n', '')).toBe(
+    'PCと同じWi-FiのスマホまたはタブレットでQRコードを読み取ってください。',
+  );
+  app.emit(state);
+});
+
 it('says it is paused with no phone there too', () => {
   app.emit({ ...state, status: { ...state.status, paused: true } });
   expect($('status').textContent).toBe('一時停止中');
