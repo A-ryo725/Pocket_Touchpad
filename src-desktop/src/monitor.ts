@@ -10,10 +10,12 @@ export interface MonitorOptions {
   reload(): Promise<void>;
 }
 
-/** What is said of a driver that is not simply missing. */
-const STATUS: Partial<Record<Driver, string>> = {
-  ours: 'ドライバ：入っています',
-  other: 'ドライバ：ほかの方法で入っています',
+/** What is said of the driver. */
+const STATUS: Record<Driver, string> = {
+  none: 'ドライバ：無し',
+  ours: 'ドライバ：あり',
+  // There is no button to remove this one, so it says why.
+  other: 'ドライバ：あり（ほかの方法で導入）',
   unfinished: 'ドライバ：途中で止まっています',
   unsupported: 'このPCでは画面を広げられません。',
 };
@@ -82,9 +84,7 @@ export function createMonitorSettings(form: HTMLFormElement, options: MonitorOpt
     // What an install turns the use to would be undone by a choice made now.
     for (const mode of modes) mode.disabled = working;
 
-    const status = STATUS[driver];
-    $('driver').hidden = !status;
-    setText($('driver-status'), status ?? '');
+    setText($('driver-status'), STATUS[driver]);
     remove.hidden = driver !== 'ours';
     cleanup.hidden = driver !== 'unfinished';
     $('driver-setup').hidden = driver !== 'none' || shown.monitorKind !== 'extend';

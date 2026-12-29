@@ -104,12 +104,12 @@ it('shows how to widen the desktop, and saves nothing, until there is a driver',
 
   await window.choose('mode', 'monitor');
   expect(visible('driver-setup')).toBe(true);
-  expect(visible('driver')).toBe(false);
+  expect($('driver-status').textContent).toBe('ドライバ：無し');
   expect(button('driver-install').disabled).toBe(false);
   const text = $('driver-setup').textContent!;
   for (const line of [
     '画面を広げるには、最初に1回だけドライバを入れます。',
-    '入れるもの: Virtual Display Driver 26.12.3（作者: VirtualDrivers、無料）',
+    '入れるもの：Virtual Display Driver 26.12.3（作者：VirtualDrivers、無料）',
     'Windowsの確認が2回出ることがあります。管理者の許可と、発行元「SignPath Foundation」の確認です',
     '「常に信頼する」には、チェックを入れなくてかまいません',
     'いつでもこの画面から削除できます',
@@ -162,8 +162,9 @@ it('offers the driver to whoever had it removed elsewhere', () => {
 
 it('says what there is of the driver, with what can be done about it', () => {
   const rows: [Driver, string, string[]][] = [
-    ['ours', 'ドライバ：入っています', ['driver-remove']],
-    ['other', 'ドライバ：ほかの方法で入っています', []],
+    ['none', 'ドライバ：無し', []],
+    ['ours', 'ドライバ：あり', ['driver-remove']],
+    ['other', 'ドライバ：あり（ほかの方法で導入）', []],
     ['unfinished', 'ドライバ：途中で止まっています', ['driver-cleanup']],
     ['unsupported', 'このPCでは画面を広げられません。', []],
   ];
@@ -171,7 +172,7 @@ it('says what there is of the driver, with what can be done about it', () => {
     open({ driver }, { mode: 'monitor' });
     expect($('driver-status').textContent, driver).toBe(text);
     expect(visible('driver'), driver).toBe(true);
-    expect(visible('driver-setup'), driver).toBe(false);
+    expect(visible('driver-setup'), driver).toBe(driver === 'none');
     const shown = ['driver-remove', 'driver-cleanup'].filter(visible);
     expect(shown, driver).toEqual(buttons);
   }
@@ -230,7 +231,7 @@ it('installs once however often it is pressed, then shows what the PC saved', as
   install.end();
   await settle();
   expect(visible('driver-setup')).toBe(false);
-  expect($('driver-status').textContent).toBe('ドライバ：入っています');
+  expect($('driver-status').textContent).toBe('ドライバ：あり');
   expect(button('driver-remove').disabled).toBe(false);
   expect(checked('mode')).toBe('monitor');
   expect(checked('monitorKind')).toBe('extend');
@@ -331,7 +332,7 @@ it('asks once before removing', async () => {
   removal.end();
   await settle();
 
-  expect(visible('driver')).toBe(false);
+  expect($('driver-status').textContent).toBe('ドライバ：無し');
   expect(checked('monitorKind')).toBe('mirror');
   expect($('driver-note').textContent).toBe('ドライバを削除しました。');
   expect(document.activeElement).toBe(radio('monitorKind', 'mirror'));
