@@ -136,7 +136,7 @@
             </label>
             <label class="card">
               <input type="radio" name="mode" value="pen" data-setting="mode" />
-              <span class="text">ペンタブ<small>ペンだけで描けます</small></span>
+              <span class="text">ペンタブ（タブレットのみ）<small>ペンだけで描けます</small></span>
             </label>
             <label class="card toggle sub">
               <svg class="icon" aria-hidden="true"><use href="#i-screen" /></svg>
@@ -146,7 +146,7 @@
             </label>
             <label class="card">
               <input type="radio" name="mode" value="monitor" data-setting="mode" />
-              <span class="text">サブモニター<small>端末の画面をPCの画面として使い、触れて操作できます</small></span>
+              <span class="text">サブモニター（タブレットのみ）<small>端末の画面をPCの画面として使い、触れて操作できます</small></span>
             </label>
             <div id="monitor" hidden>
               <div role="radiogroup" aria-label="サブモニターの映し方">
@@ -180,7 +180,7 @@
             <p id="screen-problem" role="status" hidden></p>
           </fieldset>
 
-          <fieldset>
+          <fieldset data-touchpad-only>
             <legend>操作感</legend>
             <label class="card slider">
               <svg class="icon" aria-hidden="true"><use href="#i-pointer" /></svg>
@@ -244,7 +244,7 @@
             </label>
           </fieldset>
 
-          <fieldset>
+          <fieldset data-touchpad-only>
             <legend>3本指の操作</legend>
             <label class="card choice gesture">
               <svg class="icon" aria-hidden="true"><use href="#i-up" /></svg>
@@ -288,7 +288,7 @@
             </label>
           </fieldset>
 
-          <fieldset>
+          <fieldset data-touchpad-only>
             <legend>スマホの画面</legend>
             <label class="card toggle">
               <svg class="icon" aria-hidden="true"><use href="#i-buttons" /></svg>
@@ -350,7 +350,7 @@
           </fieldset>
         </form>
 
-        <section id="shortcuts">
+        <section id="shortcuts" data-touchpad-only>
           <h2>ショートカット</h2>
           <ul id="shortcut-list"></ul>
           <p id="shortcut-empty" class="card" hidden>ショートカットはありません。</p>

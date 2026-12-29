@@ -43,6 +43,8 @@ export function createMonitorSettings(form: HTMLFormElement, options: MonitorOpt
   const cleanup = $<HTMLButtonElement>('driver-cleanup');
   const confirm = $<HTMLDialogElement>('confirm-remove');
   const section = $('monitor');
+  /** The settings that are shown only while the tablet is a touchpad. */
+  const padOnly = [...document.querySelectorAll<HTMLElement>('[data-touchpad-only]')];
 
   let state: AppState | null = null;
   /** Chosen, but not for the PC to save until there is a driver for it. */
@@ -79,10 +81,16 @@ export function createMonitorSettings(form: HTMLFormElement, options: MonitorOpt
     const shown = { ...state.settings, ...waiting };
     showSettings(form, shown);
     section.hidden = shown.mode !== 'monitor';
+    // Hidden, they keep their values and go on working.
+    const hide = shown.mode !== 'touchpad';
+    const focusLost = hide && padOnly.some((part) => part.contains(document.activeElement));
+    for (const part of padOnly) part.hidden = hide;
     extend.disabled = working || driver === 'unsupported';
     mirror.disabled = working;
     // What an install turns the use to would be undone by a choice made now.
     for (const mode of modes) mode.disabled = working;
+    // The focus must not go with what had it.
+    if (focusLost) [...modes].find((mode) => mode.checked)?.focus();
 
     setText($('driver-status'), STATUS[driver]);
     remove.hidden = driver !== 'ours';

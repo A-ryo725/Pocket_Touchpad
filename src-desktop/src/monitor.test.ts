@@ -358,10 +358,10 @@ it('leaves the focus where the user has taken it', async () => {
   });
   window.answers(install.answer);
   await window.press('driver-install');
-  $('add').focus();
+  $('regenerate').focus();
   install.end();
   await settle();
-  expect(document.activeElement).toBe($('add'));
+  expect(document.activeElement).toBe($('regenerate'));
 });
 
 it('does not take the focus into a tab that is not shown', async () => {
@@ -464,4 +464,85 @@ it('takes no other use while the driver is being worked on', async () => {
   window.tell({ busy: false });
   await settle();
   expect(modes().map((mode) => mode.disabled)).toEqual([false, false, false]);
+});
+
+/** The headings of ホーム that are shown. */
+const groups = () =>
+  [...document.querySelectorAll('#panel-home :is(legend, h2)')]
+    .filter((heading) => !heading.closest('[hidden]'))
+    .map((heading) => heading.textContent);
+const ALL_GROUPS = [
+  '使い方',
+  '操作感',
+  '3本指の操作',
+  'スマホの画面',
+  '一時停止',
+  'ショートカット',
+];
+const ALWAYS = ['使い方', '一時停止'];
+
+it('shows the settings of the touchpad only while it is the use chosen', async () => {
+  const window = open();
+  expect(groups()).toEqual(ALL_GROUPS);
+  await window.choose('mode', 'pen');
+  expect(groups()).toEqual(ALWAYS);
+  await window.choose('mode', 'touchpad');
+  expect(groups()).toEqual(ALL_GROUPS);
+  for (const mode of ['pen', 'monitor'] as const) {
+    open({}, { mode, monitorKind: 'mirror' });
+    expect(groups(), mode).toEqual(ALWAYS);
+  }
+});
+
+it('counts a choice that waits for the driver as the sub-monitor', async () => {
+  const window = open();
+  await window.choose('mode', 'monitor');
+  // Nothing is saved: the PC still has the touchpad.
+  expect(window.pc.settings.mode).toBe('touchpad');
+  expect(groups()).toEqual(ALWAYS);
+  window.tell();
+  expect(groups()).toEqual(ALWAYS);
+  await window.choose('mode', 'touchpad');
+  expect(groups()).toEqual(ALL_GROUPS);
+});
+
+it('keeps the values of the settings it hides', async () => {
+  const window = open({}, { pointerSpeed: 2.5 });
+  const speed = () => document.querySelector<HTMLInputElement>('[data-setting="pointerSpeed"]')!;
+  await window.choose('mode', 'pen');
+  expect(window.sent.at(-1)).toMatchObject({ mode: 'pen', pointerSpeed: 2.5 });
+  await window.choose('mode', 'touchpad');
+  expect(speed().value).toBe('2.5');
+});
+
+it('leaves the focus on the use when the PC hides what had it', async () => {
+  // Opened anew while an install was at work, which turns the use when done.
+  const window = open({ busy: true });
+  const speed = document.querySelector<HTMLInputElement>('[data-setting="pointerSpeed"]')!;
+  for (const focused of [speed, $('add')]) {
+    window.pc.settings.mode = 'touchpad';
+    window.tell({ busy: true });
+    await settle();
+    focused.focus();
+    expect(document.activeElement).toBe(focused);
+    window.pc.settings.mode = 'monitor';
+    window.tell({ busy: false, driver: 'ours' });
+    await settle();
+    expect(groups()).toEqual(ALWAYS);
+    expect(document.activeElement).toBe(radio('mode', 'monitor'));
+    window.pc.settings.mode = 'touchpad';
+    window.tell({ busy: true });
+    window.tell({ busy: false });
+    await settle();
+  }
+});
+
+it('does not move a focus that stays in sight when it hides the rest', async () => {
+  const window = open({ busy: true });
+  $('regenerate').focus();
+  window.pc.settings.mode = 'monitor';
+  window.tell({ busy: false, driver: 'ours' });
+  await settle();
+  expect(groups()).toEqual(ALWAYS);
+  expect(document.activeElement).toBe($('regenerate'));
 });

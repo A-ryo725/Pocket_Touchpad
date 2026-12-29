@@ -84,8 +84,8 @@ describe('what the phone or tablet is used as', () => {
     const texts = modes.map((radio) => radio.closest('label')!.textContent!.trim());
     for (const [i, [name, does]] of [
       ['タッチパッド', '指でカーソルを動かします'],
-      ['ペンタブ', 'ペンだけで描けます'],
-      ['サブモニター', '端末の画面をPCの画面として使い、触れて操作できます'],
+      ['ペンタブ（タブレットのみ）', 'ペンだけで描けます'],
+      ['サブモニター（タブレットのみ）', '端末の画面をPCの画面として使い、触れて操作できます'],
     ].entries()) {
       expect(texts[i]).toBe(name + does);
     }

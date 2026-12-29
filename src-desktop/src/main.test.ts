@@ -13,6 +13,7 @@ const state = {
   ],
   problem: null,
   settings: {
+    mode: 'touchpad',
     preferredIp: null,
     shortcuts: [],
     gestures: {

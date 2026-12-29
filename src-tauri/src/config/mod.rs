@@ -993,6 +993,12 @@ mod tests {
     }
 
     #[test]
+    fn the_phone_turns_its_screen_by_itself_until_told_otherwise() {
+        assert_eq!(Settings::default().orientation, Orientation::Auto);
+        assert_eq!(parse(b"{}").unwrap().orientation, Orientation::Auto);
+    }
+
+    #[test]
     fn client_config_has_only_what_the_phone_needs() {
         let text = changed().client_config_json(false, 1.6);
         let value: Value = serde_json::from_str(&text).unwrap();
