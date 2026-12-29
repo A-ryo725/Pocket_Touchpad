@@ -413,6 +413,8 @@ describe('Connection', () => {
   let statuses: string[];
   let configs: unknown[];
   let offers: unknown[];
+  /** The use in each config that a size was asked for. */
+  let sizedBy: string[];
   let closes: number;
   let hidden: boolean;
   let link: Connection;
@@ -429,6 +431,7 @@ describe('Connection', () => {
     statuses = [];
     configs = [];
     offers = [];
+    sizedBy = [];
     closes = 0;
     hidden = false;
     link = make();
@@ -456,7 +459,10 @@ describe('Connection', () => {
         config: (c) => configs.push(c),
         offer: (o) => offers.push(o),
         closed: () => closes++,
-        size: () => ({ width: 1024.4, height: 768 }),
+        size: (config) => {
+          sizedBy.push(config.mode);
+          return { width: 1024.4, height: 768 };
+        },
       },
       () => hidden,
     );
@@ -540,6 +546,8 @@ describe('Connection', () => {
     last().receive(full);
     expect(sockets).toHaveLength(2);
     expect(last().texts).toEqual([view]);
+    // What the page shows bears on the size, so the config comes with the question.
+    expect(sizedBy).toEqual(['monitor', 'monitor']);
   });
 
   it('passes on offers of video, and sends text only while open', () => {

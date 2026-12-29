@@ -176,7 +176,7 @@ describe('setting up the video', () => {
     expect(JSON.parse(RETRY)).toEqual({ type: 'retry' });
   });
 
-  it('says how large the screen is, in whole pixels', () => {
+  it('says how large the picture can be, in whole pixels', () => {
     expect(JSON.parse(encodeView(1024.4, 767.6))).toEqual({
       type: 'view',
       width: 1024,

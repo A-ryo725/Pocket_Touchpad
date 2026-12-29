@@ -133,10 +133,10 @@ function total(lines, kind) {
     .reduce(([x, y], [dx, dy]) => [x + dx, y + dy], [0, 0]);
 }
 
-async function newContext(browser, size = { width: 390, height: 760 }) {
+async function newContext(browser, size = { width: 390, height: 760 }, screen = size) {
   const context = await browser.newContext({
     viewport: size,
-    screen: size,
+    screen,
     hasTouch: true,
     isMobile: true,
   });
@@ -163,6 +163,31 @@ async function newContext(browser, size = { width: 390, height: 760 }) {
   });
   return context;
 }
+
+/**
+ * An iPad Air 4 in Safari, held one way: no fullscreen there, so the browser's
+ * bars stay and take 74px of the screen's height.
+ */
+async function openIpad(browser, url, held) {
+  const [viewport, screen] =
+    held === 'wide'
+      ? [{ width: 1180, height: 746 }, { width: 1180, height: 820 }]
+      : [{ width: 820, height: 1106 }, { width: 820, height: 1180 }];
+  const context = await newContext(browser, viewport, screen);
+  // The page tells WebKit by its gesture events.
+  await context.addInitScript(() => (window.ongesturestart = null));
+  return openPhone(context, url);
+}
+
+/** The sizes of screen the page has told the PC, once there are `count`. */
+const viewsSent = (phone, count) =>
+  until(() => {
+    const views = phone.sent
+      .filter((frame) => typeof frame === 'string' && frame.includes('"type":"view"'))
+      .map((frame) => JSON.parse(frame))
+      .map(({ width, height }) => ({ width, height }));
+    return views.length >= count ? views : undefined;
+  }, `${count} sizes of screen`);
 
 /** A new tab in `context`, which is a phone of its own to the PC. */
 async function openPhone(context, url) {
@@ -1197,6 +1222,37 @@ async function main(browser, binary, host) {
   }
 
   await step(
+    'the size a WebKit tablet tells is that of the picture as a wide monitor, bar and all',
+    async () => {
+      const wide = await openIpad(browser, second.url, 'wide');
+      await wide.page.locator('#app[data-mode="monitor"] #bar button').first().waitFor();
+      const [view] = await viewsSent(wide, 1);
+      const { width, height } = await wide.page.locator('#pad').boundingBox();
+      assert.ok(height < 700, `no bar took its share: ${height}`);
+      assert.deepEqual(view, { width, height });
+
+      // With a home indicator below, as that iPad has.
+      const cdp = await wide.context.newCDPSession(wide.page);
+      await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { bottom: 20 } });
+      await wide.setHidden(true);
+      await wide.status('接続中…');
+      await wide.setHidden(false);
+      const [, indicated] = await viewsSent(wide, 2);
+      const less = await wide.page.locator('#pad').boundingBox();
+      assert.equal(less.height, height - 20);
+      assert.deepEqual(indicated, { width: less.width, height: less.height });
+      assert.deepEqual(wide.errors, []);
+      await wide.context.close();
+
+      const upright = await openIpad(browser, second.url, 'upright');
+      assert.deepEqual(await viewsSent(upright, 1), [view]);
+      assert.deepEqual(upright.errors, []);
+      await upright.context.close();
+    },
+    second,
+  );
+
+  await step(
     'as a second monitor a finger touches the picture, and one from the margin does not',
     async (from) => {
       const size = { width: 1180, height: 820 };
@@ -1515,6 +1571,32 @@ async function main(browser, binary, host) {
       await wider.wait(again, 'display detach', 'the detach at once', 1000);
       assert.deepEqual(tablet.errors, []);
       await context.close();
+    },
+    wider,
+  );
+
+  await step(
+    'a WebKit tablet with its bars showing gets a monitor of the shape that is left',
+    async (from) => {
+      // Not the 1544x1080 that its screen would get: that leaves black at the sides.
+      const attach = 'display attach 1728x1080 at 1920,0';
+      // The step before left the pen tablet chosen.
+      wider.tell('mode monitor');
+      const tablet = await openIpad(browser, wider.url, 'wide');
+      const at = await wider.wait(from, attach);
+      assert.deepEqual(await viewsSent(tablet, 1), [{ width: 1180, height: 746 }]);
+      // The same again on reconnecting, so the monitor stays.
+      await tablet.setHidden(true);
+      await tablet.status('接続中…');
+      await tablet.setHidden(false);
+      await tablet.status('');
+      assert.deepEqual(await viewsSent(tablet, 2), Array(2).fill({ width: 1180, height: 746 }));
+      await tablet.page.locator('#sheet video').waitFor({ state: 'visible', timeout: WAIT_MS });
+      assert.deepEqual(wider.since(at + 1).filter((text) => text.startsWith('display ')), []);
+      wider.tell('mode pen');
+      await wider.wait(at, 'display detach', 'the detach', 1000);
+      assert.deepEqual(tablet.errors, []);
+      await tablet.context.close();
     },
     wider,
   );

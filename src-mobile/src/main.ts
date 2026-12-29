@@ -8,6 +8,7 @@ import { createScreen } from './screen';
 import { createTouch } from './touch';
 import { TouchpadMachine, defaultTuning } from './touchpad';
 import { createUi } from './ui';
+import { goesFullscreen, viewSize } from './view';
 
 let config: ClientConfig | undefined;
 
@@ -46,7 +47,19 @@ const link = new Connection(
       lockOrientation();
     },
     offer: (offer) => void screenView.offer(offer),
-    size: () => screen,
+    size(next) {
+      const page = document.documentElement;
+      // Named in style.css, as `env()` cannot be read from here.
+      const style = getComputedStyle(page);
+      const safe = (edge: string) => parseFloat(style.getPropertyValue(`--safe-${edge}`)) || 0;
+      return viewSize(
+        screen,
+        { width: page.clientWidth, height: page.clientHeight },
+        { width: safe('left') + safe('right'), height: safe('top') + safe('bottom') },
+        goesFullscreen(window, document),
+        next,
+      );
+    },
     closed() {
       screenView.stop();
       lostLifts.clear();
@@ -227,9 +240,7 @@ function lockOrientation() {
 // Capturing, as a finger in pen mode gets no further but may do this.
 addEventListener('pointerup', async () => {
   screenView.touched();
-  // Element fullscreen on WebKit has an exit gesture and overlay that fight a touchpad.
-  if ('ongesturestart' in window) return;
-  if (!document.fullscreenEnabled || document.fullscreenElement) return;
+  if (!goesFullscreen(window, document) || document.fullscreenElement) return;
   try {
     await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
   } catch {

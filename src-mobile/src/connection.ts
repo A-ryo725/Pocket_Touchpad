@@ -239,8 +239,8 @@ export interface LinkEvents {
   /** The PC wants to send video. */
   offer(offer: Offer): void;
   closed(): void;
-  /** How large the screen of this device is. */
-  size(): { width: number; height: number };
+  /** How large the picture of a second monitor can be here, showing what `config` says. */
+  size(config: ClientConfig): { width: number; height: number };
 }
 
 const CONNECTING = '接続中…';
@@ -257,7 +257,7 @@ export class Connection {
   /** Counts auth checks, so an abandoned one is ignored when it answers. */
   private attempt = 0;
   private stopped = false;
-  /** The PC has been told the size of the screen over this socket. */
+  /** The PC has been told the size of the picture over this socket. */
   private sized = false;
   /** The page is hidden: nothing is opened until it is shown again. */
   private asleep = false;
@@ -335,7 +335,7 @@ export class Connection {
       if (config) {
         if (!this.sized) {
           this.sized = true;
-          const { width, height } = this.events.size();
+          const { width, height } = this.events.size(config);
           socket.send(encodeView(width, height));
         }
         return this.events.config(config);

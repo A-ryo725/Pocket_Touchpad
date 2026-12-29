@@ -3,6 +3,11 @@
   --margin-x: 12px;
   --margin-top: 16px;
   --margin-bottom: 20px;
+  /* Also read by main.ts, for the size told to the PC. */
+  --safe-top: env(safe-area-inset-top);
+  --safe-right: env(safe-area-inset-right);
+  --safe-bottom: env(safe-area-inset-bottom);
+  --safe-left: env(safe-area-inset-left);
   color-scheme: dark;
 }
 
@@ -38,10 +43,8 @@ body {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: calc(var(--margin-top) + env(safe-area-inset-top))
-    calc(var(--margin-x) + env(safe-area-inset-right))
-    calc(var(--margin-bottom) + env(safe-area-inset-bottom))
-    calc(var(--margin-x) + env(safe-area-inset-left));
+  padding: calc(var(--margin-top) + var(--safe-top)) calc(var(--margin-x) + var(--safe-right))
+    calc(var(--margin-bottom) + var(--safe-bottom)) calc(var(--margin-x) + var(--safe-left));
 }
 
 #pad {
@@ -79,8 +82,7 @@ video {
  * zone and no frame round it. The bar alone keeps its dead zone from the edges.
  */
 #app[data-mode='monitor'] {
-  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
-    env(safe-area-inset-left);
+  padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
 }
 
 #app[data-mode='monitor'] #sheet {
