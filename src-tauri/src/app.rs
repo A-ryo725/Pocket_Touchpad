@@ -45,8 +45,8 @@ const WINDOW: &str = "main";
 const TRAY: &str = "main";
 /// With the title bar and the taskbar, the default fits 1920x1080 at 150%; the
 /// minimum also fits 1366x768 at 125% and 1920x1080 at 200%.
-const WINDOW_SIZE: (f64, f64) = (960.0, 640.0);
-const MIN_WINDOW_SIZE: (f64, f64) = (760.0, 460.0);
+const WINDOW_SIZE: (f64, f64) = (1080.0, 640.0);
+const MIN_WINDOW_SIZE: (f64, f64) = (820.0, 460.0);
 /// How often the addresses are looked up while the window exists.
 const NETWORK_INTERVAL: Duration = Duration::from_secs(5);
 /// The window is sent the state at most this often.

@@ -97,9 +97,9 @@ body {
   display: grid;
   /* The pane: a 245px QR, its padding, its border and the margin beside it. */
   grid-template:
-    'notices connection' auto
-    'main connection' minmax(0, 1fr)
-    / minmax(0, 1fr) 299px;
+    'tabs notices connection' auto
+    'tabs main connection' minmax(0, 1fr)
+    / 160px minmax(0, 1fr) 299px;
   height: 100vh;
   margin: 0;
   background: var(--window);
@@ -126,7 +126,6 @@ dialog h2 {
 }
 
 #shortcuts h2,
-#help h2,
 #licenses h2,
 legend {
   padding: 0;
@@ -415,6 +414,53 @@ input[type='radio'] {
   &:checked {
     border: 5px solid var(--accent);
     background: var(--on-accent);
+  }
+}
+
+/* The tabs */
+
+#tabs {
+  grid-area: tabs;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 4px;
+
+  /* As the items of Windows Settings, not as buttons. */
+  & button {
+    position: relative;
+    justify-content: flex-start;
+    gap: 12px;
+    min-height: 36px;
+    border-color: transparent;
+    background: transparent;
+    color: var(--text);
+
+    & .icon {
+      width: 18px;
+      height: 18px;
+    }
+
+    &:hover,
+    &[aria-selected='true'] {
+      background: var(--subtle-hover);
+    }
+
+    &:active,
+    &[aria-selected='true']:hover {
+      background: var(--subtle-pressed);
+    }
+
+    /* The short bar that marks the selected one. */
+    &[aria-selected='true']::before {
+      position: absolute;
+      left: 0;
+      width: 3px;
+      height: 16px;
+      border-radius: 2px;
+      background: var(--accent);
+      content: '';
+    }
   }
 }
 
@@ -729,6 +775,11 @@ legend {
 .text {
   flex: 1;
   min-width: 0;
+
+  /* A name that says where its two words part breaks only there. */
+  &:has(> wbr) {
+    word-break: keep-all;
+  }
 }
 
 /* A choice that belongs to the one above, set in under its name. */
@@ -965,20 +1016,14 @@ main:focus {
   flex: none;
 }
 
-/* Help and licences */
+/* Licences */
 
-#help h2,
+/* As far under the title as the first group of the other tabs. */
 #licenses h2 {
-  margin-block: 24px 8px;
-}
-
-#help p {
-  margin-bottom: 8px;
-  color: var(--text-2);
+  margin-block: 16px 8px;
 }
 
 /* Over `.card`, which lays its parts out in a row. */
-#help details,
 #licenses details {
   display: block;
   min-height: 0;
@@ -991,14 +1036,6 @@ main:focus {
   & summary {
     padding-block: 14px;
     cursor: default;
-  }
-
-  & ol {
-    margin-bottom: 12px;
-  }
-
-  & small {
-    margin: -4px 0 12px;
   }
 }
 
@@ -1114,11 +1151,48 @@ dialog {
   }
 }
 
+/*
+ * Where the wide rail would make `main` narrower than the 461px it needs, the
+ * names go under the icons.
+ */
+@media (740px <= width < 920px) {
+  body {
+    grid-template-columns: 56px minmax(0, 1fr) 299px;
+  }
+
+  #tabs button {
+    flex-direction: column;
+    justify-content: center;
+    gap: 2px;
+    min-height: 52px;
+    padding: 4px 0;
+    font-size: 12px;
+    line-height: 16px;
+  }
+
+  /* Room for a name beside the keys of its row. */
+  #notices,
+  main {
+    padding-inline: 16px 8px;
+  }
+
+  .toggle > button {
+    margin-inline: -4px;
+    padding-inline: 8px;
+  }
+}
+
 /* The window cannot be made this narrow; this is for large text. */
 @media (width < 740px) {
   body {
     display: block;
     height: auto;
+  }
+
+  /* A row over the settings. */
+  #tabs {
+    flex-flow: row wrap;
+    padding: 0 24px;
   }
 
   #notices,
@@ -1227,8 +1301,13 @@ dialog {
   input[type='range'],
   input[type='radio'],
   input[role='switch'],
-  #status::before {
+  #status::before,
+  #tabs button::before {
     forced-color-adjust: none;
+  }
+
+  #tabs button[aria-selected='true']::before {
+    background: Highlight;
   }
 
   input[type='radio'] {

@@ -170,15 +170,20 @@ const openEnabled = () => $<HTMLInputElement>('open-hotkey-enabled');
 describe('the hotkey that opens the window', () => {
   it('has its own row, switch and recording', () => {
     expect(openKey().textContent).toBe('Ctrl + Alt + O');
-    expect(openKey().getAttribute('aria-label')).toContain('Ctrl + Alt + O');
+    expect(openKey().getAttribute('aria-label')).toBe(
+      'アプリショートカットを変更（現在は Ctrl + Alt + O）',
+    );
+    expect(openEnabled().getAttribute('aria-label')).toBe('アプリショートカットを使う');
+    expect(openKey().closest('.card')!.querySelector('.text')!.textContent).toBe(
+      'アプリショートカット',
+    );
     expect(openEnabled().checked).toBe(true);
-    expect($('open-hotkey-state').textContent).toBe('どのアプリからも使えます');
     openEnabled().click();
     expect(roles).toEqual(['open']);
     expect(sent).toEqual([{ ...opener, enabled: false }]);
 
     openKey().click();
-    expect($('editor-title').textContent).toBe('QRコードを開くホットキー');
+    expect($('editor-title').textContent).toBe('アプリショートカット');
     $('record').click();
     press('KeyL', 'ctrlKey');
     confirm();
@@ -197,7 +202,17 @@ describe('the hotkey that opens the window', () => {
 
     record();
     press('KeyO', 'ctrlKey', 'altKey');
-    expect($('record-hint').textContent).toContain('「QRコードを開く」のホットキーと同じです');
+    expect($('record-hint').textContent).toBe(
+      'Ctrl + Alt + O はアプリショートカットと同じです。別のキーを押してください',
+    );
+  });
+
+  it('says nothing under its name while it works or is off', () => {
+    // The switch says whether it is on.
+    expect($('open-hotkey-state').textContent).toBe('');
+    view.show(state(standard, undefined, { ...opener, enabled: false }));
+    expect(openEnabled().checked).toBe(false);
+    expect($('open-hotkey-state').textContent).toBe('');
   });
 
   it('knows that the main modifier is Ctrl', () => {
@@ -223,7 +238,7 @@ describe('the hotkey that opens the window', () => {
     const taken = state(standard, undefined, opener, { active: false, refused, clash: false });
     expect(hotkeyWarning(taken)).toBeNull();
     expect(hotkeyWarning(taken, 'open')).toBe(
-      'QRコードを開くホットキーの Ctrl + Alt + O は登録できませんでした。ほかのアプリが使っている可能性があります。別のキーを選んでください。',
+      'アプリショートカットの Ctrl + Alt + O は登録できませんでした。ほかのアプリが使っている可能性があります。別のキーを選んでください。',
     );
     view.show(taken);
     expect($('open-hotkey-state').textContent).toBe('登録できません');
@@ -237,14 +252,16 @@ describe('the hotkey that opens the window', () => {
       clash: true,
     });
     expect(hotkeyWarning(shared, 'open')).toBe(
-      'QRコードを開くホットキーの Ctrl + Alt + P は、一時停止のホットキーと同じです。同じキーは使えません。別のキーを選んでください。',
+      'アプリショートカットの Ctrl + Alt + P は、一時停止のホットキーと同じです。同じキーは使えません。別のキーを選んでください。',
     );
     view.show(shared);
     expect($('open-hotkey-state').textContent).toBe('一時停止と同じキーです');
 
     const kept = state(standard, { active: true, refused: opener, clash: true });
     expect(hotkeyWarning(kept)).toBe(
-      'Ctrl + Alt + O は、QRコードを開くホットキーと同じです。同じキーは使えません。これまでのキーを使います。',
+      'Ctrl + Alt + O は、アプリショートカットと同じです。同じキーは使えません。これまでのキーを使います。',
     );
+    view.show(state(standard, { active: false, refused: opener, clash: true }));
+    expect($('hotkey-state').textContent).toBe('アプリショートカットと同じキーです');
   });
 });

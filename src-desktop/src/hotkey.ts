@@ -22,13 +22,16 @@ const ROWS = {
     title: '一時停止のホットキー',
     name: '「一時停止」のホットキー',
     works: 'どのアプリからも使えます',
-    taken: '「QRコードを開く」と同じキーです',
+    off: 'オフです',
+    taken: 'アプリショートカットと同じキーです',
   },
   open: {
     id: 'open-hotkey',
-    title: 'QRコードを開くホットキー',
-    name: '「QRコードを開く」のホットキー',
-    works: 'どのアプリからも使えます',
+    title: 'アプリショートカット',
+    name: 'アプリショートカット',
+    // Its row says only what is wrong: the switch says whether it is on.
+    works: '',
+    off: '',
     taken: '一時停止と同じキーです',
   },
 } as const;
@@ -74,7 +77,7 @@ export function createHotkeySettings(options: HotkeyOptions) {
   let current: AppState;
 
   const rows = ROLES.map((role) => {
-    const { id, title, works, taken } = ROWS[role];
+    const { id, title, works, off, taken } = ROWS[role];
     const key = $<HTMLButtonElement>(`${id}-key`);
     const enabled = $<HTMLInputElement>(`${id}-enabled`);
     const hotkey = () => hotkeyOf(current.settings, role);
@@ -110,7 +113,7 @@ export function createHotkeySettings(options: HotkeyOptions) {
       key.setAttribute('aria-label', `${title}を変更（現在は ${name}）`);
       enabled.checked = chosen.enabled;
       $(`${id}-state`).textContent = !chosen.enabled
-        ? 'オフです'
+        ? off
         : active
           ? works
           : clash

@@ -82,6 +82,16 @@ describe('the offer of the first run', () => {
 });
 
 describe('the switches', () => {
+  const name = (id: string) => box(id).closest('label')!.querySelector('.text')!.textContent;
+
+  it('say their names, and nothing under them while all is well', () => {
+    for (const launch of [{}, { autostart: 'on' as const, startMenu: true }]) {
+      show(launch);
+      expect(name('autostart')).toBe('スタートアップアプリ');
+      expect(name('start-menu')).toBe('スタートメニューに登録');
+    }
+  });
+
   it('show what Windows holds', () => {
     expect(box('autostart').checked).toBe(false);
     expect(box('start-menu').checked).toBe(false);
@@ -112,7 +122,7 @@ describe('the switches', () => {
     expect($('blocked').hidden).toBe(false);
     expect($('blocked').textContent).toContain('タスク マネージャー');
     expect($('blocked').textContent).toContain('スタートアップ アプリ');
-    expect($('autostart-state').textContent).toContain('Windows');
+    expect($('autostart-state').textContent).toBe('Windows側でオフになっています');
     // The entry can still be taken away, for one about to delete the exe.
     button('unregister').focus();
     button('unregister').click();

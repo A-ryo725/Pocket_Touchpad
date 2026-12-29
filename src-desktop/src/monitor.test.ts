@@ -4,6 +4,7 @@ import type { AppState, Driver, Settings } from './api';
 import { loadPage } from './dom';
 import { createMonitorSettings, showLicenses } from './monitor';
 import { bindControls, createStore } from './settings';
+import { createTabs } from './tabs';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const button = (id: string) => $<HTMLButtonElement>(id);
@@ -363,6 +364,23 @@ it('leaves the focus where the user has taken it', async () => {
   expect(document.activeElement).toBe($('add'));
 });
 
+it('does not take the focus into a tab that is not shown', async () => {
+  const window = open({}, { mode: 'monitor' });
+  createTabs();
+  const install = slow(() => {
+    window.pc.display.driver = 'ours';
+  });
+  window.answers(install.answer);
+  await window.press('driver-install');
+  // Gone to another tab, and then a click on nothing in particular.
+  $('tab-other').click();
+  (document.activeElement as HTMLElement).blur();
+  install.end();
+  await settle();
+  expect(document.activeElement).toBe(document.body);
+  expect($('tab-other').getAttribute('aria-selected')).toBe('true');
+});
+
 it('takes the settings again once work that it did not start is done', async () => {
   // Opened anew while an install was at work.
   const window = open({ busy: true });
@@ -386,12 +404,13 @@ it('saves what was waiting once the driver is there by another way', async () =>
 it('shows the licences of what comes with it', () => {
   loadPage();
   showLicenses([]);
-  expect(visible('licenses')).toBe(false);
+  // The section itself: the tab that holds it is not the one shown first.
+  expect($('licenses').hidden).toBe(true);
   showLicenses([
     { name: 'A driver', text: 'MIT License\n<b>as written</b>' },
     { name: 'A sample', text: 'MS-PL' },
   ]);
-  expect(visible('licenses')).toBe(true);
+  expect($('licenses').hidden).toBe(false);
   const names = [...$('licenses').querySelectorAll('summary')].map((one) => one.textContent);
   expect(names).toEqual(['A driver', 'A sample']);
   expect($('licenses').querySelector('pre')!.textContent).toBe('MIT License\n<b>as written</b>');

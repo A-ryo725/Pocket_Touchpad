@@ -248,3 +248,20 @@ it('lists the licences and installs only when the button is pressed', async () =
   await settle();
   expect(app.installed).toBe(1);
 });
+
+it('keeps the tab, the scroll and the focus while states come', () => {
+  const tab = $('tab-startup');
+  tab.click();
+  tab.focus();
+  const main = document.querySelector('main')!;
+  main.scrollTop = 40;
+  app.emit(state);
+  app.emit(connected());
+  app.emit({ ...state, launch: { ...state.launch, autostart: 'blocked' } });
+  app.emit(state);
+  expect(tab.getAttribute('aria-selected')).toBe('true');
+  expect($('panel-startup').hidden).toBe(false);
+  expect($('panel-home').hidden).toBe(true);
+  expect(main.scrollTop).toBe(40);
+  expect(document.activeElement).toBe(tab);
+});

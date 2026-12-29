@@ -9,6 +9,7 @@ import { icon } from './icon';
 import { createMonitorSettings, showLicenses } from './monitor';
 import { bindControls, createStore, showScreenProblem } from './settings';
 import { createStartup } from './startup';
+import { createTabs } from './tabs';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -183,6 +184,8 @@ const startup = createStartup({
 });
 
 const diagnosis = createDiagnosis();
+
+createTabs();
 
 const monitor = createMonitorSettings(form, {
   change: store.change,
