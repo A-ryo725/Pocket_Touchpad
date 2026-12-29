@@ -108,7 +108,6 @@ describe('parseConfig', () => {
     orientation: 'landscape',
     tapClick: true,
     dragLock: false,
-    haptics: true,
     swipeNavigation: false,
     pinchZoom: true,
     palmRejection: 'auto',

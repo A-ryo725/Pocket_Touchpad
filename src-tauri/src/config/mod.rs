@@ -81,7 +81,6 @@ pub struct Settings {
     pub show_shortcut_bar: bool,
     pub shortcut_bar_position: BarPosition,
     pub orientation: Orientation,
-    pub haptics: bool,
     /// A quick sideways swipe of two fingers goes back or forward.
     pub swipe_navigation: bool,
     pub pinch_zoom: bool,
@@ -119,7 +118,6 @@ impl Default for Settings {
             show_shortcut_bar: false,
             shortcut_bar_position: BarPosition::Bottom,
             orientation: Orientation::Auto,
-            haptics: true,
             swipe_navigation: true,
             pinch_zoom: true,
             palm_rejection: PalmRejection::Off,
@@ -213,7 +211,6 @@ impl Settings {
             orientation: self.orientation,
             tap_click: self.tap_click,
             drag_lock: self.drag_lock,
-            haptics: self.haptics,
             swipe_navigation: self.swipe_navigation,
             pinch_zoom: self.pinch_zoom,
             palm_rejection: self.palm_rejection,
@@ -275,7 +272,6 @@ struct ClientConfig<'a> {
     orientation: Orientation,
     tap_click: bool,
     drag_lock: bool,
-    haptics: bool,
     swipe_navigation: bool,
     pinch_zoom: bool,
     palm_rejection: PalmRejection,
@@ -418,7 +414,6 @@ mod tests {
             show_shortcut_bar: true,
             shortcut_bar_position: BarPosition::Top,
             orientation: Orientation::Landscape,
-            haptics: false,
             swipe_navigation: false,
             pinch_zoom: false,
             palm_rejection: PalmRejection::Auto,
@@ -998,6 +993,23 @@ mod tests {
         assert_eq!(parse(b"{}").unwrap().orientation, Orientation::Auto);
     }
 
+    /// What has since been taken away must cost nothing that is still there.
+    #[test]
+    fn a_file_from_an_earlier_version_keeps_every_setting_there_still_is() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        let mut older = serde_json::to_value(changed()).unwrap();
+        older["haptics"] = json!(false);
+        fs::write(&path, older.to_string()).unwrap();
+        let (mut store, loaded) = SettingsStore::load(&path);
+        assert_eq!(loaded, changed());
+        assert_eq!(store.load_problem(), None);
+        assert_eq!(dir.files(), ["settings.json"], "the file was set aside");
+        store.save(&loaded).unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved.get("haptics"), None);
+    }
+
     #[test]
     fn client_config_has_only_what_the_phone_needs() {
         let text = changed().client_config_json(false, 1.6);
@@ -1012,7 +1024,6 @@ mod tests {
                 "orientation": "landscape",
                 "tapClick": false,
                 "dragLock": false,
-                "haptics": false,
                 "swipeNavigation": false,
                 "pinchZoom": false,
                 "palmRejection": "auto",

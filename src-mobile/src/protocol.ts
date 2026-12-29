@@ -134,7 +134,6 @@ export interface ClientConfig {
   orientation: 'auto' | 'portrait' | 'landscape';
   tapClick: boolean;
   dragLock: boolean;
-  haptics: boolean;
   swipeNavigation: boolean;
   pinchZoom: boolean;
   palmRejection: PalmRejection;
@@ -168,7 +167,6 @@ export function parseConfig(text: string): ClientConfig | null {
     'showShortcutBar',
     'tapClick',
     'dragLock',
-    'haptics',
     'swipeNavigation',
     'pinchZoom',
     'paused',

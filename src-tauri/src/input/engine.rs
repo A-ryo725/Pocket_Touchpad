@@ -1963,7 +1963,7 @@ mod tests {
         rig.send(ClientEvent::Pen(sample(PenPhase::Contact, 1)));
         rig.rec.take();
         rig.engine.apply_settings(&Settings {
-            haptics: false,
+            show_buttons: true,
             ..mode_settings(Mode::Pen)
         });
         assert_eq!(rig.rec.take(), []);

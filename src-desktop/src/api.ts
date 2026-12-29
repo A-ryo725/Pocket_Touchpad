@@ -67,7 +67,6 @@ export interface Settings {
   showShortcutBar: boolean;
   shortcutBarPosition: 'top' | 'bottom';
   orientation: 'auto' | 'portrait' | 'landscape';
-  haptics: boolean;
   swipeNavigation: boolean;
   pinchZoom: boolean;
   palmRejection: 'auto' | 'on' | 'off';

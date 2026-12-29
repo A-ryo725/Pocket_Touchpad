@@ -85,22 +85,12 @@ const sender = new Sender(
 
 const arbiter = new ButtonArbiter((button, state) => sender.button(button, state));
 
-function vibrate() {
-  if (config?.haptics && link.socket) navigator.vibrate?.(defaultTuning.vibrateMs);
-}
-
 const machine = new TouchpadMachine({
   move: (dx, dy) => sender.move(dx, dy),
   scroll: (dx, dy) => sender.scroll(dx, dy),
   pinch: (ratio) => sender.pinch(ratio),
-  gesture(id) {
-    sender.gesture(id);
-    vibrate();
-  },
-  button(button, state) {
-    if (arbiter.set('pad', button, state) && state !== ButtonState.Up) vibrate();
-  },
-  dragStart: vibrate,
+  gesture: (id) => sender.gesture(id),
+  button: (button, state) => arbiter.set('pad', button, state),
   buttonHeld: () => arbiter.holds('zone'),
 });
 
@@ -108,11 +98,10 @@ const ui = createUi({
   shortcut(shortcutId) {
     machine.stopInertia();
     sender.shortcut(shortcutId);
-    vibrate();
   },
   press(button) {
     machine.stopInertia();
-    if (arbiter.set('zone', button, ButtonState.Down)) vibrate();
+    arbiter.set('zone', button, ButtonState.Down);
   },
   release: (button) => arbiter.set('zone', button, ButtonState.Up),
 });

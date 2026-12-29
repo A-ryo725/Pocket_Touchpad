@@ -140,11 +140,6 @@ async function newContext(browser, size = { width: 390, height: 760 }, screen = 
     hasTouch: true,
     isMobile: true,
   });
-  // Counts the haptic pulses.
-  await context.addInitScript(() => {
-    window.vibrations = 0;
-    navigator.vibrate = () => ++window.vibrations > 0;
-  });
   // Lets a step keep the PC's word from the page for a while, so that what the
   // page sends meanwhile is as sent before it heard. Pings are not text.
   await context.addInitScript(() => {
@@ -543,8 +538,6 @@ async function main(browser, binary, host) {
   });
 
   await step('the left button holds while another finger moves and taps', async (from) => {
-    const buzzes = () => phone.page.evaluate(() => window.vibrations);
-    const before = await buzzes();
     const left = await phone.center('#zone [data-button=left]');
     await phone.start(left);
     await server.wait(from, 'button left down');
@@ -552,11 +545,9 @@ async function main(browser, binary, host) {
     for (let i = 1; i <= 5; i++) await phone.move(left, [x + i * 10, y, 1]);
     await server.wait(from, isMove);
     await phone.end([x + 50, y, 1]);
-    assert.equal(await buzzes(), before + 1, 'the button press buzzes once');
-    // A tap of a button that is already held does nothing, so it must not buzz.
+    // A tap of a button that is already held does nothing.
     await phone.start(left, [x, y, 3]);
     await phone.end([x, y, 3]);
-    assert.equal(await buzzes(), before + 1, 'a suppressed tap buzzed');
     await phone.end();
     await server.wait(from, 'button left up');
     const printed = await settle(from);

@@ -53,6 +53,11 @@ it('chooses when a resting palm is ignored', () => {
   expect(changes.at(-1)).toEqual({ palmRejection: 'off' });
 });
 
+it('offers no vibration of the phone', () => {
+  expect(document.querySelector('[data-setting="haptics"]')).toBeNull();
+  expect(document.body.textContent).not.toContain('振動');
+});
+
 it('switches pinch to zoom', () => {
   const form = document.getElementById('settings') as HTMLFormElement;
   const pinch = form.querySelector<HTMLInputElement>('[data-setting="pinchZoom"]')!;
