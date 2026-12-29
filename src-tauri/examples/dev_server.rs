@@ -3,7 +3,7 @@
 //! cargo run --example dev_server -- [--show-buttons] [--show-bar] [--bar-top] [--ignore-palms] [--pen] [--monitor] [--extend] [--screen FILE] [--port N] [--host IP]
 //!
 //! The first line of output is `URL http://...`, then one line per injected call.
-//! Typing `pause` or `resume` does what the hotkey of the app does,
+//! Typing `pause` or `resume` does what pausing in the app does,
 //! `screen on` or `screen off` what the switch for showing the screen does, and
 //! `mode pen` or `mode monitor` what the choice of use does. A `screen`
 //! command is followed by the line `set screen ...` once it is in.

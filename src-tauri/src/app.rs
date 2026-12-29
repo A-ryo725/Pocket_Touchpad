@@ -32,7 +32,7 @@ use tokio::time::sleep;
 use self::arrow::Arrow;
 use self::autohide::{ask_later, AutoHide, Opening};
 use self::controller::{Controller, PlatformInstaller};
-use self::hotkey::{PluginHotkeys, Role};
+use self::hotkey::PluginHotkeys;
 use self::saver::Saver;
 use self::view::{AppState, License};
 use crate::config::{Hotkey, Settings, SettingsStore};
@@ -164,35 +164,32 @@ fn set_paused(app: Shared, paused: bool) -> AppState {
     app.controller.state()
 }
 
-/// Sent while the window records a key combination: the hotkeys are let go of,
-/// so that pressing one is recorded. On the main thread, as below.
+/// Sent while the window records a key combination: the hotkey is let go of,
+/// so that pressing it is recorded. On the main thread, as below.
 #[tauri::command]
 fn set_recording(handle: AppHandle, app: Shared, recording: bool) {
     let os = PluginHotkeys(handle);
     if recording {
-        app.controller.suspend_hotkeys(&os);
+        app.controller.suspend_hotkey(&os);
     } else {
-        app.controller.resume_hotkeys(&os);
+        app.controller.resume_hotkey(&os);
         // Another program may have taken it, which the window says.
         app.changed.notify_one();
     }
 }
 
-/// Takes the hotkeys back when the window cannot say that it is done with them.
-fn resume_hotkeys(app: &AppHandle) {
+/// Takes the hotkey back when the window cannot say that it is done with it.
+fn resume_hotkey(app: &AppHandle) {
     if let Some(shared) = app.try_state::<Arc<App>>() {
-        shared
-            .controller
-            .resume_hotkeys(&PluginHotkeys(app.clone()));
+        shared.controller.resume_hotkey(&PluginHotkeys(app.clone()));
         shared.changed.notify_one();
     }
 }
 
 /// Not async, so that it runs on the main thread, where the OS takes hotkeys.
 #[tauri::command]
-fn set_hotkey(handle: AppHandle, app: Shared, role: Role, hotkey: Hotkey) -> AppState {
-    app.controller
-        .set_hotkey(&PluginHotkeys(handle), role, hotkey);
+fn set_hotkey(handle: AppHandle, app: Shared, hotkey: Hotkey) -> AppState {
+    app.controller.set_hotkey(&PluginHotkeys(handle), hotkey);
     app.changed.notify_one();
     app.controller.state()
 }
@@ -301,7 +298,7 @@ fn shut_down(app: &AppHandle) {
     if let Some(shared) = app.try_state::<Arc<App>>() {
         shared
             .controller
-            .release_hotkeys(&PluginHotkeys(app.clone()));
+            .release_hotkey(&PluginHotkeys(app.clone()));
         shared.controller.shutdown();
     }
     if let Some(arrow) = app.try_state::<Arc<Arrow>>() {
@@ -374,10 +371,10 @@ fn start(app: &tauri::App, launch: Opening) -> Result<(), Box<dyn Error>> {
     // Before serving, so the first tablet finds it.
     shared.controller.set_monitors(platform_monitors());
     let pause_item = build_tray(app)?;
-    // After `manage`, which the hotkeys' handler reads.
+    // After `manage`, which the hotkey's handler reads.
     shared
         .controller
-        .start_hotkeys(&PluginHotkeys(app.handle().clone()));
+        .start_hotkey(&PluginHotkeys(app.handle().clone()));
     // Windows drops the toasts of a sender it does not know. Without them the
     // app still works, so a failure is ignored.
     #[cfg(windows)]
@@ -435,7 +432,7 @@ fn open_window(app: &AppHandle, by: Opening) -> tauri::Result<()> {
         // A page loaded again has forgotten that it was recording.
         .on_page_load(|window, payload| {
             if payload.event() == PageLoadEvent::Started {
-                resume_hotkeys(window.app_handle());
+                resume_hotkey(window.app_handle());
             }
         })
         .build()?;
@@ -450,7 +447,7 @@ fn open_window(app: &AppHandle, by: Opening) -> tauri::Result<()> {
         }
         // Closed while recording.
         WindowEvent::Destroyed => {
-            resume_hotkeys(painted.app_handle());
+            resume_hotkey(painted.app_handle());
             if let Some(shared) = painted.try_state::<Arc<App>>() {
                 autohide::lock(&shared.autohide).keep();
             }
@@ -500,13 +497,11 @@ fn hotkey_pressed(app: &AppHandle, pressed: &Shortcut) {
     let Some(shared) = app.try_state::<Arc<App>>() else {
         return;
     };
-    match shared
+    if shared
         .controller
         .pressed(|combo| hotkey::global(combo).as_ref() == Some(pressed))
     {
-        Some(Role::Pause) => shared.controller.hub.toggle_pause(),
-        Some(Role::Open) => reopen_window(app, Opening::Hotkey),
-        None => {}
+        reopen_window(app, Opening::Hotkey);
     }
 }
 

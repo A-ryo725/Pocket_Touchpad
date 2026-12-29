@@ -23,7 +23,6 @@ const state = {
       swipeRight: { type: 'none' },
       tap: { type: 'none' },
     },
-    pauseHotkey: { enabled: true, modifiers: ['ctrl', 'alt'], key: 'KeyP' },
     openHotkey: { enabled: true, modifiers: ['ctrl', 'alt'], key: 'KeyO' },
   },
   status: {
@@ -38,10 +37,7 @@ const state = {
   },
   os: 'windows',
   notices: [],
-  hotkeys: {
-    pause: { active: true, refused: null, clash: false },
-    open: { active: true, refused: null, clash: false },
-  },
+  hotkey: { active: true, refused: null },
   launch: { autostart: 'off', startMenu: false, temporary: false, offer: false },
   display: { driver: 'none', busy: false, restart: false, message: null },
 } as unknown as AppState;
@@ -218,12 +214,8 @@ it('shows how much comes from the phone', () => {
 it('says at the top that the hotkey was refused', () => {
   app.emit({
     ...state,
-    hotkeys: {
-      pause: { active: false, refused: { modifiers: ['ctrl', 'alt'], key: 'KeyP' }, clash: false },
-      open: { active: false, refused: { modifiers: ['ctrl', 'alt'], key: 'KeyO' }, clash: false },
-    },
+    hotkey: { active: false, refused: { modifiers: ['ctrl', 'alt'], key: 'KeyO' } },
   });
-  expect($('notices').textContent).toContain('Ctrl + Alt + P は登録できませんでした');
   expect($('notices').textContent).toContain('Ctrl + Alt + O は登録できませんでした');
   app.emit(state);
   expect($('notices').textContent).not.toContain('登録できません');

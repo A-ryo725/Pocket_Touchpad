@@ -46,14 +46,9 @@ export interface Hotkey extends KeyCombo {
   enabled: boolean;
 }
 
-/** What a global hotkey is for. */
-export type Role = 'pause' | 'open';
-
 export interface HotkeyState {
   active: boolean;
   refused: KeyCombo | null;
-  /** Refused for being the other hotkey's. */
-  clash: boolean;
 }
 
 export interface Settings {
@@ -78,7 +73,6 @@ export interface Settings {
   gestures: Gestures;
   shortcuts: Shortcut[];
   preferredIp: string | null;
-  pauseHotkey: Hotkey;
   openHotkey: Hotkey;
   /** The offer of the first run has been answered. */
   startOffered: boolean;
@@ -122,7 +116,7 @@ export interface AppState {
   };
   os: Os;
   notices: string[];
-  hotkeys: Record<Role, HotkeyState>;
+  hotkey: HotkeyState;
   launch: Launch;
   display: {
     driver: Driver;
@@ -141,12 +135,11 @@ export const updateSettings = (settings: Settings) =>
 export const resetShortcuts = () => invoke<AppState>('reset_shortcuts');
 export const regenerate = () => invoke<AppState>('regenerate');
 export const selectIp = (ip: string | null) => invoke<AppState>('select_ip', { ip });
-/** While a key is being read, so that the hotkeys reach the window. */
+/** While a key is being read, so that the hotkey reaches the window. */
 export const setRecording = (recording: boolean) =>
   invoke<void>('set_recording', { recording });
 export const setPaused = (paused: boolean) => invoke<AppState>('set_paused', { paused });
-export const setHotkey = (role: Role, hotkey: Hotkey) =>
-  invoke<AppState>('set_hotkey', { role, hotkey });
+export const setHotkey = (hotkey: Hotkey) => invoke<AppState>('set_hotkey', { hotkey });
 export const setAutostart = (on: boolean) => invoke<AppState>('set_autostart', { on });
 export const setStartMenu = (on: boolean) => invoke<AppState>('set_start_menu', { on });
 export const answerOffer = (autostart: boolean, startMenu: boolean) =>

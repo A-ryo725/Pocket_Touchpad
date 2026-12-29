@@ -121,7 +121,6 @@ describe('what each holds', () => {
       '操作感',
       '3本指の操作',
       'スマホの画面',
-      '一時停止',
     ]);
     expect(holds('home', 'settings')).toBe(true);
     expect(holds('home', 'shortcuts')).toBe(true);

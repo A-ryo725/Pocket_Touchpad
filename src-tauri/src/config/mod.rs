@@ -95,8 +95,6 @@ pub struct Settings {
     pub gestures: Gestures,
     pub shortcuts: Vec<Shortcut>,
     pub preferred_ip: Option<Ipv4Addr>,
-    #[serde(deserialize_with = "hotkey::read_pause")]
-    pub pause_hotkey: Hotkey,
     /// Opens the window with the QR code.
     #[serde(deserialize_with = "hotkey::read_open")]
     pub open_hotkey: Hotkey,
@@ -128,7 +126,6 @@ impl Default for Settings {
             gestures: Gestures::default(),
             shortcuts: default_shortcuts(TargetOs::current()),
             preferred_ip: None,
-            pause_hotkey: Hotkey::pause_default(),
             open_hotkey: Hotkey::open_default(),
             start_offered: false,
         }
@@ -175,8 +172,7 @@ impl Settings {
                 tidy_label(label, *key);
             }
         }
-        self.pause_hotkey = self.pause_hotkey.sanitized(default.pause_hotkey);
-        self.open_hotkey = self.open_hotkey.sanitized(default.open_hotkey);
+        self.open_hotkey = self.open_hotkey.sanitized();
         self
     }
 
@@ -430,10 +426,6 @@ mod tests {
             },
             shortcuts: vec![shortcut(3, "閉じる", Key::KeyW)],
             preferred_ip: Some(Ipv4Addr::new(192, 168, 1, 20)),
-            pause_hotkey: Hotkey {
-                enabled: false,
-                combo: hotkey(&[Modifier::Shift, Modifier::Meta], Key::F2),
-            },
             open_hotkey: Hotkey {
                 enabled: false,
                 combo: hotkey(&[Modifier::Alt], Key::F3),
@@ -1000,6 +992,8 @@ mod tests {
         let path = dir.0.join("settings.json");
         let mut older = serde_json::to_value(changed()).unwrap();
         older["haptics"] = json!(false);
+        older["pauseHotkey"] =
+            json!({"enabled": true, "modifiers": ["ctrl", "alt"], "key": "KeyP"});
         fs::write(&path, older.to_string()).unwrap();
         let (mut store, loaded) = SettingsStore::load(&path);
         assert_eq!(loaded, changed());
@@ -1008,6 +1002,7 @@ mod tests {
         store.save(&loaded).unwrap();
         let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(saved.get("haptics"), None);
+        assert_eq!(saved.get("pauseHotkey"), None);
     }
 
     #[test]
@@ -1044,74 +1039,27 @@ mod tests {
     }
 
     #[test]
-    fn the_pause_hotkey_is_ctrl_alt_p_by_default() {
-        assert_eq!(
-            Settings::default().pause_hotkey,
-            Hotkey {
-                enabled: true,
-                combo: hotkey(&[Modifier::Ctrl, Modifier::Alt], Key::KeyP),
-            }
-        );
-    }
-
-    #[test]
     fn file_holds_the_hotkey_but_never_the_pause() {
         let value = serde_json::to_value(changed()).unwrap();
         assert_eq!(
-            value["pauseHotkey"],
-            json!({"enabled": false, "modifiers": ["shift", "meta"], "key": "F2"})
+            value["openHotkey"],
+            json!({"enabled": false, "modifiers": ["alt"], "key": "F3"})
         );
         assert_eq!(value.get("paused"), None);
-    }
-
-    #[test]
-    fn a_file_from_before_the_hotkey_takes_its_default() {
-        let dir = TempDir::new();
-        let path = dir.0.join("settings.json");
-        let mut older = serde_json::to_value(changed()).unwrap();
-        older.as_object_mut().unwrap().remove("pauseHotkey");
-        fs::write(&path, older.to_string()).unwrap();
-        let expected = Settings {
-            pause_hotkey: Hotkey::pause_default(),
-            ..changed()
-        };
-        assert_eq!(SettingsStore::load(&path).1, expected);
-        assert_eq!(dir.files(), ["settings.json"]);
-    }
-
-    #[test]
-    fn a_hotkey_it_cannot_read_keeps_the_rest_of_the_file() {
-        let dir = TempDir::new();
-        let path = dir.0.join("settings.json");
-        for broken in [
-            json!({"enabled": true, "modifiers": [], "key": "Nope"}),
-            json!("Ctrl+P"),
-            json!(null),
-        ] {
-            let mut file = serde_json::to_value(changed()).unwrap();
-            file["pauseHotkey"] = broken;
-            fs::write(&path, file.to_string()).unwrap();
-            let expected = Settings {
-                pause_hotkey: Hotkey::pause_default(),
-                ..changed()
-            };
-            assert_eq!(SettingsStore::load(&path).1, expected);
-            assert_eq!(dir.files(), ["settings.json"], "the file was set aside");
-        }
     }
 
     #[test]
     fn a_hotkey_needs_a_modifier_unless_it_is_a_function_key() {
         let sanitized = |enabled, modifiers: &[Modifier], key| {
             Settings {
-                pause_hotkey: Hotkey {
+                open_hotkey: Hotkey {
                     enabled,
                     combo: hotkey(modifiers, key),
                 },
                 ..Settings::default()
             }
             .sanitized()
-            .pause_hotkey
+            .open_hotkey
         };
         let kept = |modifiers: &[Modifier], key| {
             assert_eq!(
@@ -1124,7 +1072,7 @@ mod tests {
         kept(&[Modifier::Shift], Key::KeyA);
         kept(&[Modifier::Meta], Key::Space);
 
-        let default = Hotkey::pause_default().combo;
+        let default = Hotkey::open_default().combo;
         for (modifiers, key) in [
             (&[] as &[Modifier], Key::KeyP),
             (&[], Key::Escape),
@@ -1174,6 +1122,7 @@ mod tests {
         let path = dir.0.join("settings.json");
         for broken in [
             json!({"enabled": true, "modifiers": [], "key": "Nope"}),
+            json!("Ctrl+P"),
             json!(null),
             // Readable, but a key typed by itself.
             json!({"enabled": true, "modifiers": [], "key": "KeyA"}),
@@ -1183,24 +1132,9 @@ mod tests {
             fs::write(&path, file.to_string()).unwrap();
             let (_, loaded) = SettingsStore::load(&path);
             assert_eq!(loaded.open_hotkey.combo, Hotkey::open_default().combo);
-            assert_eq!(loaded.pause_hotkey, changed().pause_hotkey);
+            assert_eq!(loaded.pointer_speed, changed().pointer_speed);
             assert_eq!(dir.files(), ["settings.json"], "the file was set aside");
         }
-    }
-
-    #[test]
-    fn combinations_are_the_same_if_they_press_the_same_keys() {
-        use Modifier::{Alt, Ctrl, Meta, Primary};
-        let same = |a: &[Modifier], b: &[Modifier], os| {
-            hotkey(a, Key::KeyO).same_keys(&hotkey(b, Key::KeyO), os)
-        };
-        assert!(same(&[Ctrl, Alt], &[Alt, Ctrl], TargetOs::Windows));
-        assert!(same(&[Primary, Alt], &[Ctrl, Alt], TargetOs::Windows));
-        assert!(same(&[Primary], &[Meta], TargetOs::MacOs));
-        assert!(!same(&[Primary], &[Meta], TargetOs::Windows));
-        assert!(!same(&[Ctrl], &[Ctrl, Alt], TargetOs::Windows));
-        let other = hotkey(&[Ctrl], Key::KeyP);
-        assert!(!hotkey(&[Ctrl], Key::KeyO).same_keys(&other, TargetOs::Windows));
     }
 
     /// Those who already have settings are asked once too.

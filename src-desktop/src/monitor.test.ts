@@ -476,10 +476,9 @@ const ALL_GROUPS = [
   '操作感',
   '3本指の操作',
   'スマホの画面',
-  '一時停止',
   'ショートカット',
 ];
-const ALWAYS = ['使い方', '一時停止'];
+const ALWAYS = ['使い方'];
 
 it('shows the settings of the touchpad only while it is the use chosen', async () => {
   const window = open();

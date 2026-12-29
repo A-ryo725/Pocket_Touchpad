@@ -38,7 +38,7 @@ pub struct AppState {
     pub os: TargetOs,
     /// Settings file trouble.
     pub notices: Vec<String>,
-    pub hotkeys: Hotkeys,
+    pub hotkey: HotkeyState,
     pub launch: Launch,
     pub display: DisplayState,
 }
@@ -78,22 +78,13 @@ pub struct Launch {
     pub offer: bool,
 }
 
-/// The hotkeys of the settings, as the OS has them.
-#[derive(Clone, Debug, Default, Serialize)]
-pub struct Hotkeys {
-    pub pause: HotkeyState,
-    pub open: HotkeyState,
-}
-
-/// Whether a hotkey is at work.
+/// Whether the global hotkey is at work.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct HotkeyState {
     /// Registered with the OS.
     pub active: bool,
     /// The combination that was not registered at the last attempt.
     pub refused: Option<KeyCombo>,
-    /// It was refused for being the other hotkey's, not by the OS.
-    pub clash: bool,
 }
 
 /// The licence of a piece of software that comes with PocketPad.
@@ -294,7 +285,7 @@ mod tests {
             status: Status::default(),
             os: TargetOs::Windows,
             notices: Vec::new(),
-            hotkeys: Default::default(),
+            hotkey: Default::default(),
             launch: Default::default(),
             display: Default::default(),
         };
@@ -306,7 +297,7 @@ mod tests {
             [
                 "candidates",
                 "display",
-                "hotkeys",
+                "hotkey",
                 "ip",
                 "launch",
                 "notices",
@@ -333,11 +324,7 @@ mod tests {
         for name in ["busy", "restart"] {
             assert_eq!(value["display"][name], Value::from(false), "{name}");
         }
-        for name in ["pause", "open"] {
-            let hotkey = &value["hotkeys"][name];
-            assert_eq!(hotkey["active"], Value::from(false), "{name}");
-            assert_eq!(hotkey["refused"], Value::Null, "{name}");
-            assert_eq!(hotkey["clash"], Value::from(false), "{name}");
-        }
+        assert_eq!(value["hotkey"]["active"], Value::from(false));
+        assert_eq!(value["hotkey"]["refused"], Value::Null);
     }
 }

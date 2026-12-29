@@ -1,44 +1,10 @@
-//! The global hotkeys: the pause, and opening the window.
+//! The global hotkey that opens the window.
 
-use serde::Deserialize;
 use tauri::AppHandle;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut};
 
-use crate::config::{Hotkey, KeyCombo, Settings};
+use crate::config::KeyCombo;
 use crate::input::{Key, TargetOs};
-
-/// What a hotkey is for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Role {
-    Pause,
-    Open,
-}
-
-impl Role {
-    pub const ALL: [Self; 2] = [Self::Pause, Self::Open];
-
-    pub fn other(self) -> Self {
-        match self {
-            Self::Pause => Self::Open,
-            Self::Open => Self::Pause,
-        }
-    }
-
-    pub fn of(self, settings: &Settings) -> &Hotkey {
-        match self {
-            Self::Pause => &settings.pause_hotkey,
-            Self::Open => &settings.open_hotkey,
-        }
-    }
-
-    pub fn of_mut(self, settings: &mut Settings) -> &mut Hotkey {
-        match self {
-            Self::Pause => &mut settings.pause_hotkey,
-            Self::Open => &mut settings.open_hotkey,
-        }
-    }
-}
 
 /// What the controller needs of the OS. Both calls are made on the main thread.
 pub trait Hotkeys {

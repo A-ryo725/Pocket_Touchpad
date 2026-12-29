@@ -30,12 +30,8 @@ function setText(id: string, text: string) {
 
 function showNotices() {
   const warnings = [...(latest?.notices ?? [])];
-  if (latest) {
-    for (const role of ['pause', 'open'] as const) {
-      const refused = hotkeyWarning(latest, role);
-      if (refused) warnings.push(refused);
-    }
-  }
+  const refused = latest && hotkeyWarning(latest);
+  if (refused) warnings.push(refused);
   const messages = warnings.map((text) => ({ text, kind: 'warning' }));
   if (failure) messages.push({ text: failure, kind: 'error' });
   // Unchanged text must stay, or a screen reader announces it again.
@@ -173,7 +169,7 @@ const shortcuts = createShortcutEditor({
 const gestures = createGestureSettings({ change: store.change, record: shortcuts.record });
 
 const hotkey = createHotkeySettings({
-  set: (role, chosen) => store.run(() => api.setHotkey(role, chosen)),
+  set: (chosen) => store.run(() => api.setHotkey(chosen)),
   record: shortcuts.record,
 });
 
