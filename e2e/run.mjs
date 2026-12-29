@@ -1020,19 +1020,19 @@ async function main(browser, binary, host) {
         const got = text.split(' ').slice(2).map(Number);
         got.forEach((value, i) => assert.ok(Math.abs(value - wanted[i]) <= 200, text));
       };
-      assert.deepEqual(await slate.controls(), LABELS);
+      // Neither the shortcuts nor the click buttons, though the PC has both on.
+      assert.deepEqual(await slate.controls(), []);
       const box = await slate.page.locator('#sheet').boundingBox();
       assert.ok(Math.abs(box.width / box.height - 16 / 9) < 0.01, 'the shape of the screen');
       const middle = await slate.center('#sheet');
       const [x, y] = middle;
 
-      // Fingers: on the pad and on a shortcut.
+      // Fingers on the pad.
       let from = desk.mark();
       await slate.start([x, y, 1]);
       await slate.slide([x, y, 1], 5);
       await slate.end();
       await slate.tap([x, y, 1]);
-      await slate.tap(await slate.center('#bar button >> nth=0'));
       await sleep(300);
       assert.deepEqual(desk.since(from), []);
 
@@ -1051,14 +1051,10 @@ async function main(browser, binary, host) {
       await pen('mouseReleased', middle);
       await desk.wait(down, (text) => text.startsWith('pen hover '));
 
-      // The pen presses shortcuts.
+      // In the dead zone at the edge the pen is off the pad.
       from = desk.mark();
-      const copy = await slate.center('#bar button >> nth=0');
-      await pen('mouseMoved', copy);
+      await pen('mouseMoved', [4, y]);
       await desk.wait(from, 'pen leave', 'the pen to leave the pad');
-      await pen('mousePressed', copy, 0.5);
-      await desk.wait(from, COPY[3], 'the copy shortcut');
-      await pen('mouseReleased', copy);
 
       // A pause in the middle of a stroke lifts the pen, and it stays away.
       from = desk.mark();
@@ -1213,13 +1209,14 @@ async function main(browser, binary, host) {
   }
 
   await step(
-    'the size a WebKit tablet tells is that of the picture as a wide monitor, bar and all',
+    'the size a WebKit tablet tells is that of the picture as a wide monitor, the whole page',
     async () => {
       const wide = await openIpad(browser, second.url, 'wide');
-      await wide.page.locator('#app[data-mode="monitor"] #bar button').first().waitFor();
+      await wide.page.locator('#app[data-mode="monitor"]').waitFor();
       const [view] = await viewsSent(wide, 1);
       const { width, height } = await wide.page.locator('#pad').boundingBox();
-      assert.ok(height < 700, `no bar took its share: ${height}`);
+      // The PC has the bar on, which takes nothing here.
+      assert.deepEqual([width, height], [1180, 746]);
       assert.deepEqual(view, { width, height });
 
       // With a home indicator below, as that iPad has.
@@ -1250,17 +1247,13 @@ async function main(browser, binary, host) {
       const context = await newContext(browser, size);
       monitor = await openPhone(context, second.url);
       await monitor.status('');
-      await monitor.page.locator('#bar button').first().waitFor();
+      await monitor.page.locator('#app[data-mode="monitor"]').waitFor();
+      assert.deepEqual(await monitor.controls(), []);
       const box = await monitor.page.locator('#sheet').boundingBox();
       const [x, y] = await monitor.center('#sheet');
       assert.ok(box.y >= 20, `no margin above the picture: ${box.y}`);
-      // The picture reaches the sides; the bar keeps clear of the edges.
+      // The picture reaches the sides.
       assert.equal(box.width, size.width);
-      const bar = await monitor.page.locator('#bar').boundingBox();
-      assert.ok(
-        bar.x >= 12 && bar.x + bar.width <= size.width - 12 && bar.y + bar.height <= size.height - 20,
-        `the bar is at an edge: ${JSON.stringify(bar)}`,
-      );
 
       await monitor.start([x, box.y / 2, 2]);
       await monitor.move([x, y, 2]);
@@ -1268,12 +1261,9 @@ async function main(browser, binary, host) {
       await monitor.start([x, y, 1]);
       await monitor.move([x + box.width / 4, y, 1]);
       await monitor.end();
-      await monitor.tap(await monitor.center('#bar button >> nth=0'));
-      await second.wait(from, COPY[3], 'the copy shortcut');
+      await second.wait(from, touchLine(0, 'up'));
 
-      const printed = second.since(from);
-      const touches = printed.slice(0, -COPY.length).map((line) => line.split(' '));
-      assert.deepEqual(printed.slice(-COPY.length), COPY);
+      const touches = second.since(from).map((line) => line.split(' '));
       assert.deepEqual(touched(from), ['0 down', '0 move', '0 up']);
       const near = (got, wanted) => assert.ok(Math.abs(got - wanted) <= 200, `${got} ${wanted}`);
       for (const [i, across] of [32768, 49151, 49151].entries()) {

@@ -47,7 +47,7 @@ const link = new Connection(
       lockOrientation();
     },
     offer: (offer) => void screenView.offer(offer),
-    size(next) {
+    size() {
       const page = document.documentElement;
       // Named in style.css, as `env()` cannot be read from here.
       const style = getComputedStyle(page);
@@ -57,7 +57,6 @@ const link = new Connection(
         { width: page.clientWidth, height: page.clientHeight },
         { width: safe('left') + safe('right'), height: safe('top') + safe('bottom') },
         goesFullscreen(window, document),
-        next,
       );
     },
     closed() {

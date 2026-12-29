@@ -239,8 +239,8 @@ export interface LinkEvents {
   /** The PC wants to send video. */
   offer(offer: Offer): void;
   closed(): void;
-  /** How large the picture of a second monitor can be here, showing what `config` says. */
-  size(config: ClientConfig): { width: number; height: number };
+  /** How large the picture of a second monitor can be here. */
+  size(): { width: number; height: number };
 }
 
 const CONNECTING = '接続中…';
@@ -335,7 +335,7 @@ export class Connection {
       if (config) {
         if (!this.sized) {
           this.sized = true;
-          const { width, height } = this.events.size(config);
+          const { width, height } = this.events.size();
           socket.send(encodeView(width, height));
         }
         return this.events.config(config);

@@ -86,8 +86,9 @@ export function createUi(actions: UiActions) {
       sheet.hidden = mode === 'touchpad';
       sheetName.textContent = mode === 'monitor' ? 'サブモニター' : 'ペンタブ';
       sheet.style.setProperty('--aspect', String(config.screenAspect));
+      // The buttons and the shortcuts are the touchpad's alone.
       zone.hidden = !config.showButtons || mode !== 'touchpad';
-      bar.hidden = !config.showShortcutBar;
+      bar.hidden = !config.showShortcutBar || mode !== 'touchpad';
       app.dataset.bar = config.shortcutBarPosition;
       bar.replaceChildren(
         ...config.shortcuts.map(({ id, label }) => {

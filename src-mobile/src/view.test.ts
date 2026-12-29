@@ -1,26 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { goesFullscreen, viewSize } from './view';
 
-type Config = Parameters<typeof viewSize>[4];
-
-const noBar: Config = { showShortcutBar: false, shortcutBarPosition: 'bottom', shortcuts: [] };
-const bar = (count: number, shortcutBarPosition: 'top' | 'bottom' = 'bottom'): Config => ({
-  showShortcutBar: true,
-  shortcutBarPosition,
-  shortcuts: Array.from({ length: count }, (_, id) => ({ id, label: `${id}` })),
-});
-
 const size = (width: number, height: number) => ({ width, height });
 
 const noInsets = size(0, 0);
 
 /** A page with the browser's bars, on a device that does not go fullscreen. */
-const inBrowser = (
-  screen: [number, number],
-  viewport: [number, number],
-  config = noBar,
-  insets = noInsets,
-) => viewSize(size(...screen), size(...viewport), insets, false, config);
+const inBrowser = (screen: [number, number], viewport: [number, number], insets = noInsets) =>
+  viewSize(size(...screen), size(...viewport), insets, false);
 
 /** The monitor the PC picks: `nearest` of `SIZES` in src-tauri/src/display/layout.rs. */
 function monitor({ width, height }: { width: number; height: number }) {
@@ -76,40 +63,24 @@ describe('viewSize, where the browser keeps its bars', () => {
   it('takes off the safe areas, which the picture does not get either', () => {
     // The home indicator of an iPad Air 4, with the browser's bars and without.
     const indicator = size(0, 20);
-    const view = inBrowser([820, 1180], [1180, 746], noBar, indicator);
+    const view = inBrowser([820, 1180], [1180, 746], indicator);
     expect(view).toEqual(size(1180, 726));
     expect(monitor(view)).toBe('1728x1080');
-    expect(inBrowser([820, 1180], [820, 1106], noBar, indicator)).toEqual(view);
+    expect(inBrowser([820, 1180], [820, 1106], indicator)).toEqual(view);
     // With a row of tabs as well, the 20 are what decide.
-    const tabbed = inBrowser([820, 1180], [1180, 712], noBar, indicator);
+    const tabbed = inBrowser([820, 1180], [1180, 712], indicator);
     expect(tabbed).toEqual(size(1180, 692));
     expect(monitor(tabbed)).toBe('1920x1080');
-    expect(inBrowser([820, 1180], [1180, 746], bar(11), indicator)).toEqual(size(1180, 654));
     // A notch at each side of a phone, and beside another app.
-    expect(inBrowser([390, 844], [844, 340], noBar, size(94, 21))).toEqual(size(750, 319));
-    expect(inBrowser([820, 1180], [585, 746], noBar, indicator)).toEqual(size(585, 726));
-  });
-
-  it('takes off the shortcut bar, which the picture does not get', () => {
-    // One row of 44, its margin from the edge and the gap to the picture.
-    expect(inBrowser([820, 1180], [1180, 746], bar(11))).toEqual(size(1180, 674));
-    expect(inBrowser([820, 1180], [1180, 746], bar(11, 'top'))).toEqual(size(1180, 678));
-    // Held upright it is still the bar of the wide page that counts.
-    expect(inBrowser([820, 1180], [820, 1106], bar(11))).toEqual(size(1180, 674));
-    // 14 do not fit across 1180.
-    expect(inBrowser([820, 1180], [1180, 746], bar(14))).toEqual(size(1180, 624));
-  });
-
-  it('takes the bar off the side of a phone, where it stands beside the picture', () => {
-    expect(inBrowser([390, 844], [844, 340], bar(11))).toEqual(size(636, 340));
-    expect(inBrowser([390, 844], [844, 340], bar(24))).toEqual(size(554, 340));
+    expect(inBrowser([390, 844], [844, 340], size(94, 21))).toEqual(size(750, 319));
+    expect(inBrowser([820, 1180], [585, 746], indicator)).toEqual(size(585, 726));
   });
 });
 
 describe('viewSize, where the page goes fullscreen', () => {
-  it('is the whole screen, whatever the viewport, the safe areas and the bar', () => {
+  it('is the whole screen, whatever the viewport and the safe areas', () => {
     const full = (screen: [number, number]) =>
-      viewSize(size(...screen), size(800, 1180), size(0, 20), true, bar(11));
+      viewSize(size(...screen), size(800, 1180), size(0, 20), true);
     // Android swaps the two with the way it is held.
     expect(full([800, 1280])).toEqual(size(800, 1280));
     expect(full([1280, 800])).toEqual(size(1280, 800));
@@ -133,12 +104,10 @@ describe('viewSize, odd values', () => {
     for (const screen of [...odd, [820, 1180] as [number, number]]) {
       for (const viewport of [...odd, [1180, 746] as [number, number]]) {
         for (const fullscreen of [true, false]) {
-          for (const config of [noBar, bar(24)]) {
-            for (const insets of [noInsets, size(NaN, -1), size(Infinity, 5000)]) {
-              const view = viewSize(size(...screen), size(...viewport), insets, fullscreen, config);
-              const what = `${screen} ${viewport} ${fullscreen}: ${view.width}x${view.height}`;
-              expect(taken(view.width) && taken(view.height), what).toBe(true);
-            }
+          for (const insets of [noInsets, size(NaN, -1), size(Infinity, 5000)]) {
+            const view = viewSize(size(...screen), size(...viewport), insets, fullscreen);
+            const what = `${screen} ${viewport} ${fullscreen}: ${view.width}x${view.height}`;
+            expect(taken(view.width) && taken(view.height), what).toBe(true);
           }
         }
       }
