@@ -1,0 +1,426 @@
+import type { Deck, DeckLayout, Os, Role, Settings, Turn } from './api';
+import type { Named, RecordOptions } from './editor';
+import { icon } from './icon';
+import { format, keyNames, type Combo } from './shortcuts';
+
+export interface DeckOptions {
+  change(patch: Partial<Settings>): void;
+  /** Has the PC put the layout of this number back to how it came. */
+  reset(index: number): void;
+  /** Asks for a key combination; `save` is not called if the user gives up. */
+  record(
+    title: string,
+    initial: Named | null,
+    save: (recorded: Named) => void,
+    options?: RecordOptions,
+  ): void;
+}
+
+const LAYOUTS = 3;
+const COLUMNS = 3;
+const SLOTS = 12;
+const MAX_ROLES = 4;
+/** How far the pointer goes before a press is a drag and no longer a click. */
+const DRAG = 5;
+
+/** The names a role starts with, in the order they are offered. */
+const KINDS: Record<Turn['type'], string> = {
+  scroll: 'スクロール',
+  scrollSideways: '横スクロール',
+  zoom: 'ズーム',
+  keys: 'キー',
+};
+const ARROWS: Record<string, number> = {
+  ArrowLeft: -1,
+  ArrowRight: 1,
+  ArrowUp: -COLUMNS,
+  ArrowDown: COLUMNS,
+};
+const SIDES = [
+  ['right', '右'],
+  ['left', '左'],
+] as const;
+
+export function swap(layout: DeckLayout, a: number, b: number): DeckLayout {
+  const buttons = [...layout.buttons];
+  [buttons[a], buttons[b]] = [layout.buttons[b], layout.buttons[a]];
+  return { ...layout, buttons };
+}
+
+function turnOf(type: Turn['type']): Turn {
+  if (type !== 'keys') return { type };
+  return {
+    type,
+    right: { modifiers: [], key: 'ArrowRight' },
+    left: { modifiers: [], key: 'ArrowLeft' },
+  };
+}
+
+function element<K extends keyof HTMLElementTagNameMap>(tag: K, className = '', text = '') {
+  const made = document.createElement(tag);
+  made.className = className;
+  made.textContent = text;
+  return made;
+}
+
+function keys(combo: Combo, os: Os) {
+  const line = element('span', 'keys');
+  // The space keeps the names apart when read aloud.
+  for (const name of keyNames(combo, os)) line.append(element('kbd', '', name), ' ');
+  return line;
+}
+
+/**
+ * Draws into `target` only when `of` has changed: a state comes twice a second,
+ * and a press must not lose what it began on.
+ */
+function refill(target: HTMLElement, of: unknown, draw: () => (Node | string)[]) {
+  const drawn = JSON.stringify(of);
+  if (target.dataset.drawn === drawn) return false;
+  target.dataset.drawn = drawn;
+  target.replaceChildren(...draw());
+  return true;
+}
+
+/** A name field that a state arriving does not overwrite while it is typed in. */
+function nameField(input: HTMLInputElement, commit: (value: string) => void) {
+  let shown = input.value;
+  const editing = () => document.activeElement === input && input.value !== shown;
+  input.addEventListener('change', () => {
+    shown = input.value;
+    commit(shown);
+  });
+  return {
+    editing,
+    show(value: string) {
+      if (editing()) return;
+      if (input.value !== value) input.value = value;
+      shown = value;
+    },
+  };
+}
+
+/** The layouts of the left-hand device: their names, buttons and dial. */
+export function createDeckSettings(options: DeckOptions) {
+  const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+  const panel = $('deck-panel');
+  const grid = $('deck-slots');
+  const face = $<HTMLButtonElement>('deck-dial-button');
+  const dialPanel = $('deck-dial');
+  const add = $<HTMLButtonElement>('deck-role-add');
+  const confirm = $<HTMLDialogElement>('confirm-layout');
+
+  let deck: Deck;
+  let os: Os = 'windows';
+  /** The layout being edited, which is not what the phone shows. */
+  let selected = 0;
+
+  const layout = () => deck.layouts[selected]!;
+
+  /** Kept here at once, so that the next edit builds on it. */
+  function save(changed: DeckLayout) {
+    const layouts = deck.layouts.map((one, i) => (i === selected ? changed : one));
+    show({ layouts }, os);
+    options.change({ deck });
+  }
+
+  const setButton = (at: number, button: DeckLayout['buttons'][number]) =>
+    save({ ...layout(), buttons: layout().buttons.map((b, i) => (i === at ? button : b)) });
+  const setDial = (dial: Role[]) => save({ ...layout(), dial });
+  const setRole = (at: number, role: Role) =>
+    setDial(layout().dial.map((one, i) => (i === at ? role : one)));
+
+  // Here and not in the page, where the tabs at the left are the only ones.
+  panel.setAttribute('role', 'tabpanel');
+  const tabs = Array.from({ length: LAYOUTS }, (_, at) => {
+    const tab = element('button');
+    tab.type = 'button';
+    tab.id = `deck-tab-${at}`;
+    tab.setAttribute('role', 'tab');
+    tab.setAttribute('aria-controls', panel.id);
+    tab.addEventListener('click', () => select(at));
+    return tab;
+  });
+  $('deck-tabs').append(...tabs);
+  $('deck-tabs').addEventListener('keydown', (event) => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const at = tabs.indexOf(event.target as HTMLButtonElement);
+    const to: Record<string, number> = {
+      ArrowLeft: at - 1,
+      ArrowRight: at + 1,
+      Home: 0,
+      End: tabs.length - 1,
+    };
+    if (at < 0 || !(event.key in to)) return;
+    event.preventDefault();
+    const next = (to[event.key]! + tabs.length) % tabs.length;
+    select(next);
+    tabs[next]!.focus();
+  });
+
+  function select(at: number) {
+    selected = at;
+    show(deck, os);
+  }
+
+  const name = nameField($<HTMLInputElement>('deck-name'), (value) =>
+    save({ ...layout(), name: value }),
+  );
+
+  /** The slot being dragged, from where the pointer took it. */
+  let drag: { from: number; pointer: number; x: number; y: number; moved: boolean } | null = null;
+  /** The last press was a drag, so the click that ends it is not one. */
+  let dragged = false;
+
+  const slotUnder = (event: PointerEvent) =>
+    slots.indexOf(
+      document.elementFromPoint(event.clientX, event.clientY)?.closest('button') as HTMLButtonElement,
+    );
+
+  function mark(over: number) {
+    slots.forEach((slot, at) => {
+      slot.classList.toggle('dragged', !!drag?.moved && at === drag.from);
+      slot.classList.toggle('over', !!drag?.moved && at === over && at !== drag.from);
+    });
+  }
+
+  function endDrag() {
+    drag = null;
+    mark(-1);
+  }
+
+  function edit(at: number) {
+    const button = layout().buttons[at];
+    options.record(
+      button ? `ボタン${at + 1}を編集` : `ボタン${at + 1}に登録`,
+      button,
+      ({ label, modifiers, key, hold = false }) => setButton(at, { label, modifiers, key, hold }),
+      {
+        modifiersAlone: true,
+        asksHold: true,
+        clear: button ? () => setButton(at, null) : undefined,
+      },
+    );
+  }
+
+  // Made once and only refilled, so that the focus stays, and so does a press
+  // that began before a redraw.
+  const slots = Array.from({ length: SLOTS }, (_, at) => {
+    const slot = element('button', 'slot');
+    slot.type = 'button';
+    slot.addEventListener('click', (event) => {
+      // `detail` is 0 for the keyboard, whose click is never that of a drag.
+      if (!(dragged && event.detail)) edit(at);
+    });
+    slot.addEventListener('keydown', (event) => {
+      const step = ARROWS[event.key];
+      if (!step || !event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return;
+      event.preventDefault();
+      const to = at + step;
+      const sideways = Math.abs(step) === 1;
+      if (to < 0 || to >= SLOTS) return;
+      if (sideways && Math.floor(to / COLUMNS) !== Math.floor(at / COLUMNS)) return;
+      save(swap(layout(), at, to));
+      slots[to]!.focus();
+    });
+    // Pointer events: in a Tauri window on Windows, HTML drag and drop does not
+    // arrive.
+    slot.addEventListener('pointerdown', (event) => {
+      dragged = false;
+      if (event.button !== 0 || !event.isPrimary) return;
+      const { pointerId: pointer, clientX: x, clientY: y } = event;
+      drag = { from: at, pointer, x, y, moved: false };
+      // So that the moves arrive from outside the slot.
+      slot.setPointerCapture(pointer);
+    });
+    slot.addEventListener('pointermove', (event) => {
+      if (drag?.pointer !== event.pointerId) return;
+      drag.moved ||= Math.hypot(event.clientX - drag.x, event.clientY - drag.y) >= DRAG;
+      if (drag.moved) mark(slotUnder(event));
+    });
+    slot.addEventListener('pointerup', (event) => {
+      if (drag?.pointer !== event.pointerId) return;
+      const { from, moved } = drag;
+      endDrag();
+      if (!moved) return;
+      dragged = true;
+      const to = slotUnder(event);
+      if (to >= 0 && to !== from) save(swap(layout(), from, to));
+    });
+    // Cancelled, or taken away; after `pointerup` there is nothing left to end.
+    for (const type of ['pointercancel', 'lostpointercapture']) slot.addEventListener(type, endDrag);
+    return slot;
+  });
+  grid.append(...slots);
+
+  function fill(slot: HTMLButtonElement, at: number) {
+    const button = layout().buttons[at];
+    const changed = refill(slot, [button, os], () => {
+      if (!button) return [icon('add')];
+      const held = button.hold ? [element('small', '', '押している間')] : [];
+      return [element('span', 'name', button.label), keys(button, os), ...held];
+    });
+    if (!changed) return;
+    slot.classList.toggle('free', !button);
+    const spoken = button
+      ? `${button.label}、${format(button, os)}${button.hold ? '、押している間' : ''}`
+      : '空き';
+    slot.setAttribute('aria-label', `ボタン${at + 1}：${spoken}`);
+  }
+
+  face.addEventListener('click', () => {
+    dialPanel.hidden = !dialPanel.hidden;
+    face.setAttribute('aria-expanded', String(!dialPanel.hidden));
+  });
+
+  function quiet(image: string, action: () => void) {
+    const button = element('button', 'quiet');
+    button.type = 'button';
+    button.append(icon(image));
+    button.addEventListener('click', action);
+    return button;
+  }
+
+  // As the slots: a row is refilled, not rebuilt, as a list on its way to
+  // saving must not take the focus from the next field.
+  const roles = Array.from({ length: MAX_ROLES }, (_, at) => {
+    const item = element('li');
+    const label = element('input');
+    label.maxLength = 20;
+    label.autocomplete = 'off';
+    label.spellcheck = false;
+    label.setAttribute('aria-label', `役割${at + 1}の名前`);
+    const field = nameField(label, (value) => setRole(at, { ...layout().dial[at]!, label: value }));
+
+    const kind = element('select');
+    kind.setAttribute('aria-label', `役割${at + 1}の種類`);
+    kind.append(...Object.entries(KINDS).map(([value, text]) => new Option(text, value)));
+    kind.addEventListener('change', () => {
+      const old = layout().dial[at]!;
+      const type = kind.value as Turn['type'];
+      const renamed = old.label === KINDS[old.type] ? KINDS[type] : old.label;
+      setRole(at, { label: renamed, ...turnOf(type) });
+    });
+    const combo = element('span', 'combo');
+    const chevron = icon('down');
+    chevron.classList.add('chevron');
+    combo.append(kind, chevron);
+
+    const move = (by: -1 | 1) => {
+      const dial = [...layout().dial];
+      [dial[at], dial[at + by]] = [dial[at + by]!, dial[at]!];
+      setDial(dial);
+      // To the same arrow of the row it went to, or the other one at an end.
+      const row = roles[at + by]!;
+      const [same, other] = by < 0 ? [row.up, row.down] : [row.down, row.up];
+      (same.disabled ? other : same).focus();
+    };
+    const up = quiet('up', () => move(-1));
+    const down = quiet('down', () => move(1));
+    const remove = quiet('delete', () => {
+      setDial(layout().dial.filter((_, i) => i !== at));
+      const row = roles[Math.min(at, layout().dial.length - 1)]!;
+      (row.remove.disabled ? row.label : row.remove).focus();
+    });
+    const actions = element('div');
+    actions.append(up, down, remove);
+
+    const turns = element('div', 'turns');
+    const sides = SIDES.map(([side, text]) => {
+      const button = element('button');
+      button.type = 'button';
+      button.addEventListener('click', () => {
+        const role = layout().dial[at]!;
+        if (role.type !== 'keys') return;
+        options.record(
+          `${text}に回すキーを登録`,
+          { label: '', ...role[side] },
+          ({ modifiers, key }) => {
+            const now = layout().dial[at]!;
+            if (now.type === 'keys') setRole(at, { ...now, [side]: { modifiers, key } });
+          },
+          { noName: true },
+        );
+      });
+      turns.append(button);
+      return { side, text, button };
+    });
+
+    item.append(label, combo, actions, turns);
+    return { item, label, field, kind, up, down, remove, turns, sides };
+  });
+  $('deck-roles').append(...roles.map((role) => role.item));
+
+  function showRole(at: number) {
+    const row = roles[at]!;
+    const { dial } = layout();
+    const role = dial[at];
+    row.item.hidden = !role;
+    if (!role) return;
+    row.field.show(role.label);
+    row.kind.value = role.type;
+    row.up.disabled = at === 0;
+    row.down.disabled = at === dial.length - 1;
+    row.remove.disabled = dial.length === 1;
+    for (const [button, action] of [
+      [row.up, 'を上へ'],
+      [row.down, 'を下へ'],
+      [row.remove, 'を削除'],
+    ] as const) {
+      button.title = `${role.label}${action}`;
+      button.setAttribute('aria-label', button.title);
+    }
+    row.turns.hidden = role.type !== 'keys';
+    if (role.type !== 'keys') return;
+    for (const { side, text, button } of row.sides) {
+      const combo = role[side];
+      const spoken = `役割${at + 1}の${text}に回すキー：${format(combo, os)}`;
+      button.setAttribute('aria-label', spoken);
+      refill(button, [combo, os], () => [`${text}に回す`, keys(combo, os)]);
+    }
+  }
+
+  add.addEventListener('click', () => {
+    const { dial } = layout();
+    setDial([...dial, { label: KINDS.scroll, type: 'scroll' }]);
+    roles[dial.length]!.label.focus();
+    roles[dial.length]!.label.select();
+  });
+
+  $('deck-reset').addEventListener('click', () => {
+    $('layout-title').textContent = `「${layout().name}」を初期状態に戻しますか？`;
+    confirm.returnValue = '';
+    confirm.showModal();
+  });
+  confirm.addEventListener('close', () => {
+    if (confirm.returnValue === 'reset') options.reset(selected);
+  });
+
+  function show(next: Deck, target: Os) {
+    deck = next;
+    os = target;
+    tabs.forEach((tab, at) => {
+      const title = deck.layouts[at]!.name;
+      if (tab.textContent !== title) tab.textContent = title;
+      tab.setAttribute('aria-selected', String(at === selected));
+      tab.tabIndex = at === selected ? 0 : -1;
+    });
+    panel.setAttribute('aria-labelledby', tabs[selected]!.id);
+    name.show(layout().name);
+    slots.forEach(fill);
+    const listed = layout().dial.map((role) => role.label);
+    // The spaces keep the names apart when read aloud.
+    refill(face, listed, () => [
+      element('span', 'name', 'ダイヤル'),
+      ...listed.flatMap((label) => [' ', element('small', '', label)]),
+    ]);
+    roles.forEach((_, at) => showRole(at));
+    add.disabled = layout().dial.length >= MAX_ROLES;
+  }
+
+  return {
+    show,
+    /** True while a name has been typed and not yet sent. */
+    editing: (): boolean => name.editing() || roles.some((role) => role.field.editing()),
+  };
+}

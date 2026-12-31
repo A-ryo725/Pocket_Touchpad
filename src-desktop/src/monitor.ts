@@ -45,6 +45,8 @@ export function createMonitorSettings(form: HTMLFormElement, options: MonitorOpt
   const section = $('monitor');
   /** The settings that are shown only while the tablet is a touchpad. */
   const padOnly = [...document.querySelectorAll<HTMLElement>('[data-touchpad-only]')];
+  /** And those only while it is the left-hand device. */
+  const deckOnly = [...document.querySelectorAll<HTMLElement>('[data-deck-only]')];
 
   let state: AppState | null = null;
   /** Chosen, but not for the PC to save until there is a driver for it. */
@@ -82,9 +84,15 @@ export function createMonitorSettings(form: HTMLFormElement, options: MonitorOpt
     showSettings(form, shown);
     section.hidden = shown.mode !== 'monitor';
     // Hidden, they keep their values and go on working.
-    const hide = shown.mode !== 'touchpad';
-    const focusLost = hide && padOnly.some((part) => part.contains(document.activeElement));
-    for (const part of padOnly) part.hidden = hide;
+    let focusLost = false;
+    for (const [parts, mode] of [
+      [padOnly, 'touchpad'],
+      [deckOnly, 'deck'],
+    ] as const) {
+      const hide = shown.mode !== mode;
+      focusLost ||= hide && parts.some((part) => part.contains(document.activeElement));
+      for (const part of parts) part.hidden = hide;
+    }
     extend.disabled = working || driver === 'unsupported';
     mirror.disabled = working;
     // What an install turns the use to would be undone by a choice made now.

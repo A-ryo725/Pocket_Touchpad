@@ -4,7 +4,7 @@ import { listen } from '@tauri-apps/api/event';
 export type Modifier = 'primary' | 'ctrl' | 'alt' | 'shift' | 'meta';
 export type Os = 'windows' | 'macos';
 /** What the phone or tablet is used as. */
-export type Mode = 'touchpad' | 'pen' | 'monitor';
+export type Mode = 'touchpad' | 'pen' | 'monitor' | 'deck';
 /** What a sub-monitor shows: a screen of its own, or the main one. */
 export type MonitorKind = 'extend' | 'mirror';
 /**
@@ -42,6 +42,34 @@ export interface KeyCombo {
   key: string;
 }
 
+/** A button of the left-hand device. */
+export interface DeckButton extends KeyCombo {
+  label: string;
+  /** Down for as long as it is touched, instead of pressed once. */
+  hold: boolean;
+}
+
+/** What one step of the dial does. */
+export type Turn =
+  | { type: 'scroll' }
+  | { type: 'scrollSideways' }
+  | { type: 'zoom' }
+  | { type: 'keys'; right: KeyCombo; left: KeyCombo };
+
+export type Role = { label: string } & Turn;
+
+export interface DeckLayout {
+  name: string;
+  dial: Role[];
+  /** 12, row by row; null where there is no button. */
+  buttons: (DeckButton | null)[];
+}
+
+/** The layouts of the left-hand device, always 3. */
+export interface Deck {
+  layouts: DeckLayout[];
+}
+
 export interface Hotkey extends KeyCombo {
   enabled: boolean;
 }
@@ -72,6 +100,7 @@ export interface Settings {
   monitorAt: [number, number] | null;
   gestures: Gestures;
   shortcuts: Shortcut[];
+  deck: Deck;
   preferredIp: string | null;
   openHotkey: Hotkey;
   /** The offer of the first run has been answered. */
@@ -133,6 +162,8 @@ export const getState = () => invoke<AppState>('get_state');
 export const updateSettings = (settings: Settings) =>
   invoke<AppState>('update_settings', { settings });
 export const resetShortcuts = () => invoke<AppState>('reset_shortcuts');
+export const resetLayout = (index: number) =>
+  invoke<AppState>('reset_layout', { index });
 export const regenerate = () => invoke<AppState>('regenerate');
 export const selectIp = (ip: string | null) => invoke<AppState>('select_ip', { ip });
 /** While a key is being read, so that the hotkey reaches the window. */

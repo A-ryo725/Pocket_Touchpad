@@ -1,0 +1,625 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Deck, DeckButton, DeckLayout, Role, Settings } from './api';
+import { createDeckSettings, swap } from './deck';
+import { loadPage } from './dom';
+import type { Named, RecordOptions } from './editor';
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+
+const button = (label: string, key: string, hold = false): DeckButton => ({
+  label,
+  modifiers: ['primary'],
+  key,
+  hold,
+});
+
+/** Slot 2 is free, so that there is one. */
+const layout = (name: string): DeckLayout => ({
+  name,
+  dial: [
+    { label: 'ズーム', type: 'zoom' },
+    {
+      label: 'ブラシ',
+      type: 'keys',
+      right: { modifiers: [], key: 'BracketRight' },
+      left: { modifiers: [], key: 'BracketLeft' },
+    },
+  ],
+  buttons: Array.from({ length: 12 }, (_, i) =>
+    i === 2 ? null : button(`b${i + 1}`, `F${i + 1}`),
+  ),
+});
+
+const deckOf = (): Deck => ({ layouts: [layout('お絵かき'), layout('動画編集'), layout('普段使い')] });
+
+interface Recording {
+  title: string;
+  initial: Named | null;
+  save: (saved: Named) => void;
+  options?: RecordOptions;
+}
+
+let sent: Deck[];
+let resets: number[];
+let recorded: Recording[];
+let settings: ReturnType<typeof createDeckSettings>;
+
+/** `echo`: whether the window shows a change at once, as the store does. */
+function start(deck = deckOf(), { echo = true } = {}) {
+  loadPage();
+  sent = [];
+  resets = [];
+  recorded = [];
+  settings = createDeckSettings({
+    change(patch: Partial<Settings>) {
+      expect(Object.keys(patch)).toEqual(['deck']);
+      sent.push(structuredClone(patch.deck!));
+      if (echo) settings.show(patch.deck!, 'windows');
+    },
+    reset: (index) => resets.push(index),
+    record: (title, initial, save, options) => recorded.push({ title, initial, save, options }),
+  });
+  settings.show(deck, 'windows');
+}
+
+beforeEach(() => start());
+afterEach(() => vi.restoreAllMocks());
+
+const tabs = () => [...$('deck-tabs').querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+const slots = () => [...$('deck-slots').querySelectorAll<HTMLButtonElement>('button')];
+const slot = (i: number) => slots()[i]!;
+const nameField = () => $<HTMLInputElement>('deck-name');
+const focused = () => document.activeElement;
+const last = () => sent.at(-1)!;
+const labels = (at = 0) => last().layouts[at]!.buttons.map((b) => b?.label ?? null);
+
+function type(input: HTMLInputElement, value: string) {
+  input.focus();
+  input.value = value;
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+}
+const commit = (input: HTMLInputElement) =>
+  input.dispatchEvent(new Event('change', { bubbles: true }));
+
+function press(target: HTMLElement, key: string, init: KeyboardEventInit = {}) {
+  const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init });
+  target.dispatchEvent(event);
+  return event;
+}
+
+function pointer(
+  target: HTMLElement,
+  type: string,
+  x: number,
+  y: number,
+  init: PointerEventInit = {},
+) {
+  target.dispatchEvent(
+    new PointerEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      pointerId: 1,
+      isPrimary: true,
+      button: 0,
+      clientX: x,
+      clientY: y,
+      ...init,
+    }),
+  );
+}
+/** The click a mouse makes after letting go, unlike that of the keyboard. */
+const mouseClick = (target: HTMLElement) =>
+  target.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+const under = (element: Element | null) =>
+  vi.spyOn(document, 'elementFromPoint').mockReturnValue(element);
+
+describe('the tabs of the layouts', () => {
+  const selected = () => tabs().filter((t) => t.getAttribute('aria-selected') === 'true');
+  const shownName = () => nameField().value;
+
+  it('are named after the layouts and open on the first', () => {
+    expect(tabs().map((t) => t.textContent)).toEqual(['お絵かき', '動画編集', '普段使い']);
+    expect(selected()).toEqual([tabs()[0]]);
+    expect(shownName()).toBe('お絵かき');
+    const panel = $('deck-panel');
+    expect(panel.getAttribute('role')).toBe('tabpanel');
+    expect(panel.getAttribute('aria-labelledby')).toBe(tabs()[0]!.id);
+    for (const tab of tabs()) expect(tab.getAttribute('aria-controls')).toBe('deck-panel');
+  });
+
+  it('choose what is edited only', () => {
+    tabs()[2]!.click();
+    expect(shownName()).toBe('普段使い');
+    expect($('deck-panel').getAttribute('aria-labelledby')).toBe(tabs()[2]!.id);
+    expect(sent).toEqual([]);
+  });
+
+  it('move with the arrows, round the ends, and with Home and End', () => {
+    tabs()[0]!.focus();
+    for (const [key, at] of [
+      ['ArrowRight', 1],
+      ['ArrowRight', 2],
+      ['ArrowRight', 0],
+      ['ArrowLeft', 2],
+      ['Home', 0],
+      ['End', 2],
+    ] as const) {
+      expect(press(focused() as HTMLElement, key).defaultPrevented, key).toBe(true);
+      expect(focused(), key).toBe(tabs()[at]);
+      expect(selected(), key).toEqual([tabs()[at]]);
+      expect(tabs().map((t) => t.tabIndex)).toEqual([0, 1, 2].map((i) => (i === at ? 0 : -1)));
+    }
+    expect(press(tabs()[2]!, 'ArrowLeft', { altKey: true }).defaultPrevented).toBe(false);
+    expect(sent).toEqual([]);
+  });
+});
+
+describe('the name of a layout', () => {
+  it('is sent when committed, and only that of the one chosen', () => {
+    tabs()[1]!.click();
+    type(nameField(), 'CLIP');
+    expect(sent).toEqual([]);
+    commit(nameField());
+    expect(sent).toHaveLength(1);
+    const expected = deckOf();
+    expected.layouts[1]!.name = 'CLIP';
+    expect(last()).toEqual(expected);
+    expect(tabs()[1]!.textContent).toBe('CLIP');
+  });
+
+  it('holds 10 characters', () => {
+    expect(nameField().maxLength).toBe(10);
+  });
+
+  it('keeps what is being typed while another state comes', () => {
+    expect(settings.editing()).toBe(false);
+    nameField().focus();
+    expect(settings.editing()).toBe(false);
+    type(nameField(), 'CL');
+    expect(settings.editing()).toBe(true);
+    settings.show(deckOf(), 'windows');
+    expect(nameField().value).toBe('CL');
+    commit(nameField());
+    expect(settings.editing()).toBe(false);
+  });
+
+  it('shows what the PC made of it', () => {
+    type(nameField(), '  ');
+    commit(nameField());
+    const answer = deckOf();
+    answer.layouts[0]!.name = '配置1';
+    settings.show(answer, 'windows');
+    expect(nameField().value).toBe('配置1');
+    expect(tabs()[0]!.textContent).toBe('配置1');
+  });
+});
+
+describe('a slot', () => {
+  it('says which it is, what it holds and how', () => {
+    const deck = deckOf();
+    deck.layouts[0]!.buttons[1] = button('手', 'Space', true);
+    settings.show(deck, 'windows');
+    expect(slots()).toHaveLength(12);
+    expect(slot(0).textContent).toContain('b1');
+    expect([...slot(0).querySelectorAll('kbd')].map((k) => k.textContent)).toEqual(['Ctrl', 'F1']);
+    expect(slot(0).getAttribute('aria-label')).toBe('ボタン1：b1、Ctrl + F1');
+    expect(slot(1).textContent).toContain('押している間');
+    expect(slot(1).getAttribute('aria-label')).toBe('ボタン2：手、Ctrl + Space、押している間');
+    expect(slot(2).getAttribute('aria-label')).toBe('ボタン3：空き');
+    for (const one of slots()) expect(one.type).toBe('button');
+  });
+
+  it('is edited in the dialog, which starts from what it holds', () => {
+    tabs()[1]!.click();
+    slot(0).click();
+    const { initial, options, save } = recorded[0]!;
+    expect(initial).toEqual(button('b1', 'F1'));
+    expect(options).toMatchObject({ modifiersAlone: true, asksHold: true });
+    expect(options!.clear).toBeTypeOf('function');
+    save({ label: '手', modifiers: [], key: 'Space', hold: true });
+    const expected = deckOf();
+    expected.layouts[1]!.buttons[0] = { label: '手', modifiers: [], key: 'Space', hold: true };
+    expect(last()).toEqual(expected);
+  });
+
+  it('is emptied from the dialog', () => {
+    slot(0).click();
+    recorded[0]!.options!.clear!();
+    const expected = deckOf();
+    expected.layouts[0]!.buttons[0] = null;
+    expect(last()).toEqual(expected);
+  });
+
+  it('that is free starts from nothing and cannot be emptied', () => {
+    slot(2).click();
+    const { initial, options, save } = recorded[0]!;
+    expect(initial).toBeNull();
+    expect(options!.clear).toBeUndefined();
+    save({ label: 'a', modifiers: [], key: 'KeyA', hold: false });
+    expect(labels()[2]).toBe('a');
+  });
+
+  it('is saved into the newest deck, not the one the dialog opened on', () => {
+    slot(0).click();
+    const newer = deckOf();
+    newer.layouts[0]!.name = 'new';
+    settings.show(newer, 'windows');
+    recorded[0]!.save({ label: 'a', modifiers: [], key: 'KeyA', hold: false });
+    expect(last().layouts[0]!.name).toBe('new');
+  });
+
+  it('keeps its element and the focus when the grid is redrawn', () => {
+    const before = slot(0);
+    before.focus();
+    const deck = deckOf();
+    deck.layouts[0]!.buttons[0] = button('z', 'KeyZ');
+    settings.show(deck, 'windows');
+    expect(slot(0)).toBe(before);
+    expect(focused()).toBe(before);
+    expect(before.textContent).toContain('z');
+  });
+});
+
+it('keeps both of two quick edits', () => {
+  start(deckOf(), { echo: false });
+  type(nameField(), 'a');
+  commit(nameField());
+  press(slot(0), 'ArrowRight', { ctrlKey: true });
+  expect(last().layouts[0]!.name).toBe('a');
+  expect(labels().slice(0, 2)).toEqual(['b2', 'b1']);
+});
+
+describe('swapping', () => {
+  it('exchanges two slots, a free one too, and nothing else', () => {
+    const before = layout('a');
+    const after = swap(before, 0, 2);
+    expect(after.buttons[0]).toBeNull();
+    expect(after.buttons[2]).toEqual(before.buttons[0]);
+    expect(after.buttons.slice(3)).toEqual(before.buttons.slice(3));
+    expect(after.name).toBe('a');
+    expect(before).toEqual(layout('a'));
+  });
+
+  it('goes to the neighbour with Ctrl and an arrow, and the focus with it', () => {
+    const rows: [number, string, number][] = [
+      [0, 'ArrowRight', 1],
+      [1, 'ArrowLeft', 0],
+      [1, 'ArrowDown', 4],
+      [4, 'ArrowUp', 1],
+    ];
+    for (const [from, key, to] of rows) {
+      start();
+      slot(from).focus();
+      const expected = swap(layout('お絵かき'), from, to);
+      expect(press(slot(from), key, { ctrlKey: true }).defaultPrevented, key).toBe(true);
+      expect(last().layouts[0], `${from} ${key}`).toEqual(expected);
+      expect(focused(), `${from} ${key}`).toBe(slot(to));
+    }
+  });
+
+  it('does nothing at an edge', () => {
+    for (const [from, key] of [
+      [0, 'ArrowLeft'],
+      [0, 'ArrowUp'],
+      [2, 'ArrowRight'],
+      [3, 'ArrowLeft'],
+      [11, 'ArrowDown'],
+      [11, 'ArrowRight'],
+    ] as const) {
+      slot(from).focus();
+      press(slot(from), key, { ctrlKey: true });
+      expect(focused(), `${from} ${key}`).toBe(slot(from));
+    }
+    expect(sent).toEqual([]);
+  });
+
+  it('leaves arrows without Ctrl alone', () => {
+    for (const init of [{}, { ctrlKey: true, altKey: true }, { metaKey: true }]) {
+      expect(press(slot(0), 'ArrowRight', init).defaultPrevented).toBe(false);
+    }
+    expect(sent).toEqual([]);
+  });
+
+  describe('by dragging', () => {
+    function drag(from: number, to: Element | null, distance = 100) {
+      under(to);
+      pointer(slot(from), 'pointerdown', 10, 10);
+      pointer(slot(from), 'pointermove', 10 + distance, 10);
+      pointer(slot(from), 'pointerup', 10 + distance, 10);
+      mouseClick(slot(from));
+    }
+
+    it('exchanges the slot with the one it is let go over, and opens nothing', () => {
+      drag(0, slot(2));
+      expect(last().layouts[0]).toEqual(swap(layout('お絵かき'), 0, 2));
+      expect(recorded).toEqual([]);
+    });
+
+    it('finds the slot under the pointer from what lies in it', () => {
+      drag(0, null);
+      const inside = slot(1).firstElementChild!;
+      drag(0, inside);
+      expect(sent).toHaveLength(1);
+      expect(labels().slice(0, 2)).toEqual(['b2', 'b1']);
+    });
+
+    it('starts at 5px; less is a click', () => {
+      drag(0, slot(1), 4);
+      expect(sent).toEqual([]);
+      expect(recorded).toHaveLength(1);
+      drag(0, slot(1), 5);
+      expect(sent).toHaveLength(1);
+      expect(recorded).toHaveLength(1);
+    });
+
+    it('changes nothing outside the slots, on itself, or when cancelled', () => {
+      drag(0, $('deck-dial-button'));
+      drag(0, slot(0));
+      under(slot(1));
+      pointer(slot(0), 'pointerdown', 10, 10);
+      pointer(slot(0), 'pointermove', 100, 10);
+      pointer(slot(0), 'pointercancel', 100, 10);
+      pointer(slot(0), 'pointerup', 100, 10);
+      expect(sent).toEqual([]);
+      expect(recorded).toEqual([]);
+      // And the next click is one again.
+      slot(0).click();
+      expect(recorded).toHaveLength(1);
+    });
+
+    it('is over once the slot no longer has the pointer', () => {
+      under(slot(1));
+      pointer(slot(0), 'pointerdown', 10, 10);
+      pointer(slot(0), 'pointermove', 100, 10);
+      pointer(slot(0), 'lostpointercapture', 100, 10);
+      expect($('deck-slots').querySelector('.over, .dragged')).toBeNull();
+      pointer(slot(0), 'pointerup', 100, 10);
+      expect(sent).toEqual([]);
+    });
+
+    it('is not started by another button of the mouse', () => {
+      under(slot(1));
+      pointer(slot(0), 'pointerdown', 10, 10, { button: 2 });
+      pointer(slot(0), 'pointermove', 100, 10);
+      pointer(slot(0), 'pointerup', 100, 10);
+      expect(sent).toEqual([]);
+    });
+
+    it('marks the slot it would go to, and no longer once let go', () => {
+      under(slot(1));
+      pointer(slot(0), 'pointerdown', 10, 10);
+      pointer(slot(0), 'pointermove', 100, 10);
+      expect(slot(1).classList.contains('over')).toBe(true);
+      expect(slot(0).classList.contains('dragged')).toBe(true);
+      pointer(slot(0), 'pointerup', 100, 10);
+      expect($('deck-slots').querySelector('.over, .dragged')).toBeNull();
+    });
+
+    it('does not take the click of the keyboard that follows', () => {
+      under(slot(1));
+      pointer(slot(0), 'pointerdown', 10, 10);
+      pointer(slot(0), 'pointermove', 100, 10);
+      pointer(slot(0), 'pointerup', 100, 10);
+      slot(0).click();
+      expect(recorded).toHaveLength(1);
+    });
+  });
+});
+
+describe('the dial', () => {
+  const open = () => $('deck-dial-button').click();
+  const rows = () => [...$('deck-roles').querySelectorAll('li')].filter((li) => !li.hidden);
+  const nameOf = (i: number) => rows()[i]!.querySelector('input')!;
+  const kindOf = (i: number) => rows()[i]!.querySelector('select')!;
+  const named = (name: string) =>
+    [...$('deck-dial').querySelectorAll('button')].find(
+      // A row or its keys may be hidden; the section itself is left to `monitor.ts`.
+      (b) => b.getAttribute('aria-label') === name && !b.closest('li[hidden], .turns[hidden]'),
+    )!;
+  const add = () => $<HTMLButtonElement>('deck-role-add');
+  const dial = () => last().layouts[0]!.dial;
+  const roles = () => dial().map((r) => r.label);
+  const withRoles = (...dialRoles: Role[]) => {
+    const deck = deckOf();
+    deck.layouts[0]!.dial = dialRoles;
+    start(deck);
+    open();
+  };
+  const zoom = (label: string): Role => ({ label, type: 'zoom' });
+  function choose(i: number, value: string) {
+    kindOf(i).value = value;
+    kindOf(i).dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  it('names its roles on the face of the dial', () => {
+    expect($('deck-dial-button').textContent).toContain('ダイヤル');
+    expect($('deck-dial-button').textContent).toContain('ズーム');
+    expect($('deck-dial-button').textContent).toContain('ブラシ');
+  });
+
+  it('opens and closes the list of its roles', () => {
+    const face = $('deck-dial-button');
+    expect(face.getAttribute('aria-controls')).toBe('deck-dial');
+    expect(face.getAttribute('aria-expanded')).toBe('false');
+    expect($('deck-dial').hidden).toBe(true);
+    open();
+    expect(face.getAttribute('aria-expanded')).toBe('true');
+    expect($('deck-dial').hidden).toBe(false);
+    expect(rows()).toHaveLength(2);
+    expect(rows().map((_, i) => nameOf(i).value)).toEqual(['ズーム', 'ブラシ']);
+    expect(rows().map((_, i) => kindOf(i).value)).toEqual(['zoom', 'keys']);
+    expect([...kindOf(0).options].map((o) => o.text)).toEqual([
+      'スクロール',
+      '横スクロール',
+      'ズーム',
+      'キー',
+    ]);
+    expect(nameOf(0).maxLength).toBe(20);
+    expect(nameOf(0).getAttribute('aria-label')).toBe('役割1の名前');
+    expect(kindOf(0).getAttribute('aria-label')).toBe('役割1の種類');
+    open();
+    expect($('deck-dial').hidden).toBe(true);
+    expect(face.getAttribute('aria-expanded')).toBe('false');
+    expect(sent).toEqual([]);
+  });
+
+  it('adds roles up to four', () => {
+    open();
+    add().click();
+    expect(dial().at(-1)).toEqual({ label: 'スクロール', type: 'scroll' });
+    expect(focused()).toBe(nameOf(2));
+    add().click();
+    expect(dial()).toHaveLength(4);
+    expect(add().disabled).toBe(true);
+  });
+
+  it('deletes all but the last, and keeps the focus in the list', () => {
+    withRoles(zoom('a'), zoom('b'), zoom('c'));
+    named('bを削除').focus();
+    named('bを削除').click();
+    expect(roles()).toEqual(['a', 'c']);
+    expect(focused()).toBe(named('cを削除'));
+    named('cを削除').click();
+    expect(roles()).toEqual(['a']);
+    expect(named('aを削除').disabled).toBe(true);
+    expect(focused()).toBe(nameOf(0));
+    expect(add().disabled).toBe(false);
+  });
+
+  it('moves a role up and down, and the focus with it', () => {
+    withRoles(zoom('a'), zoom('b'), zoom('c'));
+    expect(named('aを上へ').disabled).toBe(true);
+    expect(named('cを下へ').disabled).toBe(true);
+    named('cを上へ').focus();
+    named('cを上へ').click();
+    expect(roles()).toEqual(['a', 'c', 'b']);
+    expect(focused()).toBe(named('cを上へ'));
+    named('cを上へ').click();
+    expect(roles()).toEqual(['c', 'a', 'b']);
+    // At the end of the list the other arrow takes the focus.
+    expect(focused()).toBe(named('cを下へ'));
+    named('cを下へ').click();
+    expect(roles()).toEqual(['a', 'c', 'b']);
+  });
+
+  it('names a role, without losing what is typed to a state', () => {
+    open();
+    type(nameOf(0), '拡大');
+    expect(settings.editing()).toBe(true);
+    settings.show(deckOf(), 'windows');
+    expect(nameOf(0).value).toBe('拡大');
+    commit(nameOf(0));
+    expect(settings.editing()).toBe(false);
+    expect(roles()).toEqual(['拡大', 'ブラシ']);
+  });
+
+  it('starts keys as the arrows right and left', () => {
+    open();
+    choose(0, 'keys');
+    expect(dial()[0]).toEqual({
+      label: 'キー',
+      type: 'keys',
+      right: { modifiers: [], key: 'ArrowRight' },
+      left: { modifiers: [], key: 'ArrowLeft' },
+    });
+    expect(named('役割1の右に回すキー：→').textContent).toContain('右に回す');
+  });
+
+  it('renames a role that still has the standard name of its kind, and no other', () => {
+    withRoles(zoom('ズーム'), zoom('拡大'));
+    for (const [value, label] of [
+      ['scroll', 'スクロール'],
+      ['scrollSideways', '横スクロール'],
+      ['keys', 'キー'],
+      ['zoom', 'ズーム'],
+    ] as const) {
+      choose(0, value);
+      expect(dial()[0]!.label).toBe(label);
+      expect(dial()[0]!.type).toBe(value);
+      choose(1, value);
+      expect(dial()[1]!.label).toBe('拡大');
+    }
+    expect(dial()[0]).toEqual({ label: 'ズーム', type: 'zoom' });
+  });
+
+  it('records the keys of turning, which are neither named nor held', () => {
+    open();
+    for (const [side, key] of [
+      ['右', 'right'],
+      ['左', 'left'],
+    ] as const) {
+      const at = recorded.length;
+      const now = key === 'right' ? ']' : '[';
+      named(`役割2の${side}に回すキー：${now}`).click();
+      const { initial, options, save } = recorded[at]!;
+      expect(initial).toMatchObject({
+        modifiers: [],
+        key: key === 'right' ? 'BracketRight' : 'BracketLeft',
+      });
+      expect(options).toEqual({ noName: true });
+      save({ label: 'ignored', modifiers: ['ctrl'], key: 'KeyA' });
+      expect(dial()[1]).toMatchObject({
+        label: 'ブラシ',
+        [key]: { modifiers: ['ctrl'], key: 'KeyA' },
+      });
+      expect(dial()[1]).not.toHaveProperty(`${key}.label`);
+    }
+  });
+
+  it('redraws nothing for a state that brings nothing new', () => {
+    open();
+    // A press that began on one of these must still be a click.
+    const drawn = () => [
+      $('deck-dial-button').firstChild,
+      named('役割2の右に回すキー：]').lastChild,
+      slot(0).firstChild,
+    ];
+    const before = drawn();
+    settings.show(deckOf(), 'windows');
+    drawn().forEach((node, i) => expect(node, String(i)).toBe(before[i]));
+  });
+
+  it('shows the roles of the layout chosen', () => {
+    const deck = deckOf();
+    deck.layouts[1]!.dial = [zoom('z')];
+    start(deck);
+    open();
+    tabs()[1]!.click();
+    expect(rows()).toHaveLength(1);
+    expect(nameOf(0).value).toBe('z');
+    expect(rows()[0]!.textContent).not.toContain('右に回す');
+  });
+});
+
+describe('初期状態に戻す', () => {
+  const dialog = () => $<HTMLDialogElement>('confirm-layout');
+
+  it('asks first, and resets the layout shown', () => {
+    tabs()[2]!.click();
+    $('deck-reset').click();
+    expect(dialog().open).toBe(true);
+    expect(dialog().textContent).toContain('普段使い');
+    expect(resets).toEqual([]);
+    dialog().close('reset');
+    expect(resets).toEqual([2]);
+  });
+
+  it('does nothing on キャンセル', () => {
+    $('deck-reset').click();
+    dialog().close('cancel');
+    $('deck-reset').click();
+    // Escape leaves no answer.
+    dialog().close();
+    expect(resets).toEqual([]);
+  });
+
+  it('keeps the layout when Enter is pressed', () => {
+    const buttons = [...dialog().querySelectorAll('button')];
+    expect(buttons.map((b) => [b.value, b.textContent])).toEqual([
+      ['reset', '戻す'],
+      ['cancel', 'キャンセル'],
+    ]);
+    expect(buttons[1]!.hasAttribute('autofocus')).toBe(true);
+  });
+});

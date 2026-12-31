@@ -1,6 +1,7 @@
 import * as api from './api';
 import type { AppState } from './api';
 import { watchAutoHide } from './autohide';
+import { createDeckSettings } from './deck';
 import { createDiagnosis } from './diagnosis';
 import { createShortcutEditor } from './editor';
 import { createGestureSettings } from './gestures';
@@ -137,6 +138,7 @@ function render(state: AppState) {
   startup.show(state);
   shortcuts.show(state.settings.shortcuts, state.os);
   gestures.show(state.settings.gestures, state.settings.shortcuts, state.os);
+  deck.show(state.settings.deck, state.os);
   showNotices();
 }
 
@@ -168,6 +170,12 @@ const shortcuts = createShortcutEditor({
 
 const gestures = createGestureSettings({ change: store.change, record: shortcuts.record });
 
+const deck = createDeckSettings({
+  change: store.change,
+  reset: (index) => void store.run(() => api.resetLayout(index)),
+  record: shortcuts.record,
+});
+
 const hotkey = createHotkeySettings({
   set: (chosen) => store.run(() => api.setHotkey(chosen)),
   record: shortcuts.record,
@@ -197,6 +205,7 @@ const autoHide = watchAutoHide({
   keep: () =>
     !latest ||
     store.unsaved() ||
+    deck.editing() ||
     latest.display.busy ||
     latest.status.paused ||
     latest.launch.temporary ||

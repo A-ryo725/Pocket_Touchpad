@@ -126,6 +126,8 @@ dialog h2 {
 }
 
 #shortcuts h2,
+#deck h2,
+#deck h3,
 #licenses h2,
 legend {
   padding: 0;
@@ -757,7 +759,8 @@ legend {
   margin-bottom: 8px;
 }
 
-#shortcuts h2 {
+#shortcuts h2,
+#deck h2 {
   margin-block: 24px 8px;
 }
 
@@ -945,6 +948,171 @@ kbd {
   margin-top: 8px;
 }
 
+/* The left-hand device: one layout at a time, lying as on the phone. */
+#deck-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 8px;
+
+  & button {
+    position: relative;
+    border-color: transparent;
+    background: transparent;
+
+    &:hover,
+    &[aria-selected='true'] {
+      background: var(--subtle-hover);
+    }
+
+    /* The short bar that marks the selected one, under it here. */
+    &[aria-selected='true']::before {
+      position: absolute;
+      bottom: 0;
+      width: 16px;
+      height: 3px;
+      border-radius: 2px;
+      background: var(--accent);
+      content: '';
+    }
+  }
+}
+
+#deck-panel {
+  display: grid;
+  gap: 8px;
+
+  /* The name takes what the button leaves. */
+  & > .card:first-child {
+    gap: 12px;
+
+    & label,
+    & button {
+      flex: none;
+    }
+
+    & input {
+      flex: 1;
+      min-width: 0;
+    }
+  }
+}
+
+/* The dial beside three columns, as on the phone. */
+#deck-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 3fr);
+  gap: 4px;
+
+  & button {
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    padding: 6px 4px;
+    overflow-wrap: anywhere;
+    text-align: center;
+  }
+
+  & .name {
+    font-weight: 600;
+  }
+}
+
+#deck-dial-button[aria-expanded='true'] {
+  border-color: var(--accent);
+}
+
+#deck-slots {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-rows: minmax(72px, auto);
+  gap: 4px;
+
+  & button {
+    /* Or a finger on a touch screen would scroll instead of dragging. */
+    touch-action: none;
+  }
+
+  /* So that the pointer finds the slot, not what is drawn in it. */
+  & button > * {
+    pointer-events: none;
+  }
+
+  & .free {
+    border: 1px dashed var(--strong);
+    color: var(--text-2);
+  }
+
+  & .dragged {
+    opacity: 0.5;
+  }
+
+  & .over {
+    border-color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent);
+  }
+}
+
+.keys {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 2px;
+  max-width: 100%;
+
+  & kbd {
+    min-width: 22px;
+    padding-inline: 4px;
+  }
+}
+
+#deck-dial {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  padding-block: 12px;
+
+  & h3 {
+    margin: 0;
+  }
+}
+
+#deck-roles {
+  display: grid;
+  justify-self: stretch;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  /* The name, the kind and the arrows; the keys of turning under them. */
+  & li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 132px auto;
+    align-items: center;
+    gap: 8px;
+    padding-block: 8px;
+  }
+
+  & li + li {
+    border-top: 1px solid var(--divider);
+  }
+
+  & li > div:not(.turns) {
+    display: flex;
+  }
+
+  & .turns {
+    display: flex;
+    flex-wrap: wrap;
+    grid-column: 1 / -1;
+    gap: 8px;
+
+    & .keys {
+      overflow-wrap: anywhere;
+    }
+  }
+}
+
 /* Starting without a mouse */
 
 /* Focused by script, when the offer it held is answered. */
@@ -1091,6 +1259,7 @@ dialog {
 }
 
 #confirm-reset .content,
+#confirm-layout .content,
 #confirm-remove .content {
   gap: 12px;
 }
@@ -1319,8 +1488,18 @@ dialog {
     forced-color-adjust: none;
   }
 
-  #tabs button[aria-selected='true']::before {
+  #deck-tabs button::before {
+    forced-color-adjust: none;
+  }
+
+  #tabs button[aria-selected='true']::before,
+  #deck-tabs button[aria-selected='true']::before {
     background: Highlight;
+  }
+
+  #deck-slots .over,
+  #deck-dial-button[aria-expanded='true'] {
+    border: 2px solid Highlight;
   }
 
   input[type='radio'] {

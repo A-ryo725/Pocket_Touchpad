@@ -8,7 +8,7 @@ use super::hotkey::Hotkeys;
 use super::saver::Saver;
 use super::startup::{Autostart, LaunchState, Startup, BLOCKED};
 use super::view::{self, AppState, DisplayState, HotkeyState, Launch, QrCache};
-use crate::config::{default_shortcuts, Hotkey, KeyCombo, Mode, MonitorKind, Settings};
+use crate::config::{default_shortcuts, Deck, Hotkey, KeyCombo, Mode, MonitorKind, Settings};
 use crate::display::driver::{Driver, Installed, Problem};
 use crate::display::{self, Monitors};
 use crate::input::TargetOs;
@@ -468,6 +468,16 @@ impl Controller {
         });
     }
 
+    /// Back to how it came, its name too. Nothing for a number with no layout.
+    pub fn reset_layout(&self, index: usize) {
+        let mut settings = self.hub.settings();
+        let Some(layout) = settings.deck.layouts.get_mut(index) else {
+            return;
+        };
+        *layout = Deck::default().layouts[index].clone();
+        self.apply(settings);
+    }
+
     pub fn select_ip(&self, ip: Option<Ipv4Addr>) {
         self.apply(Settings {
             preferred_ip: ip,
@@ -619,6 +629,31 @@ mod tests {
         let saved = on_disk(&dir);
         assert_eq!(saved.pointer_speed, 2.0);
         assert_eq!(saved.shortcuts, default_shortcuts(TargetOs::current()));
+    }
+
+    #[test]
+    fn reset_restores_only_that_layout() {
+        let dir = TempDir::new();
+        let app = controller(&dir);
+        let mut changed = Settings {
+            pointer_speed: 2.0,
+            ..Settings::default()
+        };
+        for layout in &mut changed.deck.layouts {
+            layout.name = "x".into();
+            layout.dial.truncate(1);
+            layout.buttons[0] = None;
+        }
+        app.update_settings(changed.clone());
+        app.reset_layout(1);
+        app.reset_layout(9);
+        app.shutdown();
+        let mut expected = changed.deck;
+        expected.layouts[1] = Deck::default().layouts[1].clone();
+        assert_eq!(app.hub.settings().deck, expected);
+        let saved = on_disk(&dir);
+        assert_eq!(saved.deck, expected);
+        assert_eq!(saved.pointer_speed, 2.0);
     }
 
     /// Stands for the OS, where another program may have a combination.

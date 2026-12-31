@@ -24,6 +24,13 @@ const state = {
       tap: { type: 'none' },
     },
     openHotkey: { enabled: true, modifiers: ['ctrl', 'alt'], key: 'KeyO' },
+    deck: {
+      layouts: ['お絵かき', '動画編集', '普段使い'].map((name) => ({
+        name,
+        dial: [{ label: 'ズーム', type: 'zoom' }],
+        buttons: Array(12).fill(null),
+      })),
+    },
   },
   status: {
     connected: false,
@@ -52,6 +59,7 @@ const app = vi.hoisted(() => ({
   paused: [] as boolean[],
   recording: [] as boolean[],
   installed: 0,
+  reset: [] as number[],
 }));
 
 vi.mock('./api', () => ({
@@ -62,6 +70,10 @@ vi.mock('./api', () => ({
   },
   updateSettings: async () => state,
   resetShortcuts: async () => state,
+  resetLayout: async (index: number) => {
+    app.reset.push(index);
+    return state;
+  },
   regenerate: async () => state,
   setPaused: async (paused: boolean) => {
     app.paused.push(paused);
@@ -265,4 +277,30 @@ it('keeps the tab, the scroll and the focus while states come', () => {
   expect($('panel-home').hidden).toBe(true);
   expect(main.scrollTop).toBe(40);
   expect(document.activeElement).toBe(tab);
+});
+
+it('resets a layout of the deck through the PC', async () => {
+  app.emit(state);
+  $('deck-reset').click();
+  (document.getElementById('confirm-layout') as HTMLDialogElement).close('reset');
+  await settle();
+  expect(app.reset).toEqual([0]);
+});
+
+it('stays while a name of the deck is being typed', async () => {
+  app.emit(connected());
+  await settle();
+  const asked = () => {
+    const before = app.hidden;
+    app.askToHide();
+    return app.hidden - before;
+  };
+  const name = document.getElementById('deck-name') as HTMLInputElement;
+  expect(name.value).toBe('お絵かき');
+  name.focus();
+  expect(asked()).toBe(1);
+  name.value = 'CL';
+  expect(asked()).toBe(0);
+  name.value = 'お絵かき';
+  expect(asked()).toBe(1);
 });

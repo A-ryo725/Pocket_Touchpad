@@ -21,6 +21,8 @@ export type Named = Combo & { label: string; hold?: boolean };
 export interface RecordOptions {
   /** Only the keys: no name, and no list of combinations to send. */
   keysOnly?: boolean;
+  /** No name, for a caller that keeps its own. */
+  noName?: boolean;
   /** Why a pressed combination will not do, or null. */
   reject?(combo: Combo): string | null;
   /** Ctrl, Shift and Alt will do by themselves. */
@@ -164,18 +166,18 @@ export function createShortcutEditor(options: EditorOptions) {
     title: string,
     initial: Named | null,
     save: (saved: Named) => void,
-    options: RecordOptions = {},
+    asked: RecordOptions = {},
   ) {
-    const { keysOnly = false } = options;
+    const { keysOnly = false, noName = keysOnly } = asked;
     done = save;
-    reject = options.reject;
-    modifiersAlone = options.modifiersAlone ?? false;
-    asksHold = options.asksHold ?? false;
-    clear = options.clear;
+    reject = asked.reject;
+    modifiersAlone = asked.modifiersAlone ?? false;
+    asksHold = asked.asksHold ?? false;
+    clear = asked.clear;
     $('editor-hold-field').hidden = !asksHold;
     (initial?.hold ? holdChoice : pressChoice).checked = true;
     clearButton.hidden = !clear;
-    $('editor-label-field').hidden = keysOnly;
+    $('editor-label-field').hidden = noName;
     $('preset-field').hidden = keysOnly;
     combo = initial && { modifiers: initial.modifiers, key: initial.key };
     label.value = initial?.label ?? '';
@@ -188,7 +190,7 @@ export function createShortcutEditor(options: EditorOptions) {
     dialog.returnValue = '';
     stopRecording();
     dialog.showModal();
-    (keysOnly ? record : label).focus();
+    (noName ? record : label).focus();
   }
 
   /** Adds a shortcut to the list, or changes one in it. */
@@ -248,7 +250,11 @@ export function createShortcutEditor(options: EditorOptions) {
     }
     const pressed = fromKeyboardEvent(event);
     if (pressed) return take(pressed, true);
-    hint.textContent = modifierOnly ? '続けて、もう1つのキーを押してください' : 'このキーは使えません';
+    hint.textContent = !modifierOnly
+      ? 'このキーは使えません'
+      : together && modifierCombo(together)
+        ? '離すと決まります。続けて別のキーも押せます'
+        : '続けて、もう1つのキーを押してください';
   });
   // A released Space clicks the button, which would start recording again.
   record.addEventListener('keyup', (event) => {

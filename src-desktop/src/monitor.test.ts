@@ -66,6 +66,8 @@ function open(display: Partial<Display> = {}, settings: Partial<Settings> = {}) 
     sent,
     asked,
     tell,
+    /** The answer to a command, which alone brings settings. */
+    answered: () => monitor.show(copy(pc)),
     answers(next: () => Promise<void>) {
       answer = next;
     },
@@ -448,22 +450,22 @@ it('takes no other use while the driver is being worked on', async () => {
   const modes = () => [...document.querySelectorAll<HTMLInputElement>('input[name="mode"]')];
   const window = open();
   await window.choose('mode', 'monitor');
-  expect(modes()).toHaveLength(3);
+  expect(modes()).toHaveLength(4);
 
   const install = slow();
   window.answers(install.answer);
   await window.press('driver-install');
-  expect(modes().map((mode) => mode.disabled)).toEqual([true, true, true]);
+  expect(modes().map((mode) => mode.disabled)).toEqual([true, true, true, true]);
   install.end();
   await settle();
-  expect(modes().map((mode) => mode.disabled)).toEqual([false, false, false]);
+  expect(modes().map((mode) => mode.disabled)).toEqual([false, false, false, false]);
 
   // Work that something else asked for, too.
   window.tell({ busy: true });
-  expect(modes().map((mode) => mode.disabled)).toEqual([true, true, true]);
+  expect(modes().map((mode) => mode.disabled)).toEqual([true, true, true, true]);
   window.tell({ busy: false });
   await settle();
-  expect(modes().map((mode) => mode.disabled)).toEqual([false, false, false]);
+  expect(modes().map((mode) => mode.disabled)).toEqual([false, false, false, false]);
 });
 
 /** The headings of ホーム that are shown. */
@@ -544,4 +546,34 @@ it('does not move a focus that stays in sight when it hides the rest', async () 
   await settle();
   expect(groups()).toEqual(ALWAYS);
   expect(document.activeElement).toBe($('regenerate'));
+});
+
+it('shows the settings of the left-hand device only while it is one', async () => {
+  const window = open();
+  const touchpad = () => [...document.querySelectorAll<HTMLElement>('[data-touchpad-only]')];
+  const deck = () => [...document.querySelectorAll<HTMLElement>('[data-deck-only]')];
+  expect(deck().length).toBeGreaterThan(0);
+  expect(deck().every((part) => part.hidden)).toBe(true);
+  expect(radio('mode', 'deck').closest('label')!.textContent).toContain(
+    '左手デバイスダイヤルとボタンでソフトを操作します',
+  );
+
+  await window.choose('mode', 'deck');
+  expect(window.sent.at(-1)).toMatchObject({ mode: 'deck' });
+  expect(deck().every((part) => !part.hidden)).toBe(true);
+  expect(touchpad().every((part) => part.hidden)).toBe(true);
+
+  await window.choose('mode', 'touchpad');
+  expect(deck().every((part) => part.hidden)).toBe(true);
+  expect(touchpad().every((part) => !part.hidden)).toBe(true);
+});
+
+it('keeps the focus in sight when the left-hand device settings go', () => {
+  const window = open({}, { mode: 'deck' });
+  $('deck-reset').focus();
+  expect(document.activeElement).toBe($('deck-reset'));
+  window.pc.settings.mode = 'pen';
+  // As an answer of the PC would show it.
+  window.answered();
+  expect(document.activeElement).toBe(radio('mode', 'pen'));
 });

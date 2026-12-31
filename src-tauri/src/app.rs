@@ -159,6 +159,12 @@ fn reset_shortcuts(app: Shared) -> AppState {
 }
 
 #[tauri::command]
+fn reset_layout(app: Shared, index: usize) -> AppState {
+    app.controller.reset_layout(index);
+    app.controller.state()
+}
+
+#[tauri::command]
 fn set_paused(app: Shared, paused: bool) -> AppState {
     app.controller.hub.set_paused(paused);
     app.controller.state()
@@ -255,6 +261,7 @@ pub fn run() {
             get_state,
             update_settings,
             reset_shortcuts,
+            reset_layout,
             regenerate,
             select_ip,
             set_paused,

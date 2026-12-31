@@ -176,6 +176,10 @@
               <p id="driver-note" class="card sub" role="status" hidden></p>
             </div>
             <p id="screen-problem" role="status" hidden></p>
+            <label class="card">
+              <input type="radio" name="mode" value="deck" data-setting="mode" />
+              <span class="text">左手デバイス<small>ダイヤルとボタンでソフトを操作します</small></span>
+            </label>
           </fieldset>
 
           <fieldset data-touchpad-only>
@@ -326,6 +330,28 @@
           </fieldset>
         </form>
 
+        <section id="deck" aria-labelledby="deck-title" data-deck-only hidden>
+          <h2 id="deck-title">左手デバイス</h2>
+          <div id="deck-tabs" role="tablist" aria-label="編集する配置"></div>
+          <div id="deck-panel">
+            <div class="card">
+              <label for="deck-name">名前</label>
+              <input id="deck-name" maxlength="10" autocomplete="off" spellcheck="false" />
+              <button type="button" id="deck-reset" aria-haspopup="dialog">初期状態に戻す</button>
+            </div>
+            <div id="deck-grid">
+              <button type="button" id="deck-dial-button" aria-expanded="false" aria-controls="deck-dial"></button>
+              <div id="deck-slots" role="group" aria-label="ボタン" aria-describedby="deck-hint"></div>
+            </div>
+            <small id="deck-hint">ボタンは、ドラッグするかCtrl＋矢印キーで入れ替えられます。</small>
+            <div id="deck-dial" class="card" role="group" aria-labelledby="deck-dial-title" hidden>
+              <h3 id="deck-dial-title">ダイヤルの役割</h3>
+              <ul id="deck-roles"></ul>
+              <button type="button" id="deck-role-add"><svg class="icon" aria-hidden="true"><use href="#i-add" /></svg>追加</button>
+            </div>
+          </div>
+        </section>
+
         <section id="shortcuts" data-touchpad-only>
           <h2>ショートカット</h2>
           <ul id="shortcut-list"></ul>
@@ -427,6 +453,20 @@
         <div class="actions">
           <button value="reset" class="primary">初期値に戻す</button>
           <!-- Focused on opening, so that Enter keeps the shortcuts. -->
+          <button value="cancel" autofocus>キャンセル</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="confirm-layout" aria-labelledby="layout-title">
+      <form method="dialog">
+        <div class="content">
+          <h2 id="layout-title"></h2>
+          <p>名前、ボタン、ダイヤルが最初の状態になり、変更した内容は失われます。</p>
+        </div>
+        <div class="actions">
+          <button value="reset" class="primary">戻す</button>
+          <!-- Focused on opening, so that Enter keeps the layout. -->
           <button value="cancel" autofocus>キャンセル</button>
         </div>
       </form>

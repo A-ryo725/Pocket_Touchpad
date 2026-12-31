@@ -343,6 +343,23 @@ describe('the dialog for the deck', () => {
       expect(recorded()).toBe('クリックしてキーを押す');
     });
 
+    it('says that letting go decides, while they would do', () => {
+      const hint = () => $('record-hint').textContent;
+      const released = '離すと決まります。続けて別のキーも押せます';
+      record();
+      down('ShiftLeft');
+      expect(hint()).toBe(released);
+      down('ControlRight');
+      expect(hint()).toBe(released);
+      // The Win key would not.
+      down('MetaLeft');
+      expect(hint()).toBe('続けて、もう1つのキーを押してください');
+      up('ShiftLeft', 'ControlRight', 'MetaLeft');
+      // Nor do those held with a key that cannot be sent.
+      down('ShiftLeft', 'Backquote', 'ControlLeft');
+      expect(hint()).toBe('続けて、もう1つのキーを押してください');
+    });
+
     it('is not offered to the other callers', () => {
       for (const options of [undefined, { modifiersAlone: false }, { keysOnly: true }]) {
         open(options);
@@ -437,6 +454,24 @@ describe('the dialog for the deck', () => {
       open({ clear });
       open();
       expect(button().hidden).toBe(true);
+    });
+  });
+
+  describe('keys for a caller with a name of its own', () => {
+    const preset = () => $<HTMLSelectElement>('preset');
+
+    it('asks for no name but still offers the list', () => {
+      open({ noName: true }, { label: '', modifiers: [], key: 'ArrowRight' });
+      expect($('editor-label-field').hidden).toBe(true);
+      expect($('preset-field').hidden).toBe(false);
+      expect(document.activeElement).toBe($('record'));
+      const volume = [...preset().options].find((o) => o.text === '音量を上げる')!;
+      preset().value = volume.value;
+      preset().dispatchEvent(new Event('change'));
+      dialog().close('save');
+      expect(save.mock.lastCall![0]).toMatchObject({ modifiers: [], key: 'AudioVolumeUp' });
+      open();
+      expect($('editor-label-field').hidden).toBe(false);
     });
   });
 });

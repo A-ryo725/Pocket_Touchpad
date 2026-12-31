@@ -78,12 +78,13 @@ describe('what the phone or tablet is used as', () => {
     return { form, modes };
   };
 
-  it('offers the three in one group, each saying what it does', () => {
+  it('offers the four in one group, each saying what it does', () => {
     const { modes } = parts();
     expect(modes.map((radio) => [radio.type, radio.name, radio.value])).toEqual([
       ['radio', 'mode', 'touchpad'],
       ['radio', 'mode', 'pen'],
       ['radio', 'mode', 'monitor'],
+      ['radio', 'mode', 'deck'],
     ]);
     expect(modes[0]!.closest('fieldset')!.querySelector('legend')!.textContent).toBe('使い方');
     const texts = modes.map((radio) => radio.closest('label')!.textContent!.trim());
@@ -91,6 +92,7 @@ describe('what the phone or tablet is used as', () => {
       ['タッチパッド', '指でカーソルを動かします'],
       ['ペンタブ（タブレットのみ）', 'ペンだけで描けます'],
       ['サブモニター（タブレットのみ）', '端末の画面をPCの画面として使い、触れて操作できます'],
+      ['左手デバイス', 'ダイヤルとボタンでソフトを操作します'],
     ].entries()) {
       expect(texts[i]).toBe(name + does);
     }
