@@ -157,4 +157,17 @@ describe('showing the screen', () => {
     showScreenProblem(null);
     expect([note.hidden, note.textContent]).toEqual([true, '']);
   });
+
+  it('shows the pen background field only when pen mode is active and mirrorScreen is off', () => {
+    const { form } = parts();
+    const bg = document.getElementById('pen-background')!;
+    showSettings(form, { mode: 'pen', mirrorScreen: false } as Settings);
+    expect(bg.hidden).toBe(false);
+    showSettings(form, { mode: 'pen', mirrorScreen: true } as Settings);
+    expect(bg.hidden).toBe(true);
+    for (const mode of ['touchpad', 'monitor', 'deck'] as const) {
+      showSettings(form, { mode, mirrorScreen: false } as Settings);
+      expect(bg.hidden, mode).toBe(true);
+    }
+  });
 });

@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from './api';
 import type { Deck, DeckButton, DeckLayout, Role, Settings, TextButton } from './api';
-import { canJoin, createDeckSettings, move, originOf } from './deck';
+import { canJoin, createDeckSettings, move, originOf, withBackground } from './deck';
 import { chooseFile, loadPage, standInForDrawing } from './dom';
 import type { Named, RecordOptions } from './editor';
 
@@ -1159,4 +1159,70 @@ describe('joined buttons', () => {
     drawn.forEach((node, i) => expect(slot(0).childNodes[i]).toBe(node));
   });
 });
+
+describe('layout background', () => {
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+  const field = () => $('deck-background').querySelector<HTMLElement>('.image-field')!;
+  const remove = () =>
+    [...field().querySelectorAll('button')].find((b) => b.textContent === '外す')!;
+  let adds: ((id: string | null) => void)[];
+
+  beforeEach(() => {
+    standInForDrawing();
+    adds = [];
+    vi.mocked(api.addImage)
+      .mockReset()
+      .mockImplementation(
+        () =>
+          new Promise((resolve, reject) => adds.push((id) => (id ? resolve(id) : reject(null)))),
+      );
+    start();
+  });
+
+  it('orders background between name and dial and removes it cleanly', () => {
+    const withBg = withBackground(layout('お絵かき'), 'bg1');
+    expect(Object.keys(withBg)).toEqual(['name', 'background', 'dial', 'buttons']);
+    expect(Object.keys(withBackground(withBg))).toEqual(['name', 'dial', 'buttons']);
+  });
+
+  it('chooses and removes the background of the active layout only', async () => {
+    chooseFile(field());
+    await vi.waitFor(() => expect(adds).toHaveLength(1));
+    adds[0]!('bg1');
+    await settle();
+    expect(last().layouts[0]!.background).toBe('bg1');
+    expect(last().layouts[1]!.background).toBeUndefined();
+    expect(Object.keys(last().layouts[0]!)).toEqual(['name', 'background', 'dial', 'buttons']);
+
+    remove().click();
+    expect(last().layouts[0]).not.toHaveProperty('background');
+  });
+
+  it('discards an in-flight background upload when switching layouts or resetting', async () => {
+    chooseFile(field());
+    await vi.waitFor(() => expect(adds).toHaveLength(1));
+    tabs()[1]!.click();
+    const before = sent.length;
+    adds[0]!('stale');
+    await settle();
+    expect(sent).toHaveLength(before);
+    expect(field().hasAttribute('data-busy')).toBe(false);
+
+    chooseFile(field());
+    await vi.waitFor(() => expect(adds).toHaveLength(2));
+    $('deck-reset').click();
+    $<HTMLDialogElement>('confirm-layout').close('reset');
+    await answer();
+    adds[1]!('after-reset');
+    await settle();
+    expect(sent).toHaveLength(before);
+  });
+
+  it('mentions background in the layout reset confirmation dialog', () => {
+    expect($('confirm-layout').textContent).toContain(
+      '名前、背景、ボタン、ダイヤルが最初の状態になり、変更した内容は失われます。',
+    );
+  });
+});
+
 

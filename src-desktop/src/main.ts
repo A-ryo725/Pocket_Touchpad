@@ -7,6 +7,7 @@ import { createShortcutEditor } from './editor';
 import { createGestureSettings } from './gestures';
 import { createHotkeySettings, hotkeyWarning } from './hotkey';
 import { icon } from './icon';
+import { BACKGROUND_SIDE, createImageField } from './image';
 import { createMonitorSettings, showLicenses } from './monitor';
 import { bindControls, createStore, showScreenProblem } from './settings';
 import { createStartup } from './startup';
@@ -133,6 +134,13 @@ function render(state: AppState) {
   showNetworks(state);
   diagnosis.show(state);
   monitor.show(state);
+  if ($('touchpad-background').closest<HTMLElement>('[data-touchpad-only]')!.hidden) {
+    touchpadBg.reset();
+  } else {
+    touchpadBg.show(state.settings.touchpadBackground);
+  }
+  if ($('pen-background').hidden) penBg.reset();
+  else penBg.show(state.settings.penBackground);
   showScreenProblem(state.status.screenProblem);
   hotkey.show(state);
   startup.show(state);
@@ -197,6 +205,20 @@ const monitor = createMonitorSettings(form, {
   remove: api.removeDisplay,
   reload: () => store.run(api.getState),
 });
+
+const touchpadBg = createImageField({
+  of: 'タッチパッドの背景の',
+  side: BACKGROUND_SIDE,
+  change: (touchpadBackground) => store.change({ touchpadBackground }),
+});
+$('touchpad-background').append(touchpadBg.element);
+
+const penBg = createImageField({
+  of: 'ペンタブの背景の',
+  side: BACKGROUND_SIDE,
+  change: (penBackground) => store.change({ penBackground }),
+});
+$('pen-background').append(penBg.element);
 
 const autoHide = watchAutoHide({
   // Left to close, the window is at worst one the user opens again.

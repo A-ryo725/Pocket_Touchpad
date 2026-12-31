@@ -81,10 +81,13 @@ export function createMonitorSettings(form: HTMLFormElement, options: MonitorOpt
       }
     }
     const shown = { ...state.settings, ...waiting };
+    const penBg = document.getElementById('pen-background');
+    const penBgHiding =
+      (shown.mode !== 'pen' || shown.mirrorScreen) && !!penBg?.contains(document.activeElement);
     showSettings(form, shown);
     section.hidden = shown.mode !== 'monitor';
     // Hidden, they keep their values and go on working.
-    let focusLost = false;
+    let focusLost = penBgHiding;
     for (const [parts, mode] of [
       [padOnly, 'touchpad'],
       [deckOnly, 'deck'],

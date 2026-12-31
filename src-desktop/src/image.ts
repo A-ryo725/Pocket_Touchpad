@@ -1,9 +1,13 @@
 import * as api from './api';
 import { icon } from './icon';
 
-/** As large as the phone ever draws one, on a sharp screen. */
-const SIDE = 256;
+/** As large as the phone ever draws a button image, on a sharp screen. */
+export const BUTTON_SIDE = 256;
+/** Long side limit for background images so landscape photos stay sharp in portrait. */
+export const BACKGROUND_SIDE = 2560;
 const MAX_SOURCE_BYTES = 30 * 1024 * 1024;
+const MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
+const QUALITIES = [0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2];
 
 const UNUSABLE = 'この画像は使えません。PNGかJPEGの画像を選んでください。';
 const TOO_LARGE = '画像が大きすぎます。30MBまでの画像を選んでください。';
@@ -34,7 +38,7 @@ const dataUrl = (blob: Blob) =>
     reader.readAsDataURL(blob);
   });
 
-async function draw(file: File): Promise<Blob> {
+async function draw(file: File, side: number): Promise<Blob> {
   const drawing = file.type === 'image/svg+xml';
   if (drawing && !(await hasSize(file))) throw new Error();
   // An <img> also takes SVG, and turns a photo as its EXIF says.
@@ -43,7 +47,7 @@ async function draw(file: File): Promise<Blob> {
   await image.decode();
   const { naturalWidth: width, naturalHeight: height } = image;
   if (!width || !height) throw new Error();
-  const fit = SIDE / Math.max(width, height);
+  const fit = side / Math.max(width, height);
   // Only a drawing made of lines gains from being made larger.
   const scale = drawing ? fit : Math.min(fit, 1);
   const canvas = document.createElement('canvas');
@@ -52,23 +56,30 @@ async function draw(file: File): Promise<Blob> {
   const context = canvas.getContext('2d')!;
   context.imageSmoothingQuality = 'high';
   context.drawImage(image, 0, 0, canvas.width, canvas.height);
-  // A browser that cannot make WebP gives PNG by itself.
-  const small = await new Promise<Blob | null>((done) => canvas.toBlob(done, 'image/webp', 0.9));
-  if (!small) throw new Error();
-  return small;
+  let small: Blob | null = null;
+  for (const quality of QUALITIES) {
+    // A browser that cannot make WebP gives PNG by itself, so retrying quality does nothing.
+    small = await new Promise<Blob | null>((done) => canvas.toBlob(done, 'image/webp', quality));
+    if (!small) throw new Error();
+    if (small.size <= MAX_OUTPUT_BYTES || small.type !== 'image/webp') return small;
+  }
+  return small!;
 }
 
 /**
- * The image of a file within 256 by 256, as WebP or PNG. An error carries what
+ * The image of a file within `side` by `side`, as WebP or PNG. An error carries what
  * to say on the screen.
  */
-export async function shrink(file: File): Promise<Blob> {
+export async function shrink(file: File, side = BUTTON_SIDE): Promise<Blob> {
   if (file.size > MAX_SOURCE_BYTES) throw new Error(TOO_LARGE);
+  let small: Blob;
   try {
-    return await draw(file);
+    small = await draw(file, side);
   } catch {
     throw new Error(UNUSABLE);
   }
+  if (small.size > MAX_OUTPUT_BYTES) throw new Error(UNSAVED);
+  return small;
 }
 
 /** The images asked of the PC and not refused, which never change. */
@@ -118,13 +129,15 @@ export function thumbnail(id: string, lost?: (image: HTMLElement) => void): HTML
 interface ImageFieldOptions {
   /** What the image is of, for the buttons' names, where nothing around says it. */
   of?: string;
+  /** Maximum side length passed to shrink(); defaults to BUTTON_SIDE. */
+  side?: number;
   /** Another image has been chosen and kept, or none. */
   change(image: string | undefined): void;
   /** `saving()` has turned. */
   saving?(on: boolean): void;
 }
 
-/** The image of a button, and the choosing of another. */
+/** The image of a button or background, and the choosing of another. */
 export function createImageField(options: ImageFieldOptions) {
   const element = document.createElement('div');
   element.className = 'image-field';
@@ -186,7 +199,7 @@ export function createImageField(options: ImageFieldOptions) {
     let image: string | undefined;
     let failure = '';
     try {
-      const small = await shrink(file);
+      const small = await shrink(file, options.side);
       // Not worth keeping in the PC if it is no longer wanted.
       if (mine !== latest) return;
       const bytes = new Uint8Array(await small.arrayBuffer());

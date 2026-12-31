@@ -76,6 +76,7 @@ export type Role = { label: string; image?: string } & Turn;
 
 export interface DeckLayout {
   name: string;
+  background?: string;
   dial: Role[];
   /** 12, row by row; null where there is no button. */
   buttons: (DeckButton | null)[];
@@ -116,6 +117,8 @@ export interface Settings {
   monitorKind: MonitorKind;
   /** Where the extra monitor was. Kept by the PC, whatever the window sends. */
   monitorAt: [number, number] | null;
+  touchpadBackground?: string;
+  penBackground?: string;
   gestures: Gestures;
   shortcuts: Shortcut[];
   deck: Deck;

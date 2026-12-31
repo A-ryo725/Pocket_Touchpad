@@ -1,7 +1,7 @@
 import type { Deck, DeckButton, DeckLayout, Join, Os, Role, Settings, TextButton, Turn } from './api';
 import { firstLine, type Named, type RecordOptions } from './editor';
 import { icon } from './icon';
-import { createImageField, thumbnail } from './image';
+import { BACKGROUND_SIDE, createImageField, thumbnail } from './image';
 import { format, keyNames, type Combo } from './shortcuts';
 
 export interface DeckOptions {
@@ -119,6 +119,11 @@ function turnOf(type: Turn['type']): Turn {
 /** The role with this image, or with none. */
 function withImage({ image: _, ...role }: Role, image?: string): Role {
   return image ? { ...role, image } : role;
+}
+
+/** The layout with this background in PC field order, or with none. */
+export function withBackground({ name, dial, buttons }: DeckLayout, background?: string): DeckLayout {
+  return { name, ...(background ? { background } : {}), dial, buttons };
 }
 
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, className = '', text = '') {
@@ -239,6 +244,13 @@ export function createDeckSettings(options: DeckOptions) {
   const name = nameField($<HTMLInputElement>('deck-name'), (value) =>
     save({ ...layout(), name: value }),
   );
+  const background = createImageField({
+    of: '背景の',
+    side: BACKGROUND_SIDE,
+    change: (image) => save(withBackground(layout(), image)),
+  });
+  $('deck-background').append(background.element);
+  let backgroundLayout = -1;
 
   /** The slot being dragged, from where the pointer took it. */
   let drag: { from: number; pointer: number; x: number; y: number; moved: boolean } | null = null;
@@ -541,6 +553,7 @@ export function createDeckSettings(options: DeckOptions) {
   });
   confirm.addEventListener('close', () => {
     if (confirm.returnValue !== 'reset') return;
+    background.reset();
     for (const row of roles) row.picture.reset();
     resetting = true;
     void options.reset(toReset).finally(() => (resetting = false));
@@ -557,6 +570,11 @@ export function createDeckSettings(options: DeckOptions) {
     });
     panel.setAttribute('aria-labelledby', tabs[deck.selected]!.id);
     name.show(layout().name);
+    if (backgroundLayout !== deck.selected) {
+      background.reset();
+      backgroundLayout = deck.selected;
+    }
+    background.show(layout().background);
     slots.forEach(fill);
     const listed = layout().dial.map((role) => role.label);
     // The spaces keep the names apart when read aloud.

@@ -143,6 +143,10 @@
               <input type="checkbox" role="switch" data-setting="mirrorScreen" />
               <span class="state" aria-hidden="true"></span>
             </label>
+            <div id="pen-background" class="card sub background-card" role="group" aria-labelledby="pen-bg-caption" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#i-image" /></svg>
+              <span class="text" id="pen-bg-caption">背景</span>
+            </div>
             <label class="card">
               <input type="radio" name="mode" value="monitor" data-setting="mode" />
               <span class="text">サブモニター（タブレットのみ）<small>端末の画面をPCの画面として使い、触れて操作できます</small></span>
@@ -328,6 +332,10 @@
                 <svg class="icon chevron" aria-hidden="true"><use href="#i-down" /></svg>
               </span>
             </label>
+            <div id="touchpad-background" class="card background-card" role="group" aria-labelledby="touchpad-bg-caption">
+              <svg class="icon" aria-hidden="true"><use href="#i-image" /></svg>
+              <span class="text" id="touchpad-bg-caption">背景</span>
+            </div>
           </fieldset>
         </form>
 
@@ -340,6 +348,10 @@
               <label for="deck-name">名前</label>
               <input id="deck-name" maxlength="10" autocomplete="off" spellcheck="false" />
               <button type="button" id="deck-reset" aria-haspopup="dialog">初期状態に戻す</button>
+            </div>
+            <div id="deck-background" class="card background-card" role="group" aria-labelledby="deck-bg-caption">
+              <svg class="icon" aria-hidden="true"><use href="#i-image" /></svg>
+              <span class="text" id="deck-bg-caption">背景</span>
             </div>
             <div id="deck-grid">
               <button type="button" id="deck-dial-button" aria-expanded="false" aria-controls="deck-dial"></button>
@@ -491,7 +503,7 @@
       <form method="dialog">
         <div class="content">
           <h2 id="layout-title"></h2>
-          <p>名前、ボタン、ダイヤルが最初の状態になり、変更した内容は失われます。</p>
+          <p>名前、背景、ボタン、ダイヤルが最初の状態になり、変更した内容は失われます。</p>
         </div>
         <div class="actions">
           <button value="reset" class="primary">戻す</button>

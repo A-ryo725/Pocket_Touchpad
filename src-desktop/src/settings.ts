@@ -155,6 +155,8 @@ export function showSettings(form: HTMLFormElement, settings: Settings): void {
     if (control.dataset.setting === 'mirrorScreen') control.disabled = settings.mode !== 'pen';
     showAmount(control);
   }
+  const penBg = document.getElementById('pen-background');
+  if (penBg) penBg.hidden = settings.mode !== 'pen' || settings.mirrorScreen;
 }
 
 export function showScreenProblem(problem: string | null): void {

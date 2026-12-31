@@ -577,3 +577,29 @@ it('keeps the focus in sight when the left-hand device settings go', () => {
   window.answered();
   expect(document.activeElement).toBe(radio('mode', 'pen'));
 });
+
+it('moves focus to the checked mode radio when #pen-background hides', async () => {
+  const window = open({}, { mode: 'pen', mirrorScreen: false });
+  const bg = $('pen-background');
+  expect(bg.hidden).toBe(false);
+  const focusable = document.createElement('button');
+  focusable.type = 'button';
+  bg.append(focusable);
+  focusable.focus();
+  expect(document.activeElement).toBe(focusable);
+
+  window.pc.settings.mirrorScreen = true;
+  window.answered();
+  expect(bg.hidden).toBe(true);
+  expect(document.activeElement).toBe(radio('mode', 'pen'));
+
+  window.pc.settings.mirrorScreen = false;
+  window.answered();
+  expect(bg.hidden).toBe(false);
+  focusable.focus();
+  window.pc.settings.mode = 'deck';
+  window.answered();
+  expect(bg.hidden).toBe(true);
+  expect(document.activeElement).toBe(radio('mode', 'deck'));
+});
+

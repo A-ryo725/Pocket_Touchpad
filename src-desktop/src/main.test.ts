@@ -61,6 +61,8 @@ const app = vi.hoisted(() => ({
   recording: [] as boolean[],
   installed: 0,
   reset: [] as number[],
+  savedSettings: [] as unknown[],
+  addImage: (_bytes: Uint8Array) => Promise.resolve('bg1'),
 }));
 
 vi.mock('./api', () => ({
@@ -69,7 +71,10 @@ vi.mock('./api', () => ({
     app.emit = handler;
     return () => {};
   },
-  updateSettings: async () => state,
+  updateSettings: async (settings: unknown) => {
+    app.savedSettings.push(settings);
+    return { ...state, settings };
+  },
   resetShortcuts: async () => state,
   resetLayout: async (index: number) => {
     app.reset.push(index);
@@ -103,6 +108,8 @@ vi.mock('./api', () => ({
   },
   removeDisplay: async () => state,
   licenses: async () => [{ name: 'A driver', text: 'MIT License' }],
+  addImage: (bytes: Uint8Array) => app.addImage(bytes),
+  getImage: async () => new ArrayBuffer(4),
 }));
 
 const settle = () => new Promise((resolve) => setTimeout(resolve));
@@ -326,3 +333,60 @@ it('stays while an image is being chosen for a role of the dial', async () => {
   input.dispatchEvent(new Event('cancel'));
   expect(asked()).toBe(1);
 });
+
+it('chooses, removes, and resets touchpad and pen backgrounds and blocks autoHide while saving', async () => {
+  const { chooseFile, standInForDrawing } = await import('./dom');
+  standInForDrawing();
+  let finishAdd!: (id: string) => void;
+  app.addImage = () => new Promise<string>((res) => (finishAdd = res));
+  app.savedSettings = [];
+
+  $('tab-home').click();
+  const asked = () => {
+    const before = app.hidden;
+    app.askToHide();
+    return app.hidden - before;
+  };
+  const tpBg = $('touchpad-background');
+  const penBg = $('pen-background');
+  const setMode = (value: string) => {
+    const radio = document.querySelector<HTMLInputElement>(`input[name="mode"][value="${value}"]`)!;
+    radio.checked = true;
+    radio.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  setMode('touchpad');
+  await settle();
+  expect(tpBg.closest('[hidden]')).toBeNull();
+  expect(penBg.hidden).toBe(true);
+
+  chooseFile(tpBg);
+  expect(asked()).toBe(0);
+  await new Promise((res) => setTimeout(res, 20));
+  finishAdd('tp1');
+  await new Promise((res) => setTimeout(res, 20));
+  expect(app.savedSettings.at(-1)).toMatchObject({ touchpadBackground: 'tp1' });
+  expect(asked()).toBe(1);
+
+  [...tpBg.querySelectorAll('button')].find((b) => b.textContent === '外す')!.click();
+  await settle();
+  expect((app.savedSettings.at(-1) as Record<string, unknown>).touchpadBackground).toBeUndefined();
+
+  // Switch to pen mode (mirrorScreen off): penBg visible, choosing and hiding resets pending save.
+  setMode('pen');
+  await settle();
+  expect(penBg.hidden).toBe(false);
+  chooseFile(penBg);
+  expect(asked()).toBe(0);
+  const beforeHide = app.savedSettings.length;
+  const mirror = document.querySelector<HTMLInputElement>('[data-setting="mirrorScreen"]')!;
+  mirror.checked = true;
+  mirror.dispatchEvent(new Event('input', { bubbles: true }));
+  await settle();
+  expect(penBg.hidden).toBe(true);
+  finishAdd('pen1');
+  await new Promise((res) => setTimeout(res, 20));
+  expect(app.savedSettings).toHaveLength(beforeHide + 1); // only mirrorScreen: true, no penBackground
+  expect((app.savedSettings.at(-1) as Record<string, unknown>).penBackground).toBeUndefined();
+  expect(penBg.querySelector('[data-busy]')).toBeNull();
+});
+

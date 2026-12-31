@@ -416,4 +416,77 @@ describe('the field', () => {
     expect(names).toEqual(['役割2の画像を選ぶ', '役割2の画像を外す']);
     expect(button('画像を選ぶ').hasAttribute('aria-label')).toBe(false);
   });
+
+  it('passes side option through to shrink', async () => {
+    const bgField = createImageField({ side: 2560, change() {} });
+    document.body.append(bgField.element);
+    bgField.show(undefined);
+    drawing.width.mockReturnValue(4000);
+    drawing.height.mockReturnValue(3000);
+    chooseFile(bgField.element);
+    await vi.waitFor(() => expect(adds).toHaveLength(1));
+    expect(made()).toEqual([2560, 1920]);
+  });
 });
+
+describe('background shrinking and 4MB quality loop', () => {
+  const sized = (width: number, height: number) => {
+    drawing.width.mockReturnValue(width);
+    drawing.height.mockReturnValue(height);
+  };
+  const MB_4 = 4 * 1024 * 1024;
+
+  it('scales large photos to 2560, keeps small photos, and scales SVG up to 2560', async () => {
+    sized(4000, 3000);
+    await shrink(file(), 2560);
+    expect(made()).toEqual([2560, 1920]);
+
+    sized(1920, 1080);
+    await shrink(file(), 2560);
+    expect(made()).toEqual([1920, 1080]);
+
+    sized(24, 12);
+    await shrink(svg('viewBox="0 0 2 1"'), 2560);
+    expect(made()).toEqual([2560, 1280]);
+  });
+
+  it('lowers WebP quality until output is at most 4MB', async () => {
+    sized(2560, 1440);
+    const qualities: number[] = [];
+    drawing.toBlob.mockImplementation((done, type, quality) => {
+      qualities.push(Number(quality));
+      const size = Number(quality) <= 0.5 ? MB_4 : MB_4 + 1;
+      const blob = new Blob(['x'], { type: type ?? 'image/webp' });
+      Object.defineProperty(blob, 'size', { value: size });
+      done(blob);
+    });
+    const out = await shrink(file(), 2560);
+    expect(qualities).toEqual([0.9, 0.8, 0.7, 0.6, 0.5]);
+    expect(out.size).toBe(MB_4);
+  });
+
+  it('stops retrying when the browser encodes PNG instead of WebP', async () => {
+    sized(2560, 1440);
+    drawing.toBlob.mockImplementation((done) => {
+      const blob = new Blob(['x'], { type: 'image/png' });
+      Object.defineProperty(blob, 'size', { value: MB_4 + 1 });
+      done(blob);
+    });
+    await expect(shrink(file(), 2560)).rejects.toThrow(UNSAVED);
+    expect(drawing.toBlob).toHaveBeenCalledTimes(1);
+  });
+
+  it('throws UNSAVED (not UNUSABLE) when still above 4MB at quality 0.2', async () => {
+    sized(2560, 1440);
+    const qualities: number[] = [];
+    drawing.toBlob.mockImplementation((done, type, quality) => {
+      qualities.push(Number(quality));
+      const blob = new Blob(['x'], { type: type ?? 'image/webp' });
+      Object.defineProperty(blob, 'size', { value: MB_4 + 10 });
+      done(blob);
+    });
+    await expect(shrink(file(), 2560)).rejects.toThrow(UNSAVED);
+    expect(qualities).toEqual([0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2]);
+  });
+});
+
