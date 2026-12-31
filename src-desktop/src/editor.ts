@@ -405,7 +405,8 @@ export function createShortcutEditor(options: EditorOptions) {
     const image = picked ? { image: picked } : {};
     if (textChoice.checked) {
       if (!text.value.trim()) return;
-      return done({ label: name, text: text.value, ...image });
+      // In the PC's order, or its answer would draw the slot anew.
+      return done({ label: name, ...image, text: text.value });
     }
     if (!combo) return;
     const named: Named = { label: name, ...combo, ...image };

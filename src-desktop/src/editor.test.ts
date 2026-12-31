@@ -1018,6 +1018,8 @@ describe('the image of a button', () => {
     dialog().close('save');
     const text = { label: 'こんにちは', text: 'こんにちは', image: '1b' };
     expect(saved).toHaveBeenLastCalledWith(text);
+    // As the PC writes it, or its answer would draw the slot anew.
+    expect(Object.keys(saved.mock.lastCall![0])).toEqual(['label', 'image', 'text']);
     editor.record<Named | TextButton>('ボタン', text, saved, asked);
     expect(inField('外す').hidden).toBe(false);
     radio('キー').click();

@@ -96,6 +96,18 @@ describe('shrinking', () => {
     expect(drawing.toBlob).not.toHaveBeenCalled();
   });
 
+  it('counts a viewBox as a size only if it is four numbers with a width and a height', async () => {
+    sized(300, 150);
+    for (const box of ['', '0 0 10', '0 0 10 10 10', '0 0 0 10', '0 0 10 0', '0 0 -10 10', 'a b 10 10', '0 0 10px 10px']) {
+      await expect(shrink(svg(`viewBox="${box}"`)), box).rejects.toThrow(UNUSABLE);
+    }
+    for (const box of ['0,0,2,1', ' -1, -1 2e1 .5 ']) {
+      await expect(shrink(svg(`viewBox="${box}"`)), box).resolves.toBeDefined();
+    }
+    // Width and height are a size of their own.
+    await expect(shrink(svg('viewBox="0 0" width="2" height="1"'))).resolves.toBeDefined();
+  });
+
   it('refuses more than 30MB without opening it', async () => {
     const large = file();
     Object.defineProperty(large, 'size', { value: MB_30 + 1 });
@@ -134,6 +146,17 @@ describe('a thumbnail', () => {
     await vi.waitFor(() => expect(third.src).toBe(one.src));
     expect(api.getImage).toHaveBeenCalledTimes(1);
     expect(api.getImage).toHaveBeenCalledWith('a1');
+  });
+
+  it('asks again at the next drawing for one the PC could not give', async () => {
+    vi.mocked(api.getImage).mockRejectedValueOnce(null).mockResolvedValue(png.slice().buffer);
+    thumbnail('a6');
+    await settle();
+    // Not by itself.
+    expect(api.getImage).toHaveBeenCalledTimes(1);
+    const again = thumbnail('a6') as HTMLImageElement;
+    await vi.waitFor(() => expect(again.hidden).toBe(false));
+    expect(api.getImage).toHaveBeenCalledTimes(2);
   });
 
   it('takes a list of numbers, as comes without the custom protocol', async () => {
@@ -209,6 +232,42 @@ describe('the field', () => {
     field.show(undefined);
     expect(button('外す').hidden).toBe(true);
     expect(field.element.querySelector('img')).toBeNull();
+  });
+
+  it('shows the icon of an image where one cannot be read or drawn', async () => {
+    const icon = () => field.element.querySelector('.image-preview use')?.getAttribute('href');
+    field.show('g1');
+    await settle();
+    expect(icon()).toBe('#i-image');
+    expect(field.element.querySelector('img')).toBeNull();
+    expect(button('外す').hidden).toBe(false);
+    vi.mocked(api.getImage).mockResolvedValue(new ArrayBuffer(4));
+    field.show('g2');
+    const drawn = field.element.querySelector('img')!;
+    await vi.waitFor(() => expect(drawn.hidden).toBe(false));
+    drawn.dispatchEvent(new Event('error'));
+    expect(icon()).toBe('#i-image');
+    expect(field.element.querySelector('img')).toBeNull();
+  });
+
+  it('asks again for a lost preview only when it is drawn anew', async () => {
+    field.show('g3');
+    await settle();
+    // A state comes twice a second.
+    field.show('g3');
+    field.show('g3');
+    expect(api.getImage).toHaveBeenCalledTimes(1);
+    vi.mocked(api.getImage).mockResolvedValue(new ArrayBuffer(4));
+    // As when its dialog is opened again.
+    field.reset();
+    field.show('g3');
+    await vi.waitFor(() => expect(field.element.querySelector('img')?.hidden).toBe(false));
+    expect(api.getImage).toHaveBeenCalledTimes(2);
+    // One that is there is left as it is.
+    const drawn = field.element.querySelector('img');
+    field.reset();
+    field.show('g3');
+    expect(field.element.querySelector('img')).toBe(drawn);
   });
 
   it('keeps the small image in the PC and gives its number', async () => {

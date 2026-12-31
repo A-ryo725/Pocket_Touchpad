@@ -828,6 +828,27 @@ describe('the images', () => {
     $('deck-dial-button').click();
   });
 
+  it('writes the image after the name, as the PC does, so that its answer draws nothing anew', () => {
+    const answers = [
+      { label: '手', image: 'b9', modifiers: [], key: 'Space', hold: true },
+      { label: 'a', image: 'b8', text: 'b' },
+    ];
+    answers.forEach((answered, at) => {
+      start();
+      slot(at).click();
+      // A key's parts come from the dialog in any order; a text goes on as it is.
+      const { image, ...rest } = answered;
+      const saved = 'text' in answered ? answered : { ...rest, image };
+      recorded[0]!.save(saved as Named | TextButton);
+      expect(Object.keys(last().layouts[0]!.buttons[at]!)).toEqual(Object.keys(answered));
+      const drawn = [...slot(at).childNodes];
+      const next = structuredClone(last());
+      next.layouts[0]!.buttons[at] = answered;
+      settings.show(next, 'windows');
+      drawn.forEach((node, i) => expect(slot(at).childNodes[i]).toBe(node));
+    });
+  });
+
   it('show in the slots that have them, and are not dragged by themselves', () => {
     const image = slot(0).querySelector('img')!;
     expect(image.draggable).toBe(false);

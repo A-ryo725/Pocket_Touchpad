@@ -19,7 +19,10 @@ const LENGTH = /^\s*(\d+\.?\d*|\.\d+)(px|pt|pc|mm|cm|in|em|ex|Q)?\s*$/i;
 async function hasSize(file: File) {
   const root = new DOMParser().parseFromString(await file.text(), 'image/svg+xml').documentElement;
   const length = (name: string) => LENGTH.test(root.getAttribute(name) ?? '');
-  return root.hasAttribute('viewBox') || (length('width') && length('height'));
+  // One that cannot be read counts as none: x, y, width and height.
+  const box = (root.getAttribute('viewBox') ?? '').trim().split(/\s*,\s*|\s+/).map(Number);
+  const boxed = box.length === 4 && box.every(Number.isFinite) && box[2]! > 0 && box[3]! > 0;
+  return boxed || (length('width') && length('height'));
 }
 
 // Not a blob URL, which the window's security policy does not let it show.
@@ -68,7 +71,7 @@ export async function shrink(file: File): Promise<Blob> {
   }
 }
 
-/** The images already asked of the PC, which never change. */
+/** The images asked of the PC and not refused, which never change. */
 const sources = new Map<string, Promise<string>>();
 
 function source(id: string) {
@@ -80,25 +83,34 @@ function source(id: string) {
       return dataUrl(new Blob([bytes], { type }));
     });
     sources.set(id, found);
+    // Or one passing error would hide the image until a restart.
+    found.catch(() => sources.delete(id));
   }
   return found;
 }
 
-/** A small image of the PC's; nothing where it cannot be read. */
-export function thumbnail(id: string): HTMLElement {
+/**
+ * A small image of the PC's; where it cannot be read, nothing is seen and
+ * `lost` is told.
+ */
+export function thumbnail(id: string, lost?: (image: HTMLElement) => void): HTMLElement {
   const image = document.createElement('img');
   image.className = 'thumb';
   image.alt = '';
   // Or a drag of what it lies on would become one of the image.
   image.draggable = false;
   image.hidden = true;
-  image.addEventListener('error', () => (image.hidden = true));
+  const fail = () => {
+    image.hidden = true;
+    lost?.(image);
+  };
+  image.addEventListener('error', fail);
   source(id).then(
     (url) => {
       image.src = url;
       image.hidden = false;
     },
-    () => {},
+    fail,
   );
   return image;
 }
@@ -138,6 +150,8 @@ export function createImageField(options: ImageFieldOptions) {
 
   /** The image shown; `null` before the first. */
   let shown: string | undefined | null = null;
+  /** The image shown could not be read. */
+  let missing = false;
   /** Counts the files taken and dropped, so that only the last one counts. */
   let latest = 0;
   let saving = false;
@@ -159,6 +173,8 @@ export function createImageField(options: ImageFieldOptions) {
   function reset() {
     latest++;
     stale = choosing;
+    // The next showing is a new drawing, which asks the PC again.
+    if (missing) shown = null;
     error.textContent = '';
     setSaving(false);
   }
@@ -220,8 +236,14 @@ export function createImageField(options: ImageFieldOptions) {
       remove.hidden = !image;
       if (image === shown) return;
       shown = image;
+      missing = false;
       if (!image) return preview.replaceChildren(icon('image'));
-      const drawn = thumbnail(image) as HTMLImageElement;
+      const drawn = thumbnail(image, (failed) => {
+        // Told late, it may be of an image no longer shown.
+        if (!preview.contains(failed)) return;
+        missing = true;
+        failed.replaceWith(icon('image'));
+      }) as HTMLImageElement;
       drawn.alt = '画像の見本';
       preview.replaceChildren(drawn);
     },

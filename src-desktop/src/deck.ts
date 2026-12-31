@@ -218,7 +218,8 @@ export function createDeckSettings(options: DeckOptions) {
       (saved) => {
         if ('text' in saved) return setButton(at, saved, to);
         const { label, modifiers, key, hold = false, image } = saved;
-        setButton(at, { label, modifiers, key, hold, ...(image ? { image } : {}) }, to);
+        // In the PC's order, or its answer would draw the slot anew.
+        setButton(at, { label, ...(image ? { image } : {}), modifiers, key, hold }, to);
       },
       {
         takesText: true,
