@@ -1,4 +1,4 @@
-import type { Os, Settings, Shortcut } from './api';
+import type { Os, Settings, Shortcut, TextButton } from './api';
 import { icon } from './icon';
 import {
   MAX_SHORTCUTS,
@@ -29,11 +29,22 @@ export interface RecordOptions {
   modifiersAlone?: boolean;
   /** Asks whether the keys are typed or held; the answer comes back in `hold`. */
   asksHold?: boolean;
+  /** Offers a text to paste in place of the keys. */
+  takesText?: boolean;
   /** Offers 空にする. */
   clear?(): void;
 }
 
 const MODIFIER_CODE = /^(Control|Shift|Alt|Meta)(Left|Right)$/;
+/** As the PC cuts a name. */
+const MAX_LABEL_CHARS = 20;
+
+/** The first line with something on it. */
+export const firstLine = (text: string) =>
+  text
+    .split('\n')
+    .map((line) => line.trim())
+    .find(Boolean) ?? '';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -57,6 +68,9 @@ export function createShortcutEditor(options: EditorOptions) {
   const hint = $('record-hint');
   const preset = $<HTMLSelectElement>('preset');
   const save = $<HTMLButtonElement>('save');
+  const keysChoice = $<HTMLInputElement>('editor-kind-keys');
+  const textChoice = $<HTMLInputElement>('editor-kind-text');
+  const text = $<HTMLTextAreaElement>('editor-text');
   const pressChoice = $<HTMLInputElement>('editor-press');
   const holdChoice = $<HTMLInputElement>('editor-hold');
   const clearButton = $<HTMLButtonElement>('clear');
@@ -66,7 +80,7 @@ export function createShortcutEditor(options: EditorOptions) {
   let os: Os = 'windows';
   let listed = '';
   /** Takes what the open dialog saves. */
-  let done: (saved: Named) => void = () => {};
+  let done: (saved: Named | TextButton) => void = () => {};
   let combo: Combo | null = null;
   let reject: RecordOptions['reject'];
   let modifiersAlone = false;
@@ -136,7 +150,17 @@ export function createShortcutEditor(options: EditorOptions) {
       : combo
         ? format(combo, os)
         : 'クリックしてキーを押す';
-    save.disabled = !combo;
+    showSave();
+  }
+
+  function showSave() {
+    save.disabled = textChoice.checked ? !text.value.trim() : !combo;
+  }
+
+  function showKind() {
+    $('editor-keys').hidden = textChoice.checked;
+    $('editor-text-part').hidden = !textChoice.checked;
+    showSave();
   }
 
   function tell(on: boolean) {
@@ -172,27 +196,35 @@ export function createShortcutEditor(options: EditorOptions) {
     stopRecording(keyDown);
   }
 
-  function open(
+  /** `T` takes in `TextButton` only where `takesText` is asked for. */
+  function open<T extends Named | TextButton = Named>(
     title: string,
-    initial: Named | null,
-    save: (saved: Named) => void,
+    initial: T | null,
+    save: (saved: T) => void,
     asked: RecordOptions = {},
   ) {
     const { keysOnly = false, noName = keysOnly } = asked;
-    done = save;
+    done = save as (saved: Named | TextButton) => void;
+    const from: Named | TextButton | null = initial;
+    const written = from && 'text' in from ? from : null;
+    const keys = from && !('text' in from) ? from : null;
     reject = asked.reject;
     modifiersAlone = asked.modifiersAlone ?? false;
     asksHold = asked.asksHold ?? false;
     clear = asked.clear;
     $('editor-hold-field').hidden = !asksHold;
-    openedHeld = initial?.hold ?? false;
+    openedHeld = keys?.hold ?? false;
     chose = false;
     (openedHeld ? holdChoice : pressChoice).checked = true;
     clearButton.hidden = !clear;
     $('editor-label-field').hidden = noName;
     $('preset-field').hidden = keysOnly;
-    combo = initial && { modifiers: initial.modifiers, key: initial.key };
-    label.value = initial?.label ?? '';
+    combo = keys && { modifiers: keys.modifiers, key: keys.key };
+    label.value = from?.label ?? '';
+    text.value = written?.text ?? '';
+    $('editor-kind-field').hidden = !asked.takesText;
+    (written ? textChoice : keysChoice).checked = true;
+    showKind();
     $('editor-title').textContent = title;
     offered = presets(os, modifiersAlone);
     preset.replaceChildren(
@@ -208,7 +240,7 @@ export function createShortcutEditor(options: EditorOptions) {
   /** Adds a shortcut to the list, or changes one in it. */
   function edit(shortcut: Shortcut | null) {
     const id = shortcut?.id ?? nextId(shortcuts);
-    open(shortcut ? 'ショートカットを編集' : 'ショートカットを追加', shortcut, (named) => {
+    open<Named>(shortcut ? 'ショートカットを編集' : 'ショートカットを追加', shortcut, (named) => {
       const saved: Shortcut = { id, ...named };
       const exists = shortcuts.some((s) => s.id === id);
       options.change({
@@ -296,6 +328,15 @@ export function createShortcutEditor(options: EditorOptions) {
     stopRecording();
   });
 
+  keysChoice.addEventListener('change', showKind);
+  textChoice.addEventListener('change', () => {
+    // A key being read would be hidden from here on.
+    stopRecording();
+    showKind();
+    text.focus();
+  });
+  text.addEventListener('input', showSave);
+
   // Not `change`, which choosing the one already selected does not send.
   for (const choice of [pressChoice, holdChoice]) {
     choice.addEventListener('click', () => (chose = true));
@@ -307,8 +348,16 @@ export function createShortcutEditor(options: EditorOptions) {
     // Before what was recorded is saved, or the slot emptied.
     tell(false);
     if (dialog.returnValue === 'clear') return clear?.();
-    if (dialog.returnValue !== 'save' || !combo) return;
-    const named: Named = { label: label.value.trim() || autoLabel(combo, os), ...combo };
+    if (dialog.returnValue !== 'save') return;
+    const name = label.value.trim();
+    if (textChoice.checked) {
+      if (!text.value.trim()) return;
+      // By characters, as the PC counts them.
+      const fallback = [...firstLine(text.value)].slice(0, MAX_LABEL_CHARS).join('').trimEnd();
+      return done({ label: name || fallback, text: text.value });
+    }
+    if (!combo) return;
+    const named: Named = { label: name || autoLabel(combo, os), ...combo };
     if (asksHold) named.hold = holdChoice.checked;
     done(named);
   });

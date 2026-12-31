@@ -42,12 +42,20 @@ export interface KeyCombo {
   key: string;
 }
 
-/** A button of the left-hand device. */
-export interface DeckButton extends KeyCombo {
+export interface KeyButton extends KeyCombo {
   label: string;
   /** Down for as long as it is touched, instead of pressed once. */
   hold: boolean;
 }
+
+/** Pastes its text, once. */
+export interface TextButton {
+  label: string;
+  text: string;
+}
+
+/** A button of the left-hand device. */
+export type DeckButton = KeyButton | TextButton;
 
 /** What one step of the dial does. */
 export type Turn =

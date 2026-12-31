@@ -172,7 +172,7 @@ const gestures = createGestureSettings({ change: store.change, record: shortcuts
 
 const deck = createDeckSettings({
   change: store.change,
-  reset: (index) => void store.run(() => api.resetLayout(index)),
+  reset: (index) => store.run(() => api.resetLayout(index)),
   record: shortcuts.record,
 });
 

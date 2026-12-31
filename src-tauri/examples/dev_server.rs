@@ -8,7 +8,8 @@
 //! Typing `pause` or `resume` does what pausing in the app does,
 //! `screen on` or `screen off` what the switch for showing the screen does,
 //! `mode pen`, `mode monitor` or `mode deck` what the choice of use does, and
-//! `layout 1` to `layout 3` what the choice of a layout of the deck does. A
+//! `layout 1` to `layout 3` what the choice of a layout of the deck does.
+//! `rows 3` leaves the bottom row of that layout free. A
 //! `screen` command is followed by the line `set screen ...` once it is in.
 //!
 //! `--monitor` is the second monitor that shows the same as the main screen, and
@@ -311,6 +312,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "layout 1" | "layout 2" | "layout 3" => {
                     let mut settings = control.settings();
                     settings.deck.selected = command.as_bytes()[7] - b'1';
+                    control.update_settings(settings);
+                }
+                "rows 3" => {
+                    let mut settings = control.settings();
+                    let at = usize::from(settings.deck.selected);
+                    settings.deck.layouts[at].buttons[9..].fill(None);
                     control.update_settings(settings);
                 }
                 _ => eprintln!("unknown command: {command}"),

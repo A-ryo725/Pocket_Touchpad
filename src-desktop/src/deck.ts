@@ -1,17 +1,23 @@
-import type { Deck, DeckLayout, Os, Role, Settings, Turn } from './api';
-import type { Named, RecordOptions } from './editor';
+import type { Deck, DeckLayout, Os, Role, Settings, TextButton, Turn } from './api';
+import { firstLine, type Named, type RecordOptions } from './editor';
 import { icon } from './icon';
 import { format, keyNames, type Combo } from './shortcuts';
 
 export interface DeckOptions {
   change(patch: Partial<Settings>): void;
-  /** Has the PC put the layout of this number back to how it came. */
-  reset(index: number): void;
-  /** Asks for a key combination; `save` is not called if the user gives up. */
-  record(
+  /**
+   * Has the PC put the layout of this number back to how it came. Done once it
+   * has answered.
+   */
+  reset(index: number): Promise<void>;
+  /**
+   * Asks for a key combination, or with `takesText` a text to paste; `save` is
+   * not called if the user gives up.
+   */
+  record<T extends Named | TextButton = Named>(
     title: string,
-    initial: Named | null,
-    save: (recorded: Named) => void,
+    initial: T | null,
+    save: (recorded: T) => void,
     options?: RecordOptions,
   ): void;
 }
@@ -116,20 +122,28 @@ export function createDeckSettings(options: DeckOptions) {
   /** The layout being edited, which is the one the phone shows. */
   const layout = () => deck.layouts[deck.selected]!;
 
+  /** A reset has been asked for and not yet answered. */
+  let resetting = false;
+
   /** Kept here at once, so that the next edit builds on it. */
   function put(next: Deck) {
+    // It would be made of the layouts from before the reset, and undo it.
+    if (resetting) return;
     show(next, os);
     options.change({ deck });
   }
 
-  const save = (changed: DeckLayout) =>
-    put({ ...deck, layouts: deck.layouts.map((one, i) => (i === deck.selected ? changed : one)) });
+  // `to`: for a dialog, the layout it was opened for, which `selected` may have left.
+  const save = (changed: DeckLayout, to = deck.selected) =>
+    put({ ...deck, layouts: deck.layouts.map((one, i) => (i === to ? changed : one)) });
 
-  const setButton = (at: number, button: DeckLayout['buttons'][number]) =>
-    save({ ...layout(), buttons: layout().buttons.map((b, i) => (i === at ? button : b)) });
-  const setDial = (dial: Role[]) => save({ ...layout(), dial });
-  const setRole = (at: number, role: Role) =>
-    setDial(layout().dial.map((one, i) => (i === at ? role : one)));
+  function setButton(at: number, button: DeckLayout['buttons'][number], to = deck.selected) {
+    const one = deck.layouts[to]!;
+    save({ ...one, buttons: one.buttons.map((b, i) => (i === at ? button : b)) }, to);
+  }
+  const setDial = (dial: Role[], to = deck.selected) => save({ ...deck.layouts[to]!, dial }, to);
+  const setRole = (at: number, role: Role, to = deck.selected) =>
+    setDial(deck.layouts[to]!.dial.map((one, i) => (i === at ? role : one)), to);
 
   // Here and not in the page, where the tabs at the left are the only ones.
   panel.setAttribute('role', 'tabpanel');
@@ -190,15 +204,21 @@ export function createDeckSettings(options: DeckOptions) {
   }
 
   function edit(at: number) {
+    const to = deck.selected;
     const button = layout().buttons[at];
-    options.record(
+    options.record<Named | TextButton>(
       button ? `ボタン${at + 1}を編集` : `ボタン${at + 1}に登録`,
       button,
-      ({ label, modifiers, key, hold = false }) => setButton(at, { label, modifiers, key, hold }),
+      (saved) => {
+        if ('text' in saved) return setButton(at, saved, to);
+        const { label, modifiers, key, hold = false } = saved;
+        setButton(at, { label, modifiers, key, hold }, to);
+      },
       {
+        takesText: true,
         modifiersAlone: true,
         asksHold: true,
-        clear: button ? () => setButton(at, null) : undefined,
+        clear: button ? () => setButton(at, null, to) : undefined,
       },
     );
   }
@@ -257,14 +277,18 @@ export function createDeckSettings(options: DeckOptions) {
     const button = layout().buttons[at];
     const changed = refill(slot, [button, os], () => {
       if (!button) return [icon('add')];
+      const title = element('span', 'name', button.label);
+      if ('text' in button) return [title, element('small', 'first-line', firstLine(button.text))];
       const held = button.hold ? [element('small', '', '押している間')] : [];
-      return [element('span', 'name', button.label), keys(button, os), ...held];
+      return [title, keys(button, os), ...held];
     });
     if (!changed) return;
     slot.classList.toggle('free', !button);
-    const spoken = button
-      ? `${button.label}、${format(button, os)}${button.hold ? '、押している間' : ''}`
-      : '空き';
+    const spoken = !button
+      ? '空き'
+      : 'text' in button
+        ? `${button.label}、文章を貼り付け`
+        : `${button.label}、${format(button, os)}${button.hold ? '、押している間' : ''}`;
     slot.setAttribute('aria-label', `ボタン${at + 1}：${spoken}`);
   }
 
@@ -330,14 +354,15 @@ export function createDeckSettings(options: DeckOptions) {
       const button = element('button');
       button.type = 'button';
       button.addEventListener('click', () => {
+        const to = deck.selected;
         const role = layout().dial[at]!;
         if (role.type !== 'keys') return;
         options.record(
           `${text}に回すキーを登録`,
           { label: '', ...role[side] },
           ({ modifiers, key }) => {
-            const now = layout().dial[at]!;
-            if (now.type === 'keys') setRole(at, { ...now, [side]: { modifiers, key } });
+            const now = deck.layouts[to]!.dial[at]!;
+            if (now.type === 'keys') setRole(at, { ...now, [side]: { modifiers, key } }, to);
           },
           { noName: true },
         );
@@ -387,13 +412,18 @@ export function createDeckSettings(options: DeckOptions) {
     roles[dial.length]!.label.select();
   });
 
+  /** The layout the question is about. */
+  let toReset = 0;
   $('deck-reset').addEventListener('click', () => {
+    toReset = deck.selected;
     $('layout-title').textContent = `「${layout().name}」を初期状態に戻しますか？`;
     confirm.returnValue = '';
     confirm.showModal();
   });
   confirm.addEventListener('close', () => {
-    if (confirm.returnValue === 'reset') options.reset(deck.selected);
+    if (confirm.returnValue !== 'reset') return;
+    resetting = true;
+    void options.reset(toReset).finally(() => (resetting = false));
   });
 
   function show(next: Deck, target: Os) {

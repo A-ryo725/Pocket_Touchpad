@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Shortcut } from './api';
+import type { Shortcut, TextButton } from './api';
 import { loadPage } from './dom';
 import { createShortcutEditor, type Named, type RecordOptions } from './editor';
 
@@ -475,6 +475,198 @@ describe('the dialog for the deck', () => {
         press('KeyA');
         expect(radio(opened).checked, JSON.stringify(initial)).toBe(true);
       }
+    });
+  });
+
+  describe('keys or a text', () => {
+    const radio = (name: string) =>
+      [...dialog().querySelectorAll('label')]
+        .find((label) => label.textContent!.trim() === name)!
+        .querySelector('input')!;
+    const field = () => $<HTMLTextAreaElement>('editor-text');
+    const nameField = () => $<HTMLInputElement>('editor-label');
+    const saveButton = () => $<HTMLButtonElement>('save');
+    const shown = (id: string) => !$(id).closest('[hidden]');
+    const type = (into: HTMLInputElement | HTMLTextAreaElement, value: string) => {
+      into.value = value;
+      into.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    /** As the deck asks. */
+    const asked = { takesText: true, modifiersAlone: true, asksHold: true };
+    const copy = { label: 'コピー', modifiers: [], key: 'KeyC', hold: false };
+    const greeting = { label: 'あいさつ', text: 'こんにちは' };
+
+    let written: ReturnType<typeof vi.fn<(saved: Named | TextButton) => void>>;
+
+    function openFor(initial: Named | TextButton | null = null, options: RecordOptions = asked) {
+      if (dialog().open) dialog().close();
+      held = [];
+      editor.record('ボタン', initial, written, options);
+    }
+
+    beforeEach(() => {
+      written = vi.fn<(saved: Named | TextButton) => void>();
+    });
+
+    it('offers the kind only where a text will do', () => {
+      openFor();
+      expect(shown('editor-kind-keys')).toBe(true);
+      const group = $('editor-kind-field');
+      expect(group.getAttribute('role')).toBe('radiogroup');
+      expect($(group.getAttribute('aria-labelledby')!).textContent).toBe('種類');
+      openFor(greeting);
+      dialog().close();
+      open();
+      expect(shown('editor-kind-keys')).toBe(false);
+      expect(shown('record')).toBe(true);
+      expect(shown('editor-text')).toBe(false);
+    });
+
+    it('opens a new button as keys and a text button as a text', () => {
+      openFor();
+      expect(radio('キー').checked).toBe(true);
+      expect(shown('editor-text')).toBe(false);
+      openFor(greeting);
+      expect(radio('文章').checked).toBe(true);
+      expect(field().value).toBe('こんにちは');
+      expect(nameField().value).toBe('あいさつ');
+      expect(shown('record')).toBe(false);
+      openFor(copy);
+      expect(radio('キー').checked).toBe(true);
+      expect(shown('record')).toBe(true);
+      expect(field().value).toBe('');
+    });
+
+    it('shows a field for the text instead of all that is about keys', () => {
+      openFor(copy);
+      const parts = ['record', 'editor-press', 'preset'];
+      radio('文章').click();
+      for (const id of parts) expect(shown(id), id).toBe(false);
+      expect(shown('editor-text')).toBe(true);
+      expect(document.activeElement).toBe(field());
+      radio('キー').click();
+      for (const id of parts) expect(shown(id), id).toBe(true);
+      expect(shown('editor-text')).toBe(false);
+    });
+
+    it('ends a recording and gives the pause hotkey back', () => {
+      openFor();
+      $('record').click();
+      expect(held).toEqual([true]);
+      radio('文章').click();
+      expect(held).toEqual([true, false]);
+      radio('キー').click();
+      expect(recorded()).toBe('クリックしてキーを押す');
+      // Also when the recorded key is still down.
+      $('record').click();
+      key('keydown', 'KeyL');
+      radio('文章').click();
+      expect(held).toEqual([true, false, true, false]);
+    });
+
+    it('keeps both while the dialog is open, and saves the chosen one', () => {
+      openFor(copy);
+      radio('文章').click();
+      type(field(), 'よろしく');
+      radio('キー').click();
+      expect(recorded()).toBe('C');
+      radio('文章').click();
+      expect(field().value).toBe('よろしく');
+      dialog().close('save');
+      expect(written).toHaveBeenLastCalledWith({ label: 'コピー', text: 'よろしく' });
+      openFor(greeting);
+      radio('キー').click();
+      $('record').click();
+      key('keydown', 'KeyA');
+      key('keyup', 'KeyA');
+      dialog().close('save');
+      expect(written).toHaveBeenLastCalledWith({
+        label: 'あいさつ',
+        modifiers: [],
+        key: 'KeyA',
+        hold: false,
+      });
+    });
+
+    it('leaves nothing for the next opening', () => {
+      openFor(copy);
+      radio('文章').click();
+      type(field(), 'よろしく');
+      openFor();
+      expect(radio('キー').checked).toBe(true);
+      expect(field().value).toBe('');
+      expect(recorded()).toBe('クリックしてキーを押す');
+      openFor(greeting);
+      radio('キー').click();
+      expect(recorded()).toBe('クリックしてキーを押す');
+      expect(saveButton().disabled).toBe(true);
+    });
+
+    it('will not save a text of spaces and line ends only', () => {
+      openFor(copy);
+      radio('文章').click();
+      expect(saveButton().disabled).toBe(true);
+      type(field(), ' \n\t　\n');
+      expect(saveButton().disabled).toBe(true);
+      dialog().close('save');
+      expect(written).not.toHaveBeenCalled();
+      openFor();
+      radio('文章').click();
+      type(field(), 'a');
+      expect(saveButton().disabled).toBe(false);
+      // What the keys allow has no say here, nor the text there.
+      radio('キー').click();
+      expect(saveButton().disabled).toBe(true);
+    });
+
+    it('holds 1000 characters and keeps them as typed', () => {
+      openFor();
+      radio('文章').click();
+      expect(field().maxLength).toBe(1000);
+      type(field(), '\n  一行目\n\n二行目  \n');
+      dialog().close('save');
+      expect(written.mock.lastCall![0]).toHaveProperty('text', '\n  一行目\n\n二行目  \n');
+    });
+
+    it('takes Enter in the field as a line end, and in the name as 保存', () => {
+      openFor(greeting);
+      const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+      field().dispatchEvent(enter);
+      expect(enter.defaultPrevented).toBe(false);
+      expect(dialog().open).toBe(true);
+      expect(field().closest('form')).not.toBeNull();
+      // Enter in a text input presses the first button that submits, unless it is disabled.
+      const submits = nameField().form!.querySelector('button:not([type="button"])');
+      expect(submits).toBe(saveButton());
+      expect(saveButton().disabled).toBe(false);
+      type(field(), ' ');
+      expect(saveButton().disabled).toBe(true);
+    });
+
+    it('names a text button after its first line that says something', () => {
+      for (const [text, label] of [
+        ['\n \n  お世話になっております。  \n二行目', 'お世話になっております。'],
+        // Characters, not the two halves some take in a JavaScript string.
+        ['𠮷'.repeat(25), '𠮷'.repeat(20)],
+        [`${'a'.repeat(19)} bcd`, 'a'.repeat(19)],
+      ]) {
+        openFor();
+        radio('文章').click();
+        type(field(), text!);
+        type(nameField(), '  ');
+        dialog().close('save');
+        expect(written.mock.lastCall![0]).toEqual({ label, text });
+      }
+    });
+
+    it('says what to mind, and reads it with the field', () => {
+      openFor(greeting);
+      const note = $(field().getAttribute('aria-describedby')!);
+      expect(note.textContent).toBe(
+        'コピーしてあったものは、この文章に置き換わります。パスワードは登録しないでください。',
+      );
+      expect(shown(note.id)).toBe(true);
+      expect(field().labels![0]!.textContent!.trim()).toBe('文章');
     });
   });
 

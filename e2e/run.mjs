@@ -1962,6 +1962,24 @@ async function main(browser, binary, host) {
     assert.deepEqual(hand.since(from), SPACE);
     await deck.context.close();
   });
+
+  // Last, as the row stays free.
+  await deckStep('with the bottom row free the buttons are no taller than before', async () => {
+    deck = await openPhone(await newContext(browser), hand.url);
+    await deck.status('');
+    await choose(2);
+    hand.tell('rows 3');
+    const keys = deck.page.locator('#deck-buttons button:visible');
+    await keys.nth(9).waitFor({ state: 'hidden', timeout: WAIT_MS });
+    const heights = await keys.evaluateAll((found) =>
+      found.map((key) => key.getBoundingClientRect().height),
+    );
+    assert.equal(heights.length, 9);
+    // What three rows had with 8px between them, from the 78px of four above.
+    const wanted = ((78 + 8) * 4) / 3 - 8;
+    assert.ok(Math.abs(heights[0] - wanted) <= 1, `${heights[0]}px tall, not ${wanted}`);
+    await deck.context.close();
+  });
 }
 
 const binary = buildServer();

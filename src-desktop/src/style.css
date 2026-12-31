@@ -169,7 +169,8 @@ small {
 
 button,
 select,
-input:not([type]) {
+input:not([type]),
+textarea {
   min-height: 32px;
   margin: 0;
   border: 1px solid var(--control-side);
@@ -283,7 +284,8 @@ option {
   color: var(--text);
 }
 
-input:not([type]) {
+input:not([type]),
+textarea {
   width: 100%;
   padding: 4px 10px;
   border-bottom-color: var(--strong);
@@ -294,6 +296,13 @@ input:not([type]) {
     background: var(--input-active);
     box-shadow: inset 0 -1px 0 var(--accent);
   }
+}
+
+textarea {
+  padding-block: 5px;
+  resize: none;
+  scrollbar-color: var(--scrollbar) transparent;
+  scrollbar-width: thin;
 }
 
 input[type='range'] {
@@ -1057,6 +1066,14 @@ kbd {
   }
 }
 
+/* One line of the text a button pastes, cut where the slot ends. */
+.first-line {
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .keys {
   display: flex;
   flex-wrap: wrap;
@@ -1268,13 +1285,17 @@ dialog {
   gap: 12px;
 }
 
-/*
- * Wide, so that the steps fit the smallest window. If they ever do not, they
- * scroll and the button stays, so that focusing it hides nothing above.
- */
+/* Wide, so that the steps fit the smallest window. */
 #diagnosis {
   width: min(560px, calc(100vw - 32px));
+}
 
+/*
+ * What does not fit scrolls above the buttons, which stay, so that focusing one
+ * hides nothing.
+ */
+#diagnosis,
+#editor {
   &[open] {
     display: flex;
     flex-direction: column;
@@ -1289,11 +1310,6 @@ dialog {
   & .content {
     overflow-y: auto;
     padding-block: 20px;
-
-    & > div {
-      display: grid;
-      gap: 12px;
-    }
   }
 
   & .actions {
@@ -1302,10 +1318,35 @@ dialog {
   }
 }
 
+#diagnosis .content > div {
+  display: grid;
+  gap: 12px;
+}
+
 /* One button, at the width each of two has. */
 #diagnosis .actions {
   grid-auto-columns: calc(50% - 4px);
   justify-content: end;
+}
+
+/* The parts of the dialog that come and go together. */
+.part {
+  display: grid;
+  gap: 16px;
+}
+
+/* The note belongs to the field above it. */
+#editor-text-part {
+  gap: 4px;
+}
+
+/* Lower in a low window, or the note under it would be out of sight. */
+#editor-text {
+  height: clamp(72px, 100vh - 390px, 112px);
+}
+
+#editor .content {
+  padding-block: 16px;
 }
 
 /* Kept open so the dialog does not move when a hint appears. */

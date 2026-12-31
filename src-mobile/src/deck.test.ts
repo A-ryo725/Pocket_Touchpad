@@ -70,15 +70,19 @@ beforeEach(() => {
   vi.stubGlobal('performance', { now: () => time });
   calls = [];
   shownAtCall = [];
-  deck = createDeck({
+  deck = newDeck();
+  deck.apply(config());
+});
+
+/** A deck that has heard nothing from the PC yet. */
+const newDeck = () =>
+  createDeck({
     button: (layout, slot, down) => {
       calls.push(`button ${layout} ${slot} ${down ? 'down' : 'up'}`);
       shownAtCall.push(shown()[0]!.textContent);
     },
     dial: (layout, role, steps) => calls.push(`dial ${layout} ${role} ${steps}`),
   });
-  deck.apply(config());
-});
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -198,8 +202,9 @@ describe('another layout chosen on the PC', () => {
   });
 
   it('is the one shown from the start', () => {
-    deck.apply(config({ layout: 2, layouts: layouts().reverse() }));
-    expect(shown()[0]!.textContent).toBe('元に戻す');
+    deck = newDeck();
+    deck.apply(config({ layout: 2 }));
+    expect([shown()[0]!.textContent, role()]).toEqual(['切り取り', '音量']);
   });
 
   it('keeps every button in the page', () => {

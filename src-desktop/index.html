@@ -416,25 +416,41 @@
             名前
             <input id="editor-label" maxlength="20" autocomplete="off" spellcheck="false" />
           </label>
-          <div class="field">
-            <span id="record-caption">キー</span>
-            <button type="button" id="record" aria-labelledby="record-caption record"></button>
-            <small id="record-hint" role="status"></small>
-          </div>
-          <div class="field" id="editor-hold-field" role="radiogroup" aria-labelledby="hold-caption">
-            <span id="hold-caption">動き</span>
+          <div class="field" id="editor-kind-field" role="radiogroup" aria-labelledby="kind-caption">
+            <span id="kind-caption">種類</span>
             <span class="choices">
-              <label><input type="radio" name="editor-hold" id="editor-press" />1回押す</label>
-              <label><input type="radio" name="editor-hold" id="editor-hold" />押している間</label>
+              <label><input type="radio" name="editor-kind" id="editor-kind-keys" />キー</label>
+              <label><input type="radio" name="editor-kind" id="editor-kind-text" />文章</label>
             </span>
           </div>
-          <label class="field" id="preset-field">
-            押せないキーは一覧から選ぶ
-            <span class="combo">
-              <select id="preset"></select>
-              <svg class="icon chevron" aria-hidden="true"><use href="#i-down" /></svg>
-            </span>
-          </label>
+          <div class="part" id="editor-keys">
+            <div class="field">
+              <span id="record-caption">キー</span>
+              <button type="button" id="record" aria-labelledby="record-caption record"></button>
+              <small id="record-hint" role="status"></small>
+            </div>
+            <div class="field" id="editor-hold-field" role="radiogroup" aria-labelledby="hold-caption">
+              <span id="hold-caption">動き</span>
+              <span class="choices">
+                <label><input type="radio" name="editor-hold" id="editor-press" />1回押す</label>
+                <label><input type="radio" name="editor-hold" id="editor-hold" />押している間</label>
+              </span>
+            </div>
+            <label class="field" id="preset-field">
+              押せないキーは一覧から選ぶ
+              <span class="combo">
+                <select id="preset"></select>
+                <svg class="icon chevron" aria-hidden="true"><use href="#i-down" /></svg>
+              </span>
+            </label>
+          </div>
+          <div class="part" id="editor-text-part">
+            <label class="field">
+              文章
+              <textarea id="editor-text" rows="5" maxlength="1000" spellcheck="false" aria-describedby="editor-text-note"></textarea>
+            </label>
+            <small id="editor-text-note">コピーしてあったものは、この文章に置き換わります。パスワードは登録しないでください。</small>
+          </div>
         </div>
         <div class="actions">
           <button value="save" id="save" class="primary">保存</button>

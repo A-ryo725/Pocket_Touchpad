@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Deck, DeckButton, DeckLayout, Role, Settings } from './api';
+import type { Deck, DeckButton, DeckLayout, Role, Settings, TextButton } from './api';
 import { createDeckSettings, swap } from './deck';
 import { loadPage } from './dom';
 import type { Named, RecordOptions } from './editor';
@@ -38,13 +38,15 @@ const deckOf = (): Deck => ({
 
 interface Recording {
   title: string;
-  initial: Named | null;
-  save: (saved: Named) => void;
+  initial: Named | TextButton | null;
+  save: (saved: Named | TextButton) => void;
   options?: RecordOptions;
 }
 
 let sent: Deck[];
 let resets: number[];
+/** The PC's answer to the last reset. */
+let answer: () => Promise<void>;
 let recorded: Recording[];
 let settings: ReturnType<typeof createDeckSettings>;
 
@@ -60,8 +62,14 @@ function start(deck = deckOf(), { echo = true } = {}) {
       sent.push(structuredClone(patch.deck!));
       if (echo) settings.show(patch.deck!, 'windows');
     },
-    reset: (index) => resets.push(index),
-    record: (title, initial, save, options) => recorded.push({ title, initial, save, options }),
+    reset(index) {
+      resets.push(index);
+      return new Promise<void>((done) => {
+        answer = async () => done();
+      });
+    },
+    record: (title, initial, save, options) =>
+      recorded.push({ title, initial, save: save as Recording['save'], options }),
   });
   settings.show(deck, 'windows');
 }
@@ -654,4 +662,121 @@ describe('初期状態に戻す', () => {
     ]);
     expect(buttons[1]!.hasAttribute('autofocus')).toBe(true);
   });
+});
+
+describe('a button of a text', () => {
+  const greeting: TextButton = { label: 'あいさつ', text: '\n \n  お世話になっております。\n二行目' };
+  const withText = () => {
+    const deck = deckOf();
+    deck.layouts[0]!.buttons[4] = { ...greeting };
+    return deck;
+  };
+
+  beforeEach(() => start(withText()));
+
+  it('shows its name and the first line that says something', () => {
+    const parts = [...slot(4).children].map((part) => part.textContent);
+    expect(parts).toEqual(['あいさつ', 'お世話になっております。']);
+    expect(slot(4).querySelector('kbd')).toBeNull();
+    expect(slot(4).getAttribute('aria-label')).toBe('ボタン5：あいさつ、文章を貼り付け');
+    expect(slot(4).classList.contains('free')).toBe(false);
+  });
+
+  it('is edited in the dialog, which takes a text for any button', () => {
+    slot(4).click();
+    const { initial, options } = recorded[0]!;
+    expect(initial).toEqual(greeting);
+    expect(options).toMatchObject({ takesText: true, modifiersAlone: true, asksHold: true });
+    slot(0).click();
+    expect(recorded[1]!.options).toMatchObject({ takesText: true });
+    slot(2).click();
+    recorded[2]!.save({ label: 'a', text: 'b' });
+    expect(last().layouts[0]!.buttons[2]).toEqual({ label: 'a', text: 'b' });
+    recorded[0]!.save({ label: '手', modifiers: [], key: 'Space', hold: true });
+    expect(last().layouts[0]!.buttons[4]).toEqual({
+      label: '手',
+      modifiers: [],
+      key: 'Space',
+      hold: true,
+    });
+  });
+
+  it('is swapped and emptied as any other', () => {
+    press(slot(4), 'ArrowRight', { ctrlKey: true });
+    expect(last().layouts[0]!.buttons[5]).toEqual(greeting);
+    expect(slot(5).getAttribute('aria-label')).toBe('ボタン6：あいさつ、文章を貼り付け');
+    slot(5).click();
+    recorded[0]!.options!.clear!();
+    expect(last().layouts[0]!.buttons[5]).toBeNull();
+    expect(slot(5).getAttribute('aria-label')).toBe('ボタン6：空き');
+  });
+
+  it('goes with 初期状態に戻す', () => {
+    $('deck-reset').click();
+    $<HTMLDialogElement>('confirm-layout').close('reset');
+    expect(resets).toEqual([0]);
+    settings.show(deckOf(), 'windows');
+    expect(slot(4).getAttribute('aria-label')).toBe('ボタン5：b5、Ctrl + F5');
+  });
+
+  it('is not what the dial asks for', () => {
+    $('deck-dial-button').click();
+    $('deck-roles').querySelector<HTMLButtonElement>('li:nth-child(2) .turns button')!.click();
+    expect(recorded[0]!.options).not.toHaveProperty('takesText');
+  });
+});
+
+/** `selected` can move back under a dialog, when saving the choice of a tab fails. */
+describe('a dialog opened for a layout', () => {
+  const moved = () => ({ ...deckOf(), selected: 1 });
+
+  it('saves and empties the button of that layout', () => {
+    slot(0).click();
+    settings.show(moved(), 'windows');
+    recorded[0]!.save({ label: 'a', modifiers: [], key: 'KeyA', hold: false });
+    expect(last().selected).toBe(1);
+    expect(labels(0)[0]).toBe('a');
+    expect(labels(1)[0]).toBe('b1');
+    settings.show(deckOf(), 'windows');
+    slot(1).click();
+    settings.show(moved(), 'windows');
+    recorded[1]!.options!.clear!();
+    expect(labels(0)[1]).toBeNull();
+    expect(labels(1)[1]).toBe('b2');
+  });
+
+  it('saves the key of the dial of that layout', () => {
+    $('deck-dial-button').click();
+    $('deck-roles').querySelectorAll<HTMLButtonElement>('li')[1]!.querySelector<HTMLButtonElement>(
+      '.turns button',
+    )!.click();
+    const newer = moved();
+    newer.layouts[1]!.dial = [{ label: 'z', type: 'zoom' }];
+    settings.show(newer, 'windows');
+    recorded[0]!.save({ label: '', modifiers: [], key: 'KeyA' });
+    expect(last().layouts[0]!.dial[1]).toMatchObject({ right: { modifiers: [], key: 'KeyA' } });
+    expect(last().layouts[1]!.dial).toEqual([{ label: 'z', type: 'zoom' }]);
+  });
+
+  it('resets that layout', () => {
+    $('deck-reset').click();
+    settings.show(moved(), 'windows');
+    $<HTMLDialogElement>('confirm-layout').close('reset');
+    expect(resets).toEqual([0]);
+  });
+});
+
+it('sends nothing made of the old layouts while a reset is unanswered', async () => {
+  $('deck-reset').click();
+  $<HTMLDialogElement>('confirm-layout').close('reset');
+  tabs()[1]!.click();
+  type(nameField(), 'CL');
+  commit(nameField());
+  press(slot(0), 'ArrowRight', { ctrlKey: true });
+  expect(sent).toEqual([]);
+  expect(tabs()[0]!.getAttribute('aria-selected')).toBe('true');
+  await answer();
+  await Promise.resolve();
+  tabs()[1]!.click();
+  expect(sent).toHaveLength(1);
 });
