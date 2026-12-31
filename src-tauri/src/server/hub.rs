@@ -300,10 +300,12 @@ fn paste_in_turn(
             if clipboard.set_text(&text).is_ok() {
                 break true;
             }
+            thread::sleep(timing.paste_retry);
+            // Past the time nothing is pasted, so one more attempt would only
+            // replace what has been copied.
             if Instant::now() >= deadline {
                 break false;
             }
-            thread::sleep(timing.paste_retry);
         };
         // Without the text in it, the keys would paste what was copied before.
         if !copied {
@@ -1263,11 +1265,16 @@ mod tests {
 
     /// A left-hand device whose clipboard is waited for as long as `patience`.
     fn pasting_hub(patience: Duration, gap: Duration) -> (Arc<Hub>, Arc<Board>) {
+        retrying_hub(Duration::from_millis(1), patience, gap)
+    }
+
+    /// The same, trying a clipboard in use again only after `retry`.
+    fn retrying_hub(retry: Duration, patience: Duration, gap: Duration) -> (Arc<Hub>, Arc<Board>) {
         let recorder = Recorder::default();
         let settings = pasting_deck();
         let engine = InputEngine::new(Box::new(recorder.clone()), &settings);
         let timing = Timing {
-            paste_retry: Duration::from_millis(1),
+            paste_retry: retry,
             paste_patience: patience,
             paste_gap: gap,
             ..Timing::default()
@@ -1351,6 +1358,21 @@ mod tests {
         // The next one, which is in time, comes after it.
         press(&hub, &claim, 1);
         expect(&board, &[vec![Did::Copy("1".into())], pasted("2")].concat());
+    }
+
+    #[test]
+    fn no_attempt_is_made_once_the_time_is_up() {
+        // The wait before the second attempt is longer than the whole time.
+        let patience = Duration::from_millis(200);
+        let (hub, board) = retrying_hub(patience * 2, patience, Duration::ZERO);
+        board.busy.store(1, Ordering::SeqCst);
+        let claim = connect(&hub);
+        press(&hub, &claim, 0);
+        press(&hub, &claim, 1);
+        // An attempt for the first would replace what had been copied, and
+        // paste nothing.
+        expect(&board, &pasted("2"));
+        assert_eq!(board.tried(), 2);
     }
 
     #[test]
