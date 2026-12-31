@@ -11,8 +11,9 @@
 //! `layout 1` to `layout 3` what the choice of a layout of the deck does.
 //! `rows 3` leaves the bottom row of that layout free.
 //! `images` puts an image on buttons 1, 2 and 10 (held) and on the first role of
-//! the layout chosen, and on shortcuts 1 and 2; `images lost` removes their files. A `screen` or `images` command is
-//! followed by the line `set ...` once it is in.
+//! the layout chosen, and on shortcuts 1 and 2; `images lost` removes their
+//! files. A `screen` or `images` command is followed by the line `set ...` once
+//! it is in.
 //!
 //! `--monitor` is the second monitor that shows the same as the main screen, and
 //! `--extend` the one that widens the desktop: of a pretend PC with a 1920x1080
