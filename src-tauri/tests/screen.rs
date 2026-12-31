@@ -141,7 +141,7 @@ async fn start() -> Server {
     hub.set_screen_source(camera.source());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    tokio::spawn(server::serve(listener, hub.clone()));
+    tokio::spawn(server::serve(listener, hub.clone(), Arc::default()));
     Server {
         hub,
         addr,

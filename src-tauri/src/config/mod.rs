@@ -1,6 +1,7 @@
 mod deck;
 mod gestures;
 mod hotkey;
+mod images;
 mod shortcuts;
 
 use std::collections::HashSet;
@@ -17,6 +18,7 @@ use serde_json::Value;
 pub use deck::{Deck, DeckButton, DeckLayout, Press, Role, Turn, LAYOUTS, MAX_ROLES, SLOTS};
 pub use gestures::{Action, Gestures};
 pub use hotkey::{Hotkey, KeyCombo};
+pub use images::{mime as image_mime, ImageId, ImageStore};
 pub use shortcuts::{default_shortcuts, Shortcut};
 
 use crate::input::{Key, TargetOs};
@@ -173,6 +175,7 @@ impl Settings {
                 shortcut.id = spare.next().expect("spare shortcut id");
             }
             tidy_label(&mut shortcut.label, shortcut.key);
+            shortcut.hide_name &= shortcut.image.is_some();
         }
         for action in self.gestures.actions_mut() {
             if let Action::Shortcut { label, key, .. } = action {
@@ -182,6 +185,17 @@ impl Settings {
         self.deck = self.deck.sanitized();
         self.open_hotkey = self.open_hotkey.sanitized();
         self
+    }
+
+    /// The images in use, which are not to be removed.
+    pub fn images(&self) -> impl Iterator<Item = ImageId> + '_ {
+        let shortcuts = self.shortcuts.iter().filter_map(|s| s.image);
+        let deck = self.deck.layouts.iter().flat_map(|layout| {
+            let roles = layout.dial.iter().filter_map(|role| role.image);
+            let buttons = layout.buttons.iter().flatten().filter_map(|b| b.image);
+            roles.chain(buttons)
+        });
+        shortcuts.chain(deck)
     }
 
     /// Whether the tablet is to be a monitor of its own.
@@ -229,6 +243,8 @@ impl Settings {
                 .map(|s| ClientShortcut {
                     id: s.id,
                     label: &s.label,
+                    image: s.image,
+                    hide_name: s.hide_name,
                 })
                 .collect(),
             layouts: self.deck.layouts.each_ref().map(ClientLayout::from),
@@ -306,29 +322,54 @@ struct ClientConfig<'a> {
 struct ClientShortcut<'a> {
     id: u16,
     label: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    image: Option<ImageId>,
+    #[serde(rename = "hideName", skip_serializing_if = "std::ops::Not::not")]
+    hide_name: bool,
 }
 
-/// A layout as the phone shows it: names only, the keys stay on the PC.
+/// A layout as the phone shows it: names and images only, the keys stay on the
+/// PC.
 #[derive(Serialize)]
 struct ClientLayout<'a> {
-    dial: Vec<&'a str>,
+    dial: Vec<ClientRole<'a>>,
     buttons: [Option<ClientButton<'a>>; SLOTS],
+}
+
+#[derive(Serialize)]
+struct ClientRole<'a> {
+    label: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    image: Option<ImageId>,
 }
 
 #[derive(Serialize)]
 struct ClientButton<'a> {
     label: &'a str,
     hold: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    image: Option<ImageId>,
+    #[serde(rename = "hideName", skip_serializing_if = "std::ops::Not::not")]
+    hide_name: bool,
 }
 
 impl<'a> From<&'a DeckLayout> for ClientLayout<'a> {
     fn from(layout: &'a DeckLayout) -> Self {
         Self {
-            dial: layout.dial.iter().map(|role| role.label.as_str()).collect(),
+            dial: layout
+                .dial
+                .iter()
+                .map(|role| ClientRole {
+                    label: &role.label,
+                    image: role.image,
+                })
+                .collect(),
             buttons: layout.buttons.each_ref().map(|button| {
                 button.as_ref().map(|button| ClientButton {
                     label: &button.label,
                     hold: matches!(button.press, Press::Keys { hold: true, .. }),
+                    image: button.image,
+                    hide_name: button.hide_name,
                 })
             }),
         }
@@ -390,6 +431,32 @@ impl SettingsStore {
             },
             settings,
         )
+    }
+
+    /// What removes the images that `settings`, as loaded, and the `.bak` file
+    /// have no use for. None if the settings could not be read, as their images
+    /// are then not known. It blocks, so it is to be run apart from the start.
+    pub fn image_cleanup(
+        &self,
+        settings: &Settings,
+    ) -> Option<impl FnOnce(&ImageStore) + Send + 'static> {
+        if self.load_problem.is_some() {
+            return None;
+        }
+        let used: HashSet<ImageId> = settings.images().collect();
+        let backup = with_suffix(&self.path, ".bak");
+        Some(move |images: &ImageStore| {
+            let backup = match fs::read(backup) {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+                Err(_) => return,
+            };
+            // It was set aside as it could not be parsed, so it is searched.
+            images.clean(|id| {
+                let name = id.to_string();
+                used.contains(id) || backup.windows(name.len()).any(|at| at == name.as_bytes())
+            });
+        })
     }
 
     /// Replaces the file in one step, so a crash cannot leave half of it.
@@ -489,11 +556,14 @@ mod tests {
         first.name = "下書き".into();
         first.dial[0] = Role {
             label: "横".into(),
+            image: None,
             turn: Turn::ScrollSideways,
         };
         first.buttons[0] = None;
         second.buttons[3] = Some(DeckButton {
             label: "全選択".into(),
+            image: None,
+            hide_name: false,
             press: Press::Keys {
                 modifiers: vec![Modifier::Primary],
                 key: Key::KeyA,
@@ -502,6 +572,8 @@ mod tests {
         });
         second.buttons[5] = Some(DeckButton {
             label: "あいさつ".into(),
+            image: None,
+            hide_name: false,
             press: Press::Text {
                 text: "お世話になっております。\n".into(),
             },
@@ -533,6 +605,8 @@ mod tests {
             label: label.into(),
             modifiers: vec![Modifier::Primary],
             key,
+            image: None,
+            hide_name: false,
         }
     }
 
@@ -1107,6 +1181,8 @@ mod tests {
         settings.deck.layouts[1].buttons[4] = None;
         settings.deck.layouts[0].buttons[7] = Some(DeckButton {
             label: "あいさつ".into(),
+            image: None,
+            hide_name: false,
             press: Press::Text {
                 text: "ひみつの文章".into(),
             },
@@ -1120,10 +1196,16 @@ mod tests {
 
         let sent: Value = serde_json::from_str(&text).unwrap();
         let button = |label: &str, hold: bool| json!({"label": label, "hold": hold});
+        let role = |label: &str| json!({"label": label});
         assert_eq!(
             sent["layouts"][0],
             json!({
-                "dial": ["ズーム", "ブラシサイズ", "元に戻す／やり直す", "スクロール"],
+                "dial": [
+                    role("ズーム"),
+                    role("ブラシサイズ"),
+                    role("元に戻す／やり直す"),
+                    role("スクロール"),
+                ],
                 "buttons": [
                     button("元に戻す", false),
                     button("やり直す", false),
@@ -1318,6 +1400,248 @@ mod tests {
         };
         assert_eq!(SettingsStore::load(&path).1, expected);
         assert_eq!(dir.files(), ["settings.json"]);
+    }
+
+    fn image(digit: char) -> Option<ImageId> {
+        ImageId::parse(&digit.to_string().repeat(32))
+    }
+
+    /// `changed()` with an image on every kind of thing that can have one.
+    fn pictured() -> Settings {
+        let mut settings = changed();
+        settings.shortcuts[0].image = image('1');
+        settings.shortcuts[0].hide_name = true;
+        let [first, second, third] = &mut settings.deck.layouts;
+        first.dial[0].image = image('2');
+        let keys = second.buttons[3].as_mut().unwrap();
+        (keys.image, keys.hide_name) = (image('3'), true);
+        second.buttons[5].as_mut().unwrap().image = image('4');
+        third.buttons[0].as_mut().unwrap().image = image('5');
+        settings
+    }
+
+    #[test]
+    fn images_are_saved_and_read_again() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        let (mut store, _) = SettingsStore::load(&path);
+        store.save(&pictured()).unwrap();
+        assert_eq!(SettingsStore::load(&path).1, pictured());
+
+        let file: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            file["shortcuts"][0],
+            json!({
+                "id": 3, "label": "閉じる", "modifiers": ["primary"], "key": "KeyW",
+                "image": "1".repeat(32), "hideName": true,
+            })
+        );
+        let layouts = &file["deck"]["layouts"];
+        assert_eq!(
+            layouts[0]["dial"][0],
+            json!({"label": "横", "type": "scrollSideways", "image": "2".repeat(32)})
+        );
+        assert_eq!(
+            layouts[1]["buttons"][3],
+            json!({
+                "label": "全選択", "modifiers": ["primary"], "key": "KeyA", "hold": true,
+                "image": "3".repeat(32), "hideName": true,
+            })
+        );
+        // A text button, with its name shown.
+        assert_eq!(
+            layouts[1]["buttons"][5],
+            json!({
+                "label": "あいさつ", "text": "お世話になっております。\n",
+                "image": "4".repeat(32),
+            })
+        );
+    }
+
+    #[test]
+    fn without_an_image_nothing_about_one_is_written() {
+        let settings = changed();
+        for text in [
+            serde_json::to_string(&settings).unwrap(),
+            settings.client_config_json(false, 1.6),
+        ] {
+            assert!(!text.contains("\"image\""), "{text}");
+            assert!(!text.contains("\"hideName\""), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_broken_image_costs_only_the_image() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        for broken in [
+            json!("x"),
+            json!(5),
+            json!(null),
+            json!([]),
+            json!("A".repeat(32)),
+        ] {
+            let mut file = serde_json::to_value(pictured()).unwrap();
+            file["shortcuts"][0]["image"] = broken.clone();
+            let layouts = &mut file["deck"]["layouts"];
+            layouts[0]["dial"][0]["image"] = broken.clone();
+            layouts[1]["buttons"][3]["image"] = broken.clone();
+            layouts[1]["buttons"][5]["image"] = broken.clone();
+            fs::write(&path, file.to_string()).unwrap();
+
+            // Without their images, their names are shown again.
+            let mut expected = pictured();
+            expected.shortcuts[0].image = None;
+            expected.shortcuts[0].hide_name = false;
+            let [first, second, _] = &mut expected.deck.layouts;
+            first.dial[0].image = None;
+            let keys = second.buttons[3].as_mut().unwrap();
+            (keys.image, keys.hide_name) = (None, false);
+            second.buttons[5].as_mut().unwrap().image = None;
+            assert_eq!(SettingsStore::load(&path).1, expected, "{broken}");
+            assert_eq!(dir.files(), ["settings.json"], "the file was set aside");
+        }
+    }
+
+    #[test]
+    fn a_broken_hide_name_costs_only_itself() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        let mut file = serde_json::to_value(pictured()).unwrap();
+        file["shortcuts"][0]["hideName"] = json!("yes");
+        file["deck"]["layouts"][1]["buttons"][3]["hideName"] = json!(1);
+        fs::write(&path, file.to_string()).unwrap();
+        let mut expected = pictured();
+        expected.shortcuts[0].hide_name = false;
+        expected.deck.layouts[1].buttons[3]
+            .as_mut()
+            .unwrap()
+            .hide_name = false;
+        assert_eq!(SettingsStore::load(&path).1, expected);
+        assert_eq!(dir.files(), ["settings.json"], "the file was set aside");
+    }
+
+    #[test]
+    fn a_name_is_not_hidden_behind_no_image() {
+        let mut settings = changed();
+        settings.shortcuts[0].hide_name = true;
+        settings.deck.layouts[1].buttons[3]
+            .as_mut()
+            .unwrap()
+            .hide_name = true;
+        settings.deck.layouts[1].buttons[5]
+            .as_mut()
+            .unwrap()
+            .hide_name = true;
+        assert_eq!(settings.sanitized(), changed());
+    }
+
+    #[test]
+    fn every_image_in_use_is_listed() {
+        let mut listed: Vec<_> = pictured().images().map(|id| id.to_string()).collect();
+        listed.sort();
+        assert_eq!(
+            listed,
+            ['1', '2', '3', '4', '5'].map(|d| d.to_string().repeat(32))
+        );
+        assert_eq!(changed().images().count(), 0);
+    }
+
+    #[test]
+    fn the_phone_is_told_which_images_to_show() {
+        let text = pictured().client_config_json(false, 1.6);
+        let sent: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            sent["shortcuts"],
+            json!([{"id": 3, "label": "閉じる", "image": "1".repeat(32), "hideName": true}])
+        );
+        let layouts = &sent["layouts"];
+        assert_eq!(
+            layouts[0]["dial"][0],
+            json!({"label": "横", "image": "2".repeat(32)})
+        );
+        assert_eq!(layouts[0]["dial"][1], json!({"label": "ブラシサイズ"}));
+        assert_eq!(
+            layouts[1]["buttons"][3],
+            json!({"label": "全選択", "hold": true, "image": "3".repeat(32), "hideName": true})
+        );
+        assert_eq!(
+            layouts[1]["buttons"][5],
+            json!({"label": "あいさつ", "hold": false, "image": "4".repeat(32)})
+        );
+    }
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nimage";
+
+    /// Images left by an earlier run.
+    fn kept_images<const N: usize>(dir: &TempDir) -> [ImageId; N] {
+        std::array::from_fn(|_| ImageStore::new(dir.0.join("images")).add(PNG).unwrap())
+    }
+
+    /// The start of the app: what it loads, and what it then removes.
+    fn start(dir: &TempDir) {
+        let (store, settings) = SettingsStore::load(dir.0.join("settings.json"));
+        if let Some(cleanup) = store.image_cleanup(&settings) {
+            cleanup(&ImageStore::new(dir.0.join("images")));
+        }
+    }
+
+    fn there(dir: &TempDir, id: ImageId) -> bool {
+        dir.0.join("images").join(id.to_string()).is_file()
+    }
+
+    #[test]
+    fn a_start_removes_the_images_nothing_uses() {
+        let dir = TempDir::new();
+        let [used, backed_up, unused] = kept_images(&dir);
+        let mut settings = changed();
+        settings.deck.layouts[0].dial[0].image = Some(used);
+        let (mut store, _) = SettingsStore::load(dir.0.join("settings.json"));
+        store.save(&settings).unwrap();
+        // Not even JSON, as what is set aside is.
+        let backup = format!("{{\"image\": \"{backed_up}\", oops");
+        fs::write(dir.0.join("settings.json.bak"), backup).unwrap();
+        let memo = dir.0.join("images").join("memo.txt");
+        fs::write(&memo, "x").unwrap();
+
+        start(&dir);
+        assert!(there(&dir, used));
+        assert!(there(&dir, backed_up));
+        assert!(!there(&dir, unused));
+        assert!(memo.is_file());
+    }
+
+    #[test]
+    fn a_start_that_could_not_read_the_settings_removes_no_image() {
+        for broken in ["{oops", ""] {
+            let dir = TempDir::new();
+            let [first, second] = kept_images(&dir);
+            let path = dir.0.join("settings.json");
+            if broken.is_empty() {
+                // Reading a directory fails with something other than NotFound.
+                fs::create_dir_all(&path).unwrap();
+            } else {
+                fs::write(&path, broken).unwrap();
+            }
+            start(&dir);
+            assert!(there(&dir, first) && there(&dir, second), "{broken:?}");
+        }
+    }
+
+    #[test]
+    fn a_start_that_cannot_read_the_backup_removes_no_image() {
+        let dir = TempDir::new();
+        let [id] = kept_images(&dir);
+        fs::create_dir_all(dir.0.join("settings.json.bak")).unwrap();
+        start(&dir);
+        assert!(there(&dir, id));
+    }
+
+    #[test]
+    fn a_start_without_images_or_a_file_does_nothing() {
+        let dir = TempDir::new();
+        start(&dir);
+        assert!(dir.files().is_empty());
     }
 
     /// Makes `.bak` impossible to write, so no backup can succeed.

@@ -139,7 +139,7 @@ async fn start_with(timing: Timing) -> Server {
     let hub = Hub::with_timing(engine, settings, timing);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    tokio::spawn(server::serve(listener, hub.clone()));
+    tokio::spawn(server::serve(listener, hub.clone(), Arc::default()));
     Server {
         hub,
         addr,

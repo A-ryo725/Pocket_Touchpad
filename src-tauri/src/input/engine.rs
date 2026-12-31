@@ -1046,12 +1046,16 @@ mod tests {
                     label: "t".into(),
                     modifiers: vec![Modifier::Ctrl, Modifier::Shift],
                     key: Key::KeyT,
+                    image: None,
+                    hide_name: false,
                 },
                 Shortcut {
                     id: 8,
                     label: "c".into(),
                     modifiers: vec![Modifier::Primary, Modifier::Primary],
                     key: Key::KeyC,
+                    image: None,
+                    hide_name: false,
                 },
             ],
             ..Settings::default()
@@ -2664,6 +2668,8 @@ mod tests {
         let button = |modifiers: &[Modifier], key, hold| {
             Some(DeckButton {
                 label: "b".into(),
+                image: None,
+                hide_name: false,
                 press: Press::Keys {
                     modifiers: modifiers.to_vec(),
                     key,
@@ -2673,10 +2679,13 @@ mod tests {
         };
         let text = Some(DeckButton {
             label: "t".into(),
+            image: None,
+            hide_name: false,
             press: Press::Text { text: TEXT.into() },
         });
         let role = |turn| Role {
             label: "r".into(),
+            image: None,
             turn,
         };
         let combo = |key| KeyCombo {

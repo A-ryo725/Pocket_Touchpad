@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use super::images::{read_hide_name, read_image, ImageId};
 use crate::input::{Key, Modifier, TargetOs};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -8,6 +9,20 @@ pub struct Shortcut {
     pub label: String,
     pub modifiers: Vec<Modifier>,
     pub key: Key,
+    #[serde(
+        default,
+        deserialize_with = "read_image",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub image: Option<ImageId>,
+    /// The phone shows the image alone.
+    #[serde(
+        rename = "hideName",
+        default,
+        deserialize_with = "read_hide_name",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub hide_name: bool,
 }
 
 pub fn default_shortcuts(os: TargetOs) -> Vec<Shortcut> {
@@ -45,6 +60,8 @@ pub fn default_shortcuts(os: TargetOs) -> Vec<Shortcut> {
             label: label.to_string(),
             modifiers: modifiers.to_vec(),
             key,
+            image: None,
+            hide_name: false,
         })
         .collect()
 }

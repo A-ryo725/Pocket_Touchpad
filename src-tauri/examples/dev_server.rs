@@ -9,8 +9,11 @@
 //! `screen on` or `screen off` what the switch for showing the screen does,
 //! `mode pen`, `mode monitor` or `mode deck` what the choice of use does, and
 //! `layout 1` to `layout 3` what the choice of a layout of the deck does.
-//! `rows 3` leaves the bottom row of that layout free. A
-//! `screen` command is followed by the line `set screen ...` once it is in.
+//! `rows 3` leaves the bottom row of that layout free.
+//! `images` puts an image on buttons 1 (with its name), 2 and 10 (held) and on
+//! the first role of the layout chosen, and on shortcuts 1 (with its name) and
+//! 2; `images lost` removes their files. A `screen` or `images` command is
+//! followed by the line `set ...` once it is in.
 //!
 //! `--monitor` is the second monitor that shows the same as the main screen, and
 //! `--extend` the one that widens the desktop: of a pretend PC with a 1920x1080
@@ -26,7 +29,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use pocketpad_lib::config::{
-    BarPosition, DeckButton, Mode, MonitorKind, PalmRejection, Press, Settings,
+    BarPosition, DeckButton, ImageId, ImageStore, Mode, MonitorKind, PalmRejection, Press, Settings,
 };
 use pocketpad_lib::display::{nearest, place, Area, Layout, Look, Monitors, Shown, Size, SIZES};
 use pocketpad_lib::input::{
@@ -222,6 +225,32 @@ impl Monitors for Desk {
     fn watch(&mut self, _: Box<dyn Fn() + Send>) {}
 }
 
+/// Each place gets an image of its own, so that it shows which were asked for.
+fn add_images(settings: &mut Settings, images: &ImageStore) -> io::Result<()> {
+    let add = || -> io::Result<Option<ImageId>> {
+        images.add(include_bytes!("../icons/icon.png")).map(Some)
+    };
+    let layout = &mut settings.deck.layouts[usize::from(settings.deck.selected)];
+    for (slot, hide_name) in [(0, false), (1, true), (9, true)] {
+        let Some(button) = &mut layout.buttons[slot] else {
+            continue;
+        };
+        (button.image, button.hide_name) = (add()?, hide_name);
+        if slot == 9 {
+            if let Press::Keys { hold, .. } = &mut button.press {
+                *hold = true;
+            }
+        }
+    }
+    if let Some(role) = layout.dial.first_mut() {
+        role.image = add()?;
+    }
+    for (shortcut, hide_name) in settings.shortcuts.iter_mut().zip([false, true]) {
+        (shortcut.image, shortcut.hide_name) = (add()?, hide_name);
+    }
+    Ok(())
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut settings = Settings::default();
@@ -241,6 +270,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 settings.mode = Mode::Deck;
                 settings.deck.layouts[2].buttons[11] = Some(DeckButton {
                     label: "あいさつ".into(),
+                    image: None,
+                    hide_name: false,
                     press: Press::Text {
                         text: "お世話になっております。\nよろしくお願いします。".into(),
                     },
@@ -286,8 +317,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let address = std::net::SocketAddr::new(host, listener.local_addr()?.port());
     line(format_args!("URL http://{address}/?t={}", hub.token()));
+    // Left to the system's temporary folder: this is only stopped by a kill.
+    let folder = std::env::temp_dir().join(format!("pocketpad-dev-images-{}", std::process::id()));
+    let images = Arc::new(ImageStore::new(&folder));
     // A thread of its own, as reading a line blocks.
     let control = hub.clone();
+    let kept = images.clone();
     thread::spawn(move || {
         for command in io::stdin().lock().lines().map_while(Result::ok) {
             match command.as_str() {
@@ -320,10 +355,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     settings.deck.layouts[at].buttons[9..].fill(None);
                     control.update_settings(settings);
                 }
+                "images" => {
+                    let mut settings = control.settings();
+                    match add_images(&mut settings, &kept) {
+                        Ok(()) => control.update_settings(settings),
+                        Err(error) => eprintln!("images: {error}"),
+                    }
+                    line(format_args!("set {command}"));
+                }
+                "images lost" => {
+                    // The settings keep their numbers.
+                    if let Err(error) = std::fs::remove_dir_all(&folder) {
+                        eprintln!("images lost: {error}");
+                    }
+                    line(format_args!("set {command}"));
+                }
                 _ => eprintln!("unknown command: {command}"),
             }
         }
     });
-    server::serve(listener, hub).await?;
+    server::serve(listener, hub, images).await?;
     Ok(())
 }

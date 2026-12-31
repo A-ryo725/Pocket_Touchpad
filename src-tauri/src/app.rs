@@ -15,7 +15,9 @@ use std::error::Error;
 use std::sync::{Arc, Mutex, TryLockError};
 use std::time::Duration;
 
+use serde::Deserialize;
 use tauri::async_runtime::{block_on, spawn, spawn_blocking};
+use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::PageLoadEvent;
@@ -35,7 +37,7 @@ use self::controller::{Controller, PlatformInstaller};
 use self::hotkey::PluginHotkeys;
 use self::saver::Saver;
 use self::view::{AppState, License};
-use crate::config::{Hotkey, Settings, SettingsStore};
+use crate::config::{Hotkey, ImageId, ImageStore, Settings, SettingsStore};
 use crate::display::platform_monitors;
 use crate::input::{platform_backend, InputEngine};
 use crate::network::candidates;
@@ -54,6 +56,7 @@ const EMIT_INTERVAL: Duration = Duration::from_millis(500);
 
 struct App {
     controller: Controller,
+    images: Arc<ImageStore>,
     /// Something the window shows has changed.
     changed: Notify,
     autohide: Mutex<AutoHide>,
@@ -139,6 +142,37 @@ async fn install_display(app: AppHandle) -> Result<AppState, String> {
 #[tauri::command]
 async fn remove_display(app: AppHandle) -> Result<AppState, String> {
     change_display(app, Controller::remove_display).await
+}
+
+/// The body of `add_image`: the image itself, which arrives as a list of
+/// numbers where the window cannot use the custom protocol.
+fn sent_image(body: &InvokeBody) -> Option<Vec<u8>> {
+    match body {
+        InvokeBody::Raw(bytes) => Some(bytes.clone()),
+        InvokeBody::Json(list) => Vec::deserialize(list).ok(),
+    }
+}
+
+/// Keeps an image the window has shrunk, and gives its number. The window has
+/// its own words for a failure.
+#[tauri::command]
+async fn add_image(app: AppHandle, request: Request<'_>) -> Result<ImageId, ()> {
+    let images = app.state::<Arc<App>>().images.clone();
+    let bytes = sent_image(request.body()).ok_or(())?;
+    match spawn_blocking(move || images.add(&bytes)).await {
+        Ok(Ok(id)) => Ok(id),
+        _ => Err(()),
+    }
+}
+
+/// An image as it is kept, for the window to show.
+#[tauri::command]
+async fn get_image(app: AppHandle, id: ImageId) -> Result<Response, ()> {
+    let images = app.state::<Arc<App>>().images.clone();
+    match spawn_blocking(move || images.read(&id)).await {
+        Ok(Ok(bytes)) => Ok(Response::new(bytes)),
+        _ => Err(()),
+    }
 }
 
 #[tauri::command]
@@ -274,7 +308,9 @@ pub fn run() {
             auto_hide,
             install_display,
             remove_display,
-            licenses
+            licenses,
+            add_image,
+            get_image
         ])
         .setup(move |app| {
             // A returned error would only make Tauri panic, with nothing shown.
@@ -339,12 +375,17 @@ fn failure_message(what: &str, error: &(dyn Error + 'static)) -> Option<String> 
 }
 
 fn start(app: &tauri::App, launch: Opening) -> Result<(), Box<dyn Error>> {
-    let (store, settings) = match app.path().app_config_dir() {
+    let (store, settings, images) = match app.path().app_config_dir() {
         Ok(dir) => {
             let (store, settings) = SettingsStore::load(dir.join("settings.json"));
-            (Some(store), settings)
+            let images = Arc::new(ImageStore::new(dir.join("images")));
+            if let Some(cleanup) = store.image_cleanup(&settings) {
+                let images = images.clone();
+                spawn_blocking(move || cleanup(&images));
+            }
+            (Some(store), settings, images)
         }
-        Err(_) => (None, Settings::default()),
+        Err(_) => (None, Settings::default(), Arc::default()),
     };
     let engine = InputEngine::new(platform_backend(), &settings);
     let hub = Hub::new(engine, settings);
@@ -371,6 +412,7 @@ fn start(app: &tauri::App, launch: Opening) -> Result<(), Box<dyn Error>> {
             startup,
             Box::new(PlatformInstaller),
         ),
+        images: images.clone(),
         changed: Notify::new(),
         autohide: Mutex::default(),
     });
@@ -404,7 +446,7 @@ fn start(app: &tauri::App, launch: Opening) -> Result<(), Box<dyn Error>> {
     spawn(saver.run(move || notify.changed.notify_one()));
     if let Some(listener) = listener {
         spawn(async move {
-            if let Err(error) = server::serve(listener, hub).await {
+            if let Err(error) = server::serve(listener, hub, images).await {
                 shared.controller.server_failed(error.to_string());
                 shared.changed.notify_one();
             }
@@ -810,6 +852,20 @@ mod tests {
         assert_eq!(tip(true, false), "PocketPad（接続中）");
         assert_eq!(tip(false, true), "PocketPad（一時停止中）");
         assert_eq!(tip(true, true), "PocketPad（一時停止中）");
+    }
+
+    /// The window's `invoke` falls back to JSON where the custom protocol is
+    /// not to be had.
+    #[test]
+    fn an_image_arrives_as_bytes_or_as_a_list_of_numbers() {
+        let bytes = vec![0, 137, 255];
+        let raw = InvokeBody::Raw(bytes.clone());
+        assert_eq!(sent_image(&raw), Some(bytes.clone()));
+        let listed = InvokeBody::Json(serde_json::json!([0, 137, 255]));
+        assert_eq!(sent_image(&listed), Some(bytes));
+        for other in [serde_json::json!([256]), serde_json::json!({"0": 1})] {
+            assert_eq!(sent_image(&InvokeBody::Json(other)), None);
+        }
     }
 
     #[test]

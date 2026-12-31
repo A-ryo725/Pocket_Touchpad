@@ -34,7 +34,7 @@ class FakeSocket implements SocketLike {
   }
 }
 
-const layouts = Array(3).fill({ dial: ['ズーム'], buttons: Array(12).fill(null) });
+const layouts = Array(3).fill({ dial: [{ label: 'ズーム' }], buttons: Array(12).fill(null) });
 
 const ping = () => new Uint8Array([0x05, 1, 2, 3, 4]).buffer;
 

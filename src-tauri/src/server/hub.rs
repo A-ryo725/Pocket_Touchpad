@@ -1245,6 +1245,8 @@ mod tests {
         let button = |press| {
             Some(DeckButton {
                 label: "b".into(),
+                image: None,
+                hide_name: false,
                 press,
             })
         };

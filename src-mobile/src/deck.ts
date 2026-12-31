@@ -134,10 +134,10 @@ export function createDeck(out: DeckActions) {
   }
 
   function showRole(): void {
-    const names = layouts[current]!.dial;
-    roleName.textContent = names[roles[current]!]!;
+    const dialRoles = layouts[current]!.dial;
+    roleName.textContent = dialRoles[roles[current]!]!.label;
     roleDots.replaceChildren(
-      ...names.map((_, index) => {
+      ...dialRoles.map((_, index) => {
         const dot = document.createElement('span');
         if (index === roles[current]) dot.classList.add('on');
         return dot;

@@ -135,9 +135,17 @@ export function isPing(d: ArrayBuffer): boolean {
   return d.byteLength === 5 && new Uint8Array(d)[0] === PING;
 }
 
-export interface Shortcut {
-  id: number;
+/** What a button or a role of the dial is told apart by. */
+export interface Face {
   label: string;
+  /** The number of the user's image, at `/images/<number>`. */
+  image?: string;
+}
+
+export interface Shortcut extends Face {
+  id: number;
+  /** The image is shown alone. */
+  hideName?: boolean;
 }
 
 /** `auto` ignores palms on a tablet's screen only. */
@@ -146,12 +154,18 @@ export type PalmRejection = 'auto' | 'on' | 'off';
 /** What the PC has the phone or tablet be. */
 export type Mode = 'touchpad' | 'pen' | 'monitor' | 'deck';
 
+export interface DeckButton extends Face {
+  hold: boolean;
+  /** The image is shown alone. */
+  hideName?: boolean;
+}
+
 /** A layout of the left-hand device, as shown; its keys stay on the PC. */
 export interface DeckLayout {
   /** What the dial can do, one role at a time. */
-  dial: string[];
+  dial: Face[];
   /** Twelve, three to a row; null where there is none. */
-  buttons: ({ label: string; hold: boolean } | null)[];
+  buttons: (DeckButton | null)[];
 }
 
 export interface ClientConfig {
@@ -185,16 +199,24 @@ export interface ClientConfig {
   screenAspect: number;
 }
 
+/** Nothing but a number goes into the address the image is fetched from. */
+const isFace = (face: any) =>
+  typeof face?.label === 'string' &&
+  (face.image === undefined ||
+    (typeof face.image === 'string' && /^[0-9a-f]{32}$/.test(face.image)));
+
+/** A face whose name may be left out. */
+const isButton = (button: any) =>
+  isFace(button) && ['undefined', 'boolean'].includes(typeof button.hideName);
+
 const isLayout = (layout: any) =>
   Array.isArray(layout?.dial) &&
   layout.dial.length >= 1 &&
   layout.dial.length <= 4 &&
-  layout.dial.every((role: any) => typeof role === 'string') &&
+  layout.dial.every(isFace) &&
   Array.isArray(layout.buttons) &&
   layout.buttons.length === 12 &&
-  layout.buttons.every(
-    (b: any) => b === null || (typeof b?.label === 'string' && typeof b.hold === 'boolean'),
-  );
+  layout.buttons.every((b: any) => b === null || (isButton(b) && typeof b.hold === 'boolean'));
 
 export function parseConfig(text: string): ClientConfig | null {
   let raw: any;
@@ -226,9 +248,7 @@ export function parseConfig(text: string): ClientConfig | null {
     Array.isArray(config.gestures) &&
     config.gestures.every((g: any) => typeof g === 'number') &&
     Array.isArray(config.shortcuts) &&
-    config.shortcuts.every(
-      (s: any) => typeof s?.id === 'number' && typeof s.label === 'string',
-    ) &&
+    config.shortcuts.every((s: any) => isButton(s) && typeof s.id === 'number') &&
     Array.isArray(config.layouts) &&
     config.layouts.length === 3 &&
     config.layouts.every(isLayout) &&

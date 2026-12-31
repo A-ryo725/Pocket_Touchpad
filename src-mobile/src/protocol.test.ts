@@ -126,7 +126,10 @@ describe('parseConfig', () => {
     pinchZoom: true,
     palmRejection: 'auto',
     gestures: [1, 5],
-    shortcuts: [{ id: 3, label: 'コピー' }],
+    shortcuts: [
+      { id: 3, label: 'コピー' },
+      { id: 4, label: '保存', image: '0123456789abcdef0123456789abcdef', hideName: true },
+    ],
     paused: false,
     mode: 'touchpad',
     screen: false,
@@ -134,11 +137,20 @@ describe('parseConfig', () => {
     layout: 1,
     layouts: [
       {
-        dial: ['ズーム', 'ブラシサイズ', '元に戻す／やり直す', 'スクロール'],
-        buttons: [{ label: 'Shift', hold: true }, null, ...Array(10).fill(null)],
+        dial: [
+          { label: 'ズーム', image: '0123456789abcdef0123456789abcdef' },
+          { label: 'ブラシサイズ' },
+          { label: '元に戻す／やり直す' },
+          { label: 'スクロール' },
+        ],
+        buttons: [
+          { label: 'Shift', hold: true },
+          { label: 'x', hold: false, image: 'f'.repeat(32), hideName: true },
+          ...Array(10).fill(null),
+        ],
       },
-      { dial: ['コマ送り'], buttons: Array(12).fill(null) },
-      { dial: ['音量'], buttons: Array(12).fill({ label: 'x', hold: false }) },
+      { dial: [{ label: 'コマ送り' }], buttons: Array(12).fill(null) },
+      { dial: [{ label: '音量' }], buttons: Array(12).fill({ label: 'x', hold: false }) },
     ],
   };
   const frame = (patch: object = {}) => JSON.stringify({ type: 'config', ...config, ...patch });
@@ -189,6 +201,33 @@ describe('parseConfig', () => {
     }
   });
 
+  it('takes for an image 32 lower case hex digits and nothing else', () => {
+    const [first, second, third] = config.layouts;
+    const places = (patch: object) => [
+      frame({ shortcuts: [{ id: 1, label: 'x', ...patch }] }),
+      frame({ layouts: [{ ...first, dial: [{ label: 'x', ...patch }] }, second, third] }),
+      frame({
+        layouts: [
+          { ...first, buttons: [{ label: 'x', hold: false, ...patch }, ...Array(11).fill(null)] },
+          second,
+          third,
+        ],
+      }),
+    ];
+    for (const text of places({ image: 'a0'.repeat(16) })) {
+      expect(parseConfig(text), text).not.toBeNull();
+    }
+    const not = ['', '../settings.json', 'a'.repeat(31), 'a'.repeat(33), 'A'.repeat(32),
+      'g'.repeat(32), `${'a'.repeat(32)}\n`, 5, null];
+    for (const image of not) {
+      for (const text of places({ image })) expect(parseConfig(text), text).toBeNull();
+    }
+    // The dial always shows its names.
+    for (const text of places({ image: 'a'.repeat(32), hideName: 'yes' }).filter((_, at) => at !== 1)) {
+      expect(parseConfig(text), text).toBeNull();
+    }
+  });
+
   it('returns null unless there are 3 layouts of 12 buttons and 1 to 4 roles', () => {
     const [first, second, third] = config.layouts;
     const withFirst = (patch: object) =>
@@ -200,8 +239,11 @@ describe('parseConfig', () => {
     expect(parseConfig(frame({ layouts: [first, second, null] }))).toBeNull();
     for (const patch of [
       { dial: [] },
-      { dial: ['a', 'b', 'c', 'd', 'e'] },
-      { dial: [1] },
+      { dial: Array(5).fill({ label: 'a' }) },
+      // Names alone, as an earlier version sent them.
+      { dial: ['a'] },
+      { dial: [null] },
+      { dial: [{ label: 1 }] },
       { dial: 'ab' },
       { buttons: Array(11).fill(null) },
       { buttons: Array(13).fill(null) },

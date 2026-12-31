@@ -3,6 +3,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+use super::images::{read_hide_name, read_image, ImageId};
 use super::{tidy_label, tidy_text, KeyCombo, MAX_LABEL_CHARS};
 use crate::input::{Key, Modifier};
 
@@ -32,6 +33,20 @@ pub struct DeckLayout {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeckButton {
     pub label: String,
+    #[serde(
+        default,
+        deserialize_with = "read_image",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub image: Option<ImageId>,
+    /// The phone shows the image alone.
+    #[serde(
+        rename = "hideName",
+        default,
+        deserialize_with = "read_hide_name",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub hide_name: bool,
     #[serde(flatten)]
     pub press: Press,
 }
@@ -57,6 +72,12 @@ pub enum Press {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Role {
     pub label: String,
+    #[serde(
+        default,
+        deserialize_with = "read_image",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub image: Option<ImageId>,
     #[serde(flatten)]
     pub turn: Turn,
 }
@@ -79,6 +100,8 @@ impl Default for Deck {
         let keyed = |label: &str, modifiers: &[Modifier], key, hold| {
             Some(DeckButton {
                 label: label.to_string(),
+                image: None,
+                hide_name: false,
                 press: Press::Keys {
                     modifiers: modifiers.to_vec(),
                     key,
@@ -90,6 +113,7 @@ impl Default for Deck {
         let held = |label, key| keyed(label, &[], key, true);
         let role = |label: &str, turn| Role {
             label: label.to_string(),
+            image: None,
             turn,
         };
         let combo = |modifiers: &[Modifier], key| KeyCombo {
@@ -227,6 +251,8 @@ impl Deck {
 impl DeckButton {
     /// False if there is nothing left for it to do.
     fn tidy(&mut self) -> bool {
+        // A button without an image has only its name to show.
+        self.hide_name &= self.image.is_some();
         match &mut self.press {
             Press::Keys { key, .. } => tidy_label(&mut self.label, *key),
             Press::Text { text } => {
@@ -317,6 +343,8 @@ mod tests {
         {
             let expected = DeckButton {
                 label: label.into(),
+                image: None,
+                hide_name: false,
                 press: Press::Keys {
                     modifiers: modifiers.to_vec(),
                     key,
@@ -331,6 +359,7 @@ mod tests {
     fn role(label: &str, turn: Turn) -> Role {
         Role {
             label: label.into(),
+            image: None,
             turn,
         }
     }
@@ -497,6 +526,8 @@ mod tests {
     fn text_button(label: &str, text: &str) -> DeckButton {
         DeckButton {
             label: label.into(),
+            image: None,
+            hide_name: false,
             press: Press::Text { text: text.into() },
         }
     }

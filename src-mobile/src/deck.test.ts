@@ -32,13 +32,15 @@ const key = (label: string, hold = false): Button => ({ label, hold });
 const slots = (filled: Record<number, Button>) =>
   Array.from({ length: 12 }, (_, slot) => filled[slot] ?? null);
 
+const roles = (...names: string[]) => names.map((label) => ({ label }));
+
 const layouts = (): DeckLayout[] => [
   {
-    dial: ['ズーム', 'ブラシサイズ', 'スクロール'],
+    dial: roles('ズーム', 'ブラシサイズ', 'スクロール'),
     buttons: slots({ 0: key('元に戻す'), 3: key('コピー'), 10: key('Shift', true) }),
   },
-  { dial: ['コマ送り', '音量'], buttons: slots({ 0: key('削除'), 8: key('末尾へ') }) },
-  { dial: ['音量'], buttons: slots({ 0: key('切り取り'), 11: key('ミュート') }) },
+  { dial: roles('コマ送り', '音量'), buttons: slots({ 0: key('削除'), 8: key('末尾へ') }) },
+  { dial: roles('音量'), buttons: slots({ 0: key('切り取り'), 11: key('ミュート') }) },
 ];
 
 const config = (patch: Partial<ClientConfig> = {}) =>
@@ -345,7 +347,7 @@ describe('hearing that the PC has let go', () => {
     tapCentre();
     tapCentre();
     const fewer = layouts();
-    fewer[0]!.dial = ['ズーム'];
+    fewer[0]!.dial = roles('ズーム');
     deck.apply(config({ layouts: fewer }));
     expect([role(), dots()]).toEqual(['ズーム', [true]]);
   });
