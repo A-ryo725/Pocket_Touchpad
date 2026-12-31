@@ -1747,4 +1747,43 @@ mod tests {
             release.send(()).unwrap();
         }
     }
+
+    #[test]
+    fn reset_layout_clears_that_layouts_background_and_joins_only() {
+        let dir = TempDir::new();
+        let app = controller(&dir);
+        let id = |c: char| crate::config::ImageId::parse(&c.to_string().repeat(32));
+        let mut settings = app.hub.settings();
+        settings.touchpad_background = id('1');
+        settings.pen_background = id('2');
+        settings.deck.layouts[0].background = id('3');
+        settings.deck.layouts[0].buttons[0].as_mut().unwrap().join =
+            Some(crate::config::Join::Right);
+        settings.deck.layouts[1].background = id('4');
+        settings.deck.layouts[1].buttons[0].as_mut().unwrap().join =
+            Some(crate::config::Join::Below);
+        app.update_settings(settings);
+
+        app.reset_layout(0);
+        let after = app.hub.settings();
+        assert_eq!(after.deck.layouts[0].background, None);
+        assert_eq!(
+            after.deck.layouts[0].buttons[0].as_ref().unwrap().join,
+            None
+        );
+        assert_eq!(after.deck.layouts[1].background, id('4'));
+        assert_eq!(
+            after.deck.layouts[1].buttons[0].as_ref().unwrap().join,
+            Some(crate::config::Join::Below)
+        );
+        assert_eq!(after.touchpad_background, id('1'));
+        assert_eq!(after.pen_background, id('2'));
+
+        app.reset_shortcuts();
+        let after_shortcuts = app.hub.settings();
+        assert_eq!(after_shortcuts.touchpad_background, id('1'));
+        assert_eq!(after_shortcuts.pen_background, id('2'));
+        assert_eq!(after_shortcuts.deck.layouts[1].background, id('4'));
+        app.shutdown();
+    }
 }

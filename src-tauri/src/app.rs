@@ -148,9 +148,13 @@ async fn remove_display(app: AppHandle) -> Result<AppState, String> {
 /// numbers where the window cannot use the custom protocol. One too long is
 /// turned down before it is copied.
 fn sent_image(body: &InvokeBody) -> Option<Vec<u8>> {
+    sent_image_within(body, MAX_IMAGE_BYTES)
+}
+
+fn sent_image_within(body: &InvokeBody, max_bytes: usize) -> Option<Vec<u8>> {
     match body {
-        InvokeBody::Raw(bytes) => (bytes.len() <= MAX_IMAGE_BYTES).then(|| bytes.clone()),
-        InvokeBody::Json(list) if list.as_array()?.len() <= MAX_IMAGE_BYTES => {
+        InvokeBody::Raw(bytes) => (bytes.len() <= max_bytes).then(|| bytes.clone()),
+        InvokeBody::Json(list) if list.as_array()?.len() <= max_bytes => {
             Vec::deserialize(list).ok()
         }
         InvokeBody::Json(_) => None,
@@ -874,12 +878,14 @@ mod tests {
 
     #[test]
     fn what_is_too_long_for_an_image_is_not_taken() {
-        let most = 512 * 1024;
-        for (length, taken) in [(most, true), (most + 1, false)] {
+        for (length, taken) in [(MAX_IMAGE_BYTES, true), (MAX_IMAGE_BYTES + 1, false)] {
             let raw = InvokeBody::Raw(vec![0; length]);
             assert_eq!(sent_image(&raw).is_some(), taken, "{length}");
+        }
+        // Keep the JSON boundary check small so the test does not allocate millions of Value nodes.
+        for (length, taken) in [(16, true), (17, false)] {
             let listed = InvokeBody::Json(vec![0; length].into());
-            assert_eq!(sent_image(&listed).is_some(), taken, "{length}");
+            assert_eq!(sent_image_within(&listed, 16).is_some(), taken, "{length}");
         }
     }
 

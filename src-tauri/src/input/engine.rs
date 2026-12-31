@@ -768,7 +768,7 @@ impl InputEngine {
             .deck
             .layouts
             .get(usize::from(layout))
-            .and_then(|layout| layout.buttons.get(usize::from(slot))?.as_ref());
+            .and_then(|layout| layout.visible_button(usize::from(slot)));
         match button.map(|button| &button.press) {
             Some(Press::Text { text }) => self.paste = Some(text.clone()),
             Some(Press::Keys {
@@ -2667,6 +2667,7 @@ mod tests {
             Some(DeckButton {
                 label: "b".into(),
                 image: None,
+                join: None,
                 press: Press::Keys {
                     modifiers: modifiers.to_vec(),
                     key,
@@ -2677,6 +2678,7 @@ mod tests {
         let text = Some(DeckButton {
             label: "t".into(),
             image: None,
+            join: None,
             press: Press::Text { text: TEXT.into() },
         });
         let role = |turn| Role {
@@ -3088,5 +3090,51 @@ mod tests {
         rig.send(ClientEvent::Pen(sample(PenPhase::Contact, 1)));
         rig.send(touch(0, TouchPhase::Down, 1));
         assert_eq!(rig.rec.take(), []);
+    }
+
+    #[test]
+    fn a_joined_button_works_while_a_press_on_its_hidden_partner_is_ignored() {
+        let mut settings = mode_settings(Mode::Deck);
+        let first = &mut settings.deck.layouts[0];
+        first.buttons[1].as_mut().unwrap().join = Some(crate::config::Join::Right);
+        first.buttons[6].as_mut().unwrap().join = Some(crate::config::Join::Below);
+        first.buttons[9] = Some(DeckButton {
+            label: "hidden".into(),
+            image: None,
+            join: None,
+            press: Press::Keys {
+                modifiers: Vec::new(),
+                key: Key::KeyH,
+                hold: true,
+            },
+        });
+        let mut rig = Rig::new(settings);
+
+        assert_eq!(down(&mut rig, 1), [CTRL_DOWN, Z_DOWN, Z_UP, CTRL_UP]);
+        assert_eq!(up(&mut rig, 1), []);
+        // Slot 2 is covered by slot 1's Right join.
+        assert_eq!(down(&mut rig, 2), []);
+        assert_eq!(up(&mut rig, 2), []);
+
+        assert_eq!(down(&mut rig, PASTES), []);
+        assert_eq!(rig.engine.take_paste().as_deref(), Some(TEXT));
+        // Slot 9 is covered by slot 6's Below join.
+        assert_eq!(down(&mut rig, 9), []);
+        assert_eq!(rig.engine.take_paste(), None);
+        assert_eq!(up(&mut rig, 9), []);
+    }
+
+    #[test]
+    fn releasing_a_slot_that_became_hidden_still_lets_go() {
+        let mut rig = deck_rig();
+        assert_eq!(down(&mut rig, 2), [CTRL_DOWN]);
+        let mut hidden = mode_settings(Mode::Deck);
+        hidden.deck.layouts[0].buttons[1].as_mut().unwrap().join = Some(crate::config::Join::Right);
+        rig.engine.apply_settings(&hidden);
+        // `apply_settings` already releases held keys on deck changes, and
+        // releasing a hidden slot directly remains accepted.
+        assert_eq!(rig.rec.take(), [CTRL_UP]);
+        assert_eq!(up(&mut rig, 2), []);
+        assert_eq!(down(&mut rig, 2), []);
     }
 }

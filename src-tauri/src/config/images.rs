@@ -14,7 +14,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 /// As large as the settings window makes one, with room to spare.
-pub const MAX_IMAGE_BYTES: usize = 512 * 1024;
+pub const MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
 const ID_DIGITS: usize = 32;
 
 /// The number of an image, which is also the name of its file. Nothing else can
@@ -248,7 +248,7 @@ mod tests {
             assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
         }
         assert!(dir.files().is_empty());
-        assert_eq!(MAX_IMAGE_BYTES, 512 * 1024);
+        assert_eq!(MAX_IMAGE_BYTES, 4 * 1024 * 1024);
         store.add(&png(MAX_IMAGE_BYTES)).unwrap();
     }
 

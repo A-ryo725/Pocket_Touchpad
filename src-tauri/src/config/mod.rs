@@ -15,7 +15,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub use deck::{Deck, DeckButton, DeckLayout, Press, Role, Turn, LAYOUTS, MAX_ROLES, SLOTS};
+pub use deck::{Deck, DeckButton, DeckLayout, Join, Press, Role, Turn, LAYOUTS, MAX_ROLES, SLOTS};
 pub use gestures::{Action, Gestures};
 pub use hotkey::{Hotkey, KeyCombo};
 pub use images::{mime as image_mime, ImageId, ImageStore, MAX_IMAGE_BYTES};
@@ -102,6 +102,18 @@ pub struct Settings {
     pub shortcuts: Vec<Shortcut>,
     /// What the left-hand device shows.
     pub deck: Deck,
+    #[serde(
+        default,
+        deserialize_with = "images::read_image",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub touchpad_background: Option<ImageId>,
+    #[serde(
+        default,
+        deserialize_with = "images::read_image",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub pen_background: Option<ImageId>,
     pub preferred_ip: Option<Ipv4Addr>,
     /// Opens the window with the QR code.
     #[serde(deserialize_with = "hotkey::read_open")]
@@ -134,6 +146,8 @@ impl Default for Settings {
             gestures: Gestures::default(),
             shortcuts: default_shortcuts(TargetOs::current()),
             deck: Deck::default(),
+            touchpad_background: None,
+            pen_background: None,
             preferred_ip: None,
             open_hotkey: Hotkey::open_default(),
             start_offered: false,
@@ -188,13 +202,17 @@ impl Settings {
 
     /// The images in use, which are not to be removed.
     pub fn images(&self) -> impl Iterator<Item = ImageId> + '_ {
+        let backgrounds = [self.touchpad_background, self.pen_background]
+            .into_iter()
+            .flatten();
         let shortcuts = self.shortcuts.iter().filter_map(|s| s.image);
         let deck = self.deck.layouts.iter().flat_map(|layout| {
+            let background = layout.background.into_iter();
             let roles = layout.dial.iter().filter_map(|role| role.image);
             let buttons = layout.buttons.iter().flatten().filter_map(|b| b.image);
-            roles.chain(buttons)
+            background.chain(roles).chain(buttons)
         });
-        shortcuts.chain(deck)
+        backgrounds.chain(shortcuts).chain(deck)
     }
 
     /// Whether the tablet is to be a monitor of its own.
@@ -220,6 +238,13 @@ impl Settings {
 
     /// As `client_config_json`, with `screen` false while there is none to show.
     pub fn config_json(&self, paused: bool, screen_aspect: f64, screen: bool) -> String {
+        // Keyed on `mirror_screen`, not `screen`, so a paused or retrying mirrored
+        // pen session never flashes its background image.
+        let background = match self.mode {
+            Mode::Touchpad => self.touchpad_background,
+            Mode::Pen if !self.mirror_screen => self.pen_background,
+            _ => None,
+        };
         let config = ClientConfig {
             kind: "config",
             show_buttons: self.show_buttons,
@@ -251,6 +276,7 @@ impl Settings {
             mode: self.mode,
             screen,
             screen_aspect,
+            background,
         };
         serde_json::to_string(&config).expect("plain data serializes")
     }
@@ -314,6 +340,8 @@ struct ClientConfig<'a> {
     screen: bool,
     /// Width / height.
     screen_aspect: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    background: Option<ImageId>,
 }
 
 #[derive(Serialize)]
@@ -328,6 +356,8 @@ struct ClientShortcut<'a> {
 /// PC.
 #[derive(Serialize)]
 struct ClientLayout<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    background: Option<ImageId>,
     dial: Vec<ClientRole<'a>>,
     buttons: [Option<ClientButton<'a>>; SLOTS],
 }
@@ -345,11 +375,14 @@ struct ClientButton<'a> {
     hold: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     image: Option<ImageId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    join: Option<Join>,
 }
 
 impl<'a> From<&'a DeckLayout> for ClientLayout<'a> {
     fn from(layout: &'a DeckLayout) -> Self {
         Self {
+            background: layout.background,
             dial: layout
                 .dial
                 .iter()
@@ -358,11 +391,12 @@ impl<'a> From<&'a DeckLayout> for ClientLayout<'a> {
                     image: role.image,
                 })
                 .collect(),
-            buttons: layout.buttons.each_ref().map(|button| {
-                button.as_ref().map(|button| ClientButton {
+            buttons: std::array::from_fn(|slot| {
+                layout.visible_button(slot).map(|button| ClientButton {
                     label: &button.label,
                     hold: matches!(button.press, Press::Keys { hold: true, .. }),
                     image: button.image,
+                    join: button.join,
                 })
             }),
         }
@@ -557,6 +591,8 @@ mod tests {
             },
             start_offered: true,
             deck: changed_deck(),
+            touchpad_background: None,
+            pen_background: None,
         }
     }
 
@@ -574,6 +610,7 @@ mod tests {
         second.buttons[3] = Some(DeckButton {
             label: "全選択".into(),
             image: None,
+            join: None,
             press: Press::Keys {
                 modifiers: vec![Modifier::Primary],
                 key: Key::KeyA,
@@ -583,6 +620,7 @@ mod tests {
         second.buttons[5] = Some(DeckButton {
             label: "あいさつ".into(),
             image: None,
+            join: None,
             press: Press::Text {
                 text: "お世話になっております。\n".into(),
             },
@@ -1190,6 +1228,7 @@ mod tests {
         settings.deck.layouts[0].buttons[7] = Some(DeckButton {
             label: "あいさつ".into(),
             image: None,
+            join: None,
             press: Press::Text {
                 text: "ひみつの文章".into(),
             },
@@ -1817,5 +1856,132 @@ mod tests {
             SettingsStore::load(&path).0.load_problem(),
             Some(LoadProblem::Unreadable)
         );
+    }
+
+    #[test]
+    fn backgrounds_round_trip_are_omitted_when_absent_and_broken_values_become_none() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        let (mut store, _) = SettingsStore::load(&path);
+        let mut settings = changed();
+        settings.touchpad_background = image('6');
+        settings.pen_background = image('7');
+        settings.deck.layouts[0].background = image('8');
+        store.save(&settings).unwrap();
+        assert_eq!(SettingsStore::load(&path).1, settings);
+
+        let file: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(file["touchpadBackground"], json!("6".repeat(32)));
+        assert_eq!(file["penBackground"], json!("7".repeat(32)));
+        assert_eq!(
+            file["deck"]["layouts"][0]["background"],
+            json!("8".repeat(32))
+        );
+        assert!(file["deck"]["layouts"][1].get("background").is_none());
+
+        for bad in [json!("x"), json!(5), json!(null), json!("A".repeat(32))] {
+            let mut broken = file.clone();
+            broken["touchpadBackground"] = bad.clone();
+            broken["penBackground"] = bad.clone();
+            broken["deck"]["layouts"][0]["background"] = bad.clone();
+            fs::write(&path, broken.to_string()).unwrap();
+            let loaded = SettingsStore::load(&path).1;
+            assert_eq!(loaded.touchpad_background, None, "{bad}");
+            assert_eq!(loaded.pen_background, None, "{bad}");
+            assert_eq!(loaded.deck.layouts[0].background, None, "{bad}");
+            assert_eq!(dir.files(), ["settings.json"]);
+        }
+
+        let plain = serde_json::to_string(&changed()).unwrap();
+        assert!(!plain.contains("touchpadBackground"), "{plain}");
+        assert!(!plain.contains("penBackground"), "{plain}");
+        assert!(!plain.contains("\"background\""), "{plain}");
+    }
+
+    #[test]
+    fn client_config_background_depends_on_mode_and_mirror_screen_not_paused() {
+        let pad_bg = image('1');
+        let pen_bg = image('2');
+        let deck_bg = image('3');
+        for mode in [Mode::Touchpad, Mode::Pen, Mode::Monitor, Mode::Deck] {
+            for mirror_screen in [false, true] {
+                for paused in [false, true] {
+                    let mut settings = Settings {
+                        mode,
+                        mirror_screen,
+                        touchpad_background: pad_bg,
+                        pen_background: pen_bg,
+                        ..Settings::default()
+                    };
+                    settings.deck.layouts[0].background = deck_bg;
+                    let sent: Value =
+                        serde_json::from_str(&settings.client_config_json(paused, 1.6)).unwrap();
+                    let expected = match mode {
+                        Mode::Touchpad => pad_bg.map(|id| json!(id)),
+                        Mode::Pen if !mirror_screen => pen_bg.map(|id| json!(id)),
+                        _ => None,
+                    };
+                    let case = format!("{mode:?} mirror={mirror_screen} paused={paused}");
+                    assert_eq!(sent.get("background"), expected.as_ref(), "{case}");
+                    assert_eq!(sent["layouts"][0]["background"], json!("3".repeat(32)));
+                    assert!(sent["layouts"][1].get("background").is_none());
+                }
+            }
+        }
+        // Explicitly verify paused=false and screen=false still omits pen background when mirroring.
+        let mirrored_pen = Settings {
+            mode: Mode::Pen,
+            mirror_screen: true,
+            pen_background: pen_bg,
+            ..Settings::default()
+        };
+        let sent: Value =
+            serde_json::from_str(&mirrored_pen.config_json(false, 1.6, false)).unwrap();
+        assert!(sent.get("background").is_none());
+    }
+
+    #[test]
+    fn client_config_sends_join_and_null_for_hidden_slots() {
+        let mut settings = Settings {
+            mode: Mode::Deck,
+            ..Settings::default()
+        };
+        let layout = &mut settings.deck.layouts[0];
+        layout.buttons[0].as_mut().unwrap().join = Some(Join::Right);
+        layout.buttons[2].as_mut().unwrap().join = Some(Join::Below);
+        assert!(layout.buttons[1].is_some());
+        assert!(layout.buttons[5].is_some());
+        let sent: Value = serde_json::from_str(&settings.client_config_json(false, 1.6)).unwrap();
+        let buttons = &sent["layouts"][0]["buttons"];
+        assert_eq!(buttons[0]["join"], json!("right"));
+        assert_eq!(buttons[1], json!(null));
+        assert_eq!(buttons[2]["join"], json!("below"));
+        assert_eq!(buttons[5], json!(null));
+        assert!(buttons[3].get("join").is_none());
+    }
+
+    #[test]
+    fn background_and_hidden_button_images_are_kept_by_cleanup() {
+        let dir = TempDir::new();
+        let [pad_bg, pen_bg, deck_bg, hidden_img, unused] = kept_images(&dir);
+        let mut settings = changed();
+        settings.touchpad_background = Some(pad_bg);
+        settings.pen_background = Some(pen_bg);
+        settings.deck.layouts[0].background = Some(deck_bg);
+        let layout = &mut settings.deck.layouts[1];
+        layout.buttons[3].as_mut().unwrap().join = Some(Join::Right);
+        layout.buttons[4].as_mut().unwrap().image = Some(hidden_img);
+        let (mut store, _) = SettingsStore::load(dir.0.join("settings.json"));
+        store.save(&settings).unwrap();
+
+        let listed: HashSet<_> = settings.images().collect();
+        for id in [pad_bg, pen_bg, deck_bg, hidden_img] {
+            assert!(listed.contains(&id), "{id}");
+        }
+        start(&dir);
+        for id in [pad_bg, pen_bg, deck_bg, hidden_img] {
+            assert!(there(&dir, id), "{id}");
+        }
+        assert!(!there(&dir, unused));
     }
 }

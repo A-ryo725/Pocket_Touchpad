@@ -152,15 +152,21 @@ export type PalmRejection = 'auto' | 'on' | 'off';
 /** What the PC has the phone or tablet be. */
 export type Mode = 'touchpad' | 'pen' | 'monitor' | 'deck';
 
+/** Which neighbor a button joins with to cover two cells. */
+export type Join = 'right' | 'below';
+
 export interface DeckButton extends Face {
   hold: boolean;
+  join?: Join;
 }
 
 /** A layout of the left-hand device, as shown; its keys stay on the PC. */
 export interface DeckLayout {
+  /** The number of the layout's background image, at `/images/<number>`. */
+  background?: string;
   /** What the dial can do, one role at a time. */
   dial: Face[];
-  /** Twelve, three to a row; null where there is none. */
+  /** Twelve, three to a row; null where there is none or a joined button covers it. */
   buttons: (DeckButton | null)[];
 }
 
@@ -193,22 +199,29 @@ export interface ClientConfig {
   screen: boolean;
   /** Width / height of the screen the pen draws on. */
   screenAspect: number;
+  /** Background image for the current mode, chosen by the PC. */
+  background?: string;
 }
 
 /** Nothing but a number goes into the address the image is fetched from. */
-const isFace = (face: any) =>
-  typeof face?.label === 'string' &&
-  (face.image === undefined ||
-    (typeof face.image === 'string' && /^[0-9a-f]{32}$/.test(face.image)));
+const isImageId = (id: unknown) =>
+  id === undefined || (typeof id === 'string' && /^[0-9a-f]{32}$/.test(id));
+
+const isJoin = (join: unknown) => join === undefined || join === 'right' || join === 'below';
+
+const isFace = (face: any) => typeof face?.label === 'string' && isImageId(face.image);
 
 const isLayout = (layout: any) =>
+  isImageId(layout?.background) &&
   Array.isArray(layout?.dial) &&
   layout.dial.length >= 1 &&
   layout.dial.length <= 4 &&
   layout.dial.every(isFace) &&
   Array.isArray(layout.buttons) &&
   layout.buttons.length === 12 &&
-  layout.buttons.every((b: any) => b === null || (isFace(b) && typeof b.hold === 'boolean'));
+  layout.buttons.every(
+    (b: any) => b === null || (isFace(b) && typeof b.hold === 'boolean' && isJoin(b.join)),
+  );
 
 export function parseConfig(text: string): ClientConfig | null {
   let raw: any;
@@ -237,6 +250,7 @@ export function parseConfig(text: string): ClientConfig | null {
     ['touchpad', 'pen', 'monitor', 'deck'].includes(config.mode) &&
     Number.isFinite(config.screenAspect) &&
     config.screenAspect > 0 &&
+    isImageId(config.background) &&
     Array.isArray(config.gestures) &&
     config.gestures.every((g: any) => typeof g === 'number') &&
     Array.isArray(config.shortcuts) &&

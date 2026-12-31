@@ -9,9 +9,25 @@ use crate::input::{Key, Modifier};
 
 pub const LAYOUTS: usize = 3;
 pub const SLOTS: usize = 12;
+pub const COLUMNS: usize = 3;
 pub const MAX_ROLES: usize = 4;
 const MAX_NAME_CHARS: usize = 10;
 const MAX_TEXT_CHARS: usize = 1000;
+
+/// The neighbor a button joins with to cover two cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Join {
+    Right,
+    Below,
+}
+
+/// A `join` in the settings. A broken or unknown value is as none, so that the
+/// button itself is kept.
+fn read_join<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Join>, D::Error> {
+    let given = Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(given).ok())
+}
 
 /// The layouts of the left-hand device, of which the PC chooses one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -24,6 +40,8 @@ pub struct Deck {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DeckLayout {
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub background: Option<ImageId>,
     /// What the dial can do, one role at a time.
     pub dial: Vec<Role>,
     /// Row by row; the place in the list is the place on the screen.
@@ -39,6 +57,12 @@ pub struct DeckButton {
         skip_serializing_if = "Option::is_none"
     )]
     pub image: Option<ImageId>,
+    #[serde(
+        default,
+        deserialize_with = "read_join",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub join: Option<Join>,
     #[serde(flatten)]
     pub press: Press,
 }
@@ -93,6 +117,7 @@ impl Default for Deck {
             Some(DeckButton {
                 label: label.to_string(),
                 image: None,
+                join: None,
                 press: Press::Keys {
                     modifiers: modifiers.to_vec(),
                     key,
@@ -122,6 +147,7 @@ impl Default for Deck {
 
         let drawing = DeckLayout {
             name: "お絵かき".to_string(),
+            background: None,
             dial: vec![
                 zoom.clone(),
                 keys(
@@ -153,6 +179,7 @@ impl Default for Deck {
         };
         let video = DeckLayout {
             name: "動画編集".to_string(),
+            background: None,
             dial: vec![
                 keys("コマ送り", combo(&[], ArrowRight), combo(&[], ArrowLeft)),
                 zoom.clone(),
@@ -176,6 +203,7 @@ impl Default for Deck {
         };
         let daily = DeckLayout {
             name: "普段使い".to_string(),
+            background: None,
             dial: vec![
                 volume,
                 scroll,
@@ -234,8 +262,40 @@ impl Deck {
                     *slot = None;
                 }
             }
+            // Clear invalid joins in slot order without discarding covered button data.
+            let mut hidden = [false; SLOTS];
+            for at in 0..SLOTS {
+                if hidden[at] {
+                    if let Some(button) = &mut layout.buttons[at] {
+                        button.join = None;
+                    }
+                    continue;
+                }
+                let Some(join) = layout.buttons[at].as_ref().and_then(|b| b.join) else {
+                    continue;
+                };
+                let other = partner(at, join);
+                let invalid = other.is_none_or(|other| {
+                    hidden[other]
+                        || layout.buttons[other]
+                            .as_ref()
+                            .is_some_and(|b| b.join.is_some())
+                });
+                if invalid {
+                    layout.buttons[at].as_mut().unwrap().join = None;
+                } else {
+                    hidden[other.unwrap()] = true;
+                }
+            }
         }
         self
+    }
+}
+
+fn partner(at: usize, join: Join) -> Option<usize> {
+    match join {
+        Join::Right => (!(at + 1).is_multiple_of(COLUMNS)).then_some(at + 1),
+        Join::Below => (at + COLUMNS < SLOTS).then_some(at + COLUMNS),
     }
 }
 
@@ -272,10 +332,37 @@ fn clean_text(text: &str) -> String {
 }
 
 impl DeckLayout {
+    /// Whether `slot` lies under a joined button beside or above it.
+    pub fn is_hidden(&self, slot: usize) -> bool {
+        let from_left = !slot.is_multiple_of(COLUMNS)
+            && self
+                .buttons
+                .get(slot - 1)
+                .and_then(Option::as_ref)
+                .is_some_and(|b| b.join == Some(Join::Right));
+        let from_above = slot >= COLUMNS
+            && self
+                .buttons
+                .get(slot - COLUMNS)
+                .and_then(Option::as_ref)
+                .is_some_and(|b| b.join == Some(Join::Below));
+        from_left || from_above
+    }
+
+    /// The button shown in `slot`, or `None` if free or hidden under a joined button.
+    pub fn visible_button(&self, slot: usize) -> Option<&DeckButton> {
+        (!self.is_hidden(slot))
+            .then(|| self.buttons.get(slot)?.as_ref())
+            .flatten()
+    }
+
     /// Takes over what can be read of `given`; the rest stays as it is.
     fn read(&mut self, given: &Value) {
         if let Some(name) = given.get("name").and_then(Value::as_str) {
             self.name = name.to_string();
+        }
+        if let Some(background) = given.get("background") {
+            self.background = background.as_str().and_then(ImageId::parse);
         }
         if let Some(dial) = given.get("dial").and_then(Value::as_array) {
             self.dial = dial
@@ -333,6 +420,7 @@ mod tests {
             let expected = DeckButton {
                 label: label.into(),
                 image: None,
+                join: None,
                 press: Press::Keys {
                     modifiers: modifiers.to_vec(),
                     key,
@@ -515,6 +603,7 @@ mod tests {
         DeckButton {
             label: label.into(),
             image: None,
+            join: None,
             press: Press::Text { text: text.into() },
         }
     }
@@ -680,5 +769,123 @@ mod tests {
         let deck = deck.sanitized();
         assert_eq!(deck.layouts[0].dial[1].label, "キー");
         assert_eq!(deck.layouts[2].dial[0].label, "キー");
+    }
+
+    #[test]
+    fn join_and_background_are_omitted_when_absent_and_round_trip_when_present() {
+        let mut deck = Deck::default();
+        let bg = ImageId::parse(&"a".repeat(32)).unwrap();
+        let first = &mut deck.layouts[0];
+        first.background = Some(bg);
+        first.buttons[0].as_mut().unwrap().join = Some(Join::Right);
+        first.buttons[2].as_mut().unwrap().join = Some(Join::Below);
+        let value = serde_json::to_value(&deck).unwrap();
+        assert_eq!(value["layouts"][0]["background"], json!("a".repeat(32)));
+        assert_eq!(value["layouts"][0]["buttons"][0]["join"], json!("right"));
+        assert_eq!(value["layouts"][0]["buttons"][2]["join"], json!("below"));
+        assert!(value["layouts"][0]["buttons"][1].get("join").is_none());
+        assert!(value["layouts"][1].get("background").is_none());
+        assert_eq!(Deck::deserialize(value).unwrap(), deck);
+    }
+
+    #[test]
+    fn unknown_or_broken_join_and_background_become_none_without_losing_the_rest() {
+        let original = Deck::default();
+        for bad in [json!("left"), json!(5), json!(null), json!([])] {
+            let mut value = serde_json::to_value(&original).unwrap();
+            value["layouts"][0]["background"] = bad.clone();
+            value["layouts"][0]["buttons"][0]["join"] = bad.clone();
+            let loaded = Deck::deserialize(value).unwrap();
+            assert_eq!(loaded, original, "{bad}");
+        }
+        // Invalid background also clears an existing default without dropping the layout.
+        let mut value = serde_json::to_value(&original).unwrap();
+        value["layouts"][0]["name"] = json!("custom");
+        value["layouts"][0]["background"] = json!("not-an-id");
+        let loaded = Deck::deserialize(value).unwrap();
+        assert_eq!(loaded.layouts[0].name, "custom");
+        assert_eq!(loaded.layouts[0].background, None);
+    }
+
+    #[test]
+    fn invalid_joins_are_cleared_in_slot_order_keeping_hidden_contents() {
+        let mut deck = Deck::default();
+        let layout = &mut deck.layouts[0];
+        for b in layout.buttons.iter_mut().flatten() {
+            b.join = None;
+        }
+        // Right edge and bottom row joins overflow.
+        for slot in [2, 5, 8, 11] {
+            layout.buttons[slot].as_mut().unwrap().join = Some(Join::Right);
+        }
+        for slot in [9, 10] {
+            layout.buttons[slot].as_mut().unwrap().join = Some(Join::Below);
+        }
+        let cleaned = deck.sanitized();
+        for slot in [2, 5, 8, 9, 10, 11] {
+            assert_eq!(
+                cleaned.layouts[0].buttons[slot].as_ref().unwrap().join,
+                None,
+                "slot {slot}"
+            );
+        }
+
+        // Partner already hidden: slot 1 Below hides 4, so slot 3 Right targeting 4 is cleared.
+        let mut deck = Deck::default();
+        let layout = &mut deck.layouts[0];
+        layout.buttons[1].as_mut().unwrap().join = Some(Join::Below);
+        layout.buttons[3].as_mut().unwrap().join = Some(Join::Right);
+        let kept_4 = layout.buttons[4].clone();
+        // Partner itself is joined: slot 6 Right targets 7 which is Right -> slot 6 cleared, 7 kept.
+        layout.buttons[6].as_mut().unwrap().join = Some(Join::Right);
+        layout.buttons[7].as_mut().unwrap().join = Some(Join::Right);
+        let kept_8 = layout.buttons[8].clone();
+        let cleaned = deck.sanitized();
+        let layout = &cleaned.layouts[0];
+        assert_eq!(layout.buttons[1].as_ref().unwrap().join, Some(Join::Below));
+        assert_eq!(layout.buttons[3].as_ref().unwrap().join, None);
+        assert_eq!(layout.buttons[4], kept_4);
+        assert_eq!(layout.buttons[6].as_ref().unwrap().join, None);
+        assert_eq!(layout.buttons[7].as_ref().unwrap().join, Some(Join::Right));
+        assert_eq!(layout.buttons[8], kept_8);
+        assert!(layout.is_hidden(4));
+        assert!(layout.is_hidden(8));
+        assert!(!layout.is_hidden(6));
+        assert!(layout.visible_button(4).is_none());
+        assert!(layout.visible_button(1).is_some());
+
+        // Vertical partner is joined: slot 1 Below targets 4 which is Below -> slot 1 cleared, 4 kept.
+        let mut deck = Deck::default();
+        let layout = &mut deck.layouts[0];
+        layout.buttons[1].as_mut().unwrap().join = Some(Join::Below);
+        layout.buttons[4].as_mut().unwrap().join = Some(Join::Below);
+        let cleaned = deck.sanitized();
+        let layout = &cleaned.layouts[0];
+        assert_eq!(layout.buttons[1].as_ref().unwrap().join, None);
+        assert_eq!(layout.buttons[4].as_ref().unwrap().join, Some(Join::Below));
+        assert!(!layout.is_hidden(4));
+        assert!(layout.is_hidden(7));
+    }
+
+    #[test]
+    fn joining_an_empty_slot_stays_and_blank_text_join_frees_its_partner() {
+        let mut deck = Deck::default();
+        let layout = &mut deck.layouts[0];
+        layout.buttons[0].as_mut().unwrap().join = Some(Join::Right);
+        layout.buttons[1] = None;
+        layout.buttons[3] = Some(DeckButton {
+            label: "blank".into(),
+            image: None,
+            join: Some(Join::Right),
+            press: Press::Text { text: "   ".into() },
+        });
+        let cleaned = deck.sanitized();
+        let layout = &cleaned.layouts[0];
+        assert_eq!(layout.buttons[0].as_ref().unwrap().join, Some(Join::Right));
+        assert_eq!(layout.buttons[1], None);
+        assert!(layout.is_hidden(1));
+        assert_eq!(layout.buttons[3], None);
+        assert!(!layout.is_hidden(4));
+        assert!(layout.visible_button(4).is_some());
     }
 }

@@ -29,7 +29,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use pocketpad_lib::config::{
-    BarPosition, DeckButton, ImageId, ImageStore, Mode, MonitorKind, PalmRejection, Press, Settings,
+    BarPosition, DeckButton, ImageId, ImageStore, Join, Mode, MonitorKind, PalmRejection, Press,
+    Settings,
 };
 use pocketpad_lib::display::{nearest, place, Area, Layout, Look, Monitors, Shown, Size, SIZES};
 use pocketpad_lib::input::{
@@ -271,6 +272,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 settings.deck.layouts[2].buttons[11] = Some(DeckButton {
                     label: "あいさつ".into(),
                     image: None,
+                    join: None,
                     press: Press::Text {
                         text: "お世話になっております。\nよろしくお願いします。".into(),
                     },
@@ -324,6 +326,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let kept = images.clone();
     thread::spawn(move || {
         for command in io::stdin().lock().lines().map_while(Result::ok) {
+            if let Some(path) = command.strip_prefix("bgfile ") {
+                match std::fs::read(path).and_then(|bytes| kept.add(&bytes)) {
+                    Ok(id) => {
+                        let mut settings = control.settings();
+                        settings.touchpad_background = Some(id);
+                        settings.pen_background = Some(id);
+                        settings.deck.layouts[0].background = Some(id);
+                        control.update_settings(settings);
+                    }
+                    Err(error) => eprintln!("bgfile: {error}"),
+                }
+                line(format_args!("set bgfile"));
+                continue;
+            }
             match command.as_str() {
                 "pause" => control.set_paused(true),
                 "resume" => control.set_paused(false),
@@ -334,9 +350,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     // A phone whose config this leaves as it was hears nothing.
                     line(format_args!("set {command}"));
                 }
-                "mode pen" | "mode monitor" | "mode deck" => {
+                "mode touchpad" | "mode pen" | "mode monitor" | "mode deck" => {
                     let mut settings = control.settings();
                     settings.mode = match command.as_str() {
+                        "mode touchpad" => Mode::Touchpad,
                         "mode pen" => Mode::Pen,
                         "mode monitor" => Mode::Monitor,
                         _ => Mode::Deck,
@@ -353,6 +370,63 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let at = usize::from(settings.deck.selected);
                     settings.deck.layouts[at].buttons[9..].fill(None);
                     control.update_settings(settings);
+                }
+                "joined" => {
+                    let mut settings = control.settings();
+                    let at = usize::from(settings.deck.selected);
+                    let buttons = &mut settings.deck.layouts[at].buttons;
+                    for button in buttons.iter_mut().flatten() {
+                        button.join = None;
+                    }
+                    if let Some(button) = &mut buttons[0] {
+                        button.join = Some(Join::Right);
+                    }
+                    if let Some(button) = &mut buttons[2] {
+                        button.join = Some(Join::Below);
+                    }
+                    control.update_settings(settings);
+                    line(format_args!("set joined"));
+                }
+                "joined tall" => {
+                    let mut settings = control.settings();
+                    let at = usize::from(settings.deck.selected);
+                    let buttons = &mut settings.deck.layouts[at].buttons;
+                    for button in buttons.iter_mut().flatten() {
+                        button.join = None;
+                    }
+                    if let Some(button) = &mut buttons[6] {
+                        button.join = Some(Join::Below);
+                    }
+                    buttons[9..].fill(None);
+                    control.update_settings(settings);
+                    line(format_args!("set joined tall"));
+                }
+                "backgrounds" => {
+                    let mut settings = control.settings();
+                    let add = || kept.add(include_bytes!("../icons/icon.png")).map(Some);
+                    let added = (|| -> io::Result<()> {
+                        settings.touchpad_background = add()?;
+                        settings.pen_background = add()?;
+                        settings.deck.layouts[0].background = add()?;
+                        settings.deck.layouts[1].background = add()?;
+                        settings.deck.layouts[2].background = None;
+                        Ok(())
+                    })();
+                    match added {
+                        Ok(()) => control.update_settings(settings),
+                        Err(error) => eprintln!("backgrounds: {error}"),
+                    }
+                    line(format_args!("set backgrounds"));
+                }
+                "backgrounds clear" => {
+                    let mut settings = control.settings();
+                    settings.touchpad_background = None;
+                    settings.pen_background = None;
+                    for layout in &mut settings.deck.layouts {
+                        layout.background = None;
+                    }
+                    control.update_settings(settings);
+                    line(format_args!("set backgrounds clear"));
                 }
                 "images" => {
                     let mut settings = control.settings();

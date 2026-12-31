@@ -250,6 +250,51 @@ describe('parseConfig', () => {
       expect(withFirst(patch), JSON.stringify(patch)).toBeNull();
     }
   });
+
+  it('validates join and background fields', () => {
+    const id = '0123456789abcdef0123456789abcdef';
+    const [first, second, third] = config.layouts;
+    for (const join of ['right', 'below'] as const) {
+      const parsed = parseConfig(
+        frame({
+          background: id,
+          layouts: [
+            {
+              ...first,
+              background: id,
+              buttons: [{ label: 'x', hold: false, join }, ...Array(11).fill(null)],
+            },
+            second,
+            third,
+          ],
+        }),
+      );
+      expect(parsed?.background).toBe(id);
+      expect(parsed?.layouts[0]?.background).toBe(id);
+      expect(parsed?.layouts[0]?.buttons[0]?.join).toBe(join);
+    }
+    for (const bad of ['', 'A'.repeat(32), '../x', 5, null]) {
+      expect(parseConfig(frame({ background: bad })), String(bad)).toBeNull();
+      expect(
+        parseConfig(frame({ layouts: [{ ...first, background: bad }, second, third] })),
+        String(bad),
+      ).toBeNull();
+    }
+    for (const bad of ['', 'left', 'above', 5, null]) {
+      expect(
+        parseConfig(
+          frame({
+            layouts: [
+              { ...first, buttons: [{ label: 'x', hold: false, join: bad }, ...Array(11).fill(null)] },
+              second,
+              third,
+            ],
+          }),
+        ),
+        String(bad),
+      ).toBeNull();
+    }
+  });
 });
 
 describe('setting up the video', () => {
