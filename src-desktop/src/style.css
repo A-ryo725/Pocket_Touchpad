@@ -1151,6 +1151,19 @@ dialog {
   }
 }
 
+/* Typed or held, side by side. */
+.choices {
+  display: flex;
+  gap: 24px;
+
+  & label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 32px;
+  }
+}
+
 /*
  * Where the wide rail would make `main` narrower than the 461px it needs, the
  * names go under the icons.

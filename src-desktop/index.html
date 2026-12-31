@@ -394,6 +394,13 @@
             <button type="button" id="record" aria-labelledby="record-caption record"></button>
             <small id="record-hint" role="status"></small>
           </div>
+          <div class="field" id="editor-hold-field" role="radiogroup" aria-labelledby="hold-caption">
+            <span id="hold-caption">動き</span>
+            <span class="choices">
+              <label><input type="radio" name="editor-hold" id="editor-press" />1回押す</label>
+              <label><input type="radio" name="editor-hold" id="editor-hold" />押している間</label>
+            </span>
+          </div>
           <label class="field" id="preset-field">
             押せないキーは一覧から選ぶ
             <span class="combo">
@@ -404,6 +411,7 @@
         </div>
         <div class="actions">
           <button value="save" id="save" class="primary">保存</button>
+          <button type="button" id="clear">空にする</button>
           <!-- Not a submit button: Enter in the name field must save. -->
           <button type="button" id="cancel">キャンセル</button>
         </div>

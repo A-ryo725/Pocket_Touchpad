@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Shortcut } from './api';
 import { loadPage } from './dom';
-import { createShortcutEditor } from './editor';
+import { createShortcutEditor, type Named, type RecordOptions } from './editor';
 
 const list = (...names: string[]): Shortcut[] =>
   names.map((label, i) => ({ id: i + 1, label, modifiers: [], key: 'KeyA' }));
@@ -200,5 +200,243 @@ describe('the pause hotkey while recording', () => {
     $('record').click();
     key('keyup', 'KeyL');
     expect(held).toEqual([true]);
+  });
+});
+
+/** What a button of the deck asks of the dialog. */
+describe('the dialog for the deck', () => {
+  const key = (type: 'keydown' | 'keyup', code: string, repeat = false) => {
+    const event = new KeyboardEvent(type, { code, repeat, bubbles: true, cancelable: true });
+    $('record').dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  const down = (...codes: string[]) => codes.forEach((code) => key('keydown', code));
+  const up = (...codes: string[]) => codes.forEach((code) => key('keyup', code));
+  const dialog = () => $<HTMLDialogElement>('editor');
+  const recorded = () => $('record').textContent;
+  const waiting = 'キーを押してください（Escで中止）';
+
+  let save: ReturnType<typeof vi.fn<(saved: Named) => void>>;
+
+  function open(options?: RecordOptions, initial: Named | null = null) {
+    if (dialog().open) dialog().close();
+    held = [];
+    editor.record('ボタン', initial, save, options);
+  }
+
+  function record(options: RecordOptions = { modifiersAlone: true }) {
+    open(options);
+    $('record').click();
+  }
+
+  beforeEach(() => {
+    start(list());
+    save = vi.fn<(saved: Named) => void>();
+  });
+
+  describe('modifiers by themselves', () => {
+    it('records one when it is let go', () => {
+      record();
+      down('ShiftLeft');
+      expect(recorded()).toBe(waiting);
+      // Or the WebView would open its menu on Alt.
+      expect(key('keyup', 'ShiftLeft')).toBe(true);
+      expect(recorded()).toBe('Shift');
+      expect(held).toEqual([true, false]);
+      dialog().close('save');
+      expect(save).toHaveBeenCalledWith({ label: 'Shift', modifiers: [], key: 'ShiftLeft' });
+    });
+
+    it('records those held together once all are let go', () => {
+      record();
+      down('ControlRight', 'ShiftLeft');
+      key('keydown', 'ShiftLeft', true);
+      up('ControlRight');
+      expect(recorded()).toBe(waiting);
+      up('ShiftLeft');
+      expect(recorded()).toBe('Ctrl + Shift');
+    });
+
+    it('leaves out one let go before the next was pressed', () => {
+      record();
+      down('ControlLeft', 'ShiftLeft');
+      up('ShiftLeft');
+      down('AltLeft');
+      up('AltLeft', 'ControlLeft');
+      expect(recorded()).toBe('Ctrl + Alt');
+    });
+
+    it('takes AltGr as the two keys Windows sends', () => {
+      record();
+      down('ControlLeft', 'AltRight');
+      up('ControlLeft', 'AltRight');
+      expect(recorded()).toBe('Ctrl + Alt');
+    });
+
+    it('still records a key pressed with them', () => {
+      record();
+      down('ShiftLeft');
+      $('record').dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyA', shiftKey: true }));
+      expect(recorded()).toBe('Shift + A');
+      up('ShiftLeft', 'KeyA');
+      expect(recorded()).toBe('Shift + A');
+      expect(held).toEqual([true, false]);
+    });
+
+    it('records none once another key has joined them', () => {
+      record();
+      down('ShiftLeft', 'Backquote');
+      up('Backquote', 'ShiftLeft');
+      expect(recorded()).toBe(waiting);
+      // The next ones start afresh.
+      down('ControlLeft');
+      up('ControlLeft');
+      expect(recorded()).toBe('Ctrl');
+    });
+
+    it('never records the Win key', () => {
+      record();
+      for (const codes of [['MetaLeft'], ['ShiftLeft', 'MetaRight']]) {
+        down(...codes);
+        up(...codes);
+        expect(recorded(), codes.join()).toBe(waiting);
+      }
+      expect(held).toEqual([true]);
+    });
+
+    it('ignores the release of one pressed before recording', () => {
+      record();
+      up('ShiftLeft');
+      expect(recorded()).toBe(waiting);
+    });
+
+    it('asks whether it will do, as for any combination', () => {
+      record({ modifiersAlone: true, reject: () => 'だめです' });
+      down('ShiftLeft');
+      up('ShiftLeft');
+      expect(recorded()).toBe(waiting);
+      expect($('record-hint').textContent).toBe('だめです');
+    });
+
+    it('forgets those half pressed when the window loses the focus', () => {
+      record();
+      down('ShiftLeft');
+      $('record').dispatchEvent(new FocusEvent('blur'));
+      up('ShiftLeft');
+      expect(recorded()).toBe('クリックしてキーを押す');
+      expect(held).toEqual([true, false]);
+      // Nor do they join the next recording.
+      $('record').click();
+      down('AltLeft');
+      up('AltLeft');
+      expect(recorded()).toBe('Alt');
+    });
+
+    it('records none after the dialog has closed', () => {
+      record();
+      down('ShiftLeft');
+      dialog().close();
+      up('ShiftLeft');
+      expect(held).toEqual([true, false]);
+      expect(recorded()).not.toBe('Shift');
+      open({ modifiersAlone: true });
+      expect(recorded()).toBe('クリックしてキーを押す');
+    });
+
+    it('is not offered to the other callers', () => {
+      for (const options of [undefined, { modifiersAlone: false }, { keysOnly: true }]) {
+        open(options);
+        $('record').click();
+        down('ShiftLeft');
+        up('ShiftLeft');
+        expect(recorded()).toBe(waiting);
+        expect($('record-hint').textContent).toBe('続けて、もう1つのキーを押してください');
+      }
+    });
+
+    it('offers them in the list only when they will do', () => {
+      const preset = $<HTMLSelectElement>('preset');
+      const offered = () => [...preset.options].map((o) => o.text);
+      open({ modifiersAlone: true });
+      expect(offered().slice(1, 5)).toEqual(['Space', 'Shift', 'Ctrl', 'Alt']);
+      preset.value = '1';
+      preset.dispatchEvent(new Event('change'));
+      expect(recorded()).toBe('Shift');
+      dialog().close('save');
+      expect(save).toHaveBeenCalledWith({ label: 'Shift', modifiers: [], key: 'ShiftLeft' });
+      open();
+      expect(offered()).not.toContain('Shift');
+      expect(offered()[1]).toBe('Win + D');
+    });
+  });
+
+  describe('typed or held', () => {
+    const radio = (name: string) =>
+      [...dialog().querySelectorAll('label')]
+        .find((label) => label.textContent!.trim() === name)!
+        .querySelector('input')!;
+    const shown = () => !radio('1回押す').closest('[hidden]');
+    const space = { label: '手のひら', modifiers: [], key: 'Space' };
+
+    it('is asked only when the caller asks for it', () => {
+      open({ asksHold: true });
+      expect(shown()).toBe(true);
+      open();
+      expect(shown()).toBe(false);
+      dialog().close('save');
+      open(undefined, { ...space, hold: true });
+      dialog().close('save');
+      expect(save.mock.lastCall![0]).not.toHaveProperty('hold');
+    });
+
+    it('starts from what the button does now, or typed', () => {
+      open({ asksHold: true }, { ...space, hold: true });
+      expect(radio('押している間').checked).toBe(true);
+      dialog().close('save');
+      expect(save).toHaveBeenLastCalledWith({ ...space, hold: true });
+      open({ asksHold: true }, space);
+      expect(radio('1回押す').checked).toBe(true);
+      dialog().close('save');
+      expect(save).toHaveBeenLastCalledWith({ ...space, hold: false });
+    });
+
+    it('gives back what was chosen', () => {
+      open({ asksHold: true }, space);
+      radio('押している間').click();
+      dialog().close('save');
+      expect(save).toHaveBeenLastCalledWith({ ...space, hold: true });
+    });
+  });
+
+  describe('空にする', () => {
+    const button = () =>
+      [...dialog().querySelectorAll('button')].find((b) => b.textContent === '空にする')!;
+
+    it('empties the slot and saves nothing', () => {
+      const clear = vi.fn();
+      open({ clear }, { label: 'a', modifiers: [], key: 'KeyA' });
+      expect(button().hidden).toBe(false);
+      // Enter in the name field must still save.
+      expect(button().type).toBe('button');
+      button().click();
+      expect(clear).toHaveBeenCalledTimes(1);
+      expect(dialog().open).toBe(false);
+      expect(save).not.toHaveBeenCalled();
+    });
+
+    it('gives the pause hotkey back before emptying', () => {
+      // What the PC had been told by the time the slot was emptied.
+      let told: boolean[] = [];
+      record({ clear: () => (told = [...held]) });
+      button().click();
+      expect(told).toEqual([true, false]);
+    });
+
+    it('is not offered to the other callers', () => {
+      const clear = vi.fn();
+      open({ clear });
+      open();
+      expect(button().hidden).toBe(true);
+    });
   });
 });

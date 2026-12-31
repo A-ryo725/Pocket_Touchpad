@@ -53,6 +53,22 @@ const MODIFIER_NAMES: Record<Os, Record<Modifier, string>> = {
   macos: { primary: 'Cmd', ctrl: 'Control', alt: 'Option', shift: 'Shift', meta: 'Cmd' },
 };
 
+/** The modifiers that will do by themselves. Not Win: let go, it opens the Start menu. */
+const ALONE = new Map<string, Modifier>([
+  ['ControlLeft', 'ctrl'],
+  ['ShiftLeft', 'shift'],
+  ['AltLeft', 'alt'],
+]);
+
+/** Modifiers held together, in press order: the last is the key. Null if they will not do. */
+export function modifierCombo(codes: string[]): Combo | null {
+  const keys = [...new Set(codes.map((code) => code.replace(/Right$/, 'Left')))];
+  const key = keys.pop();
+  const modifiers = keys.map((code) => ALONE.get(code));
+  if (!key || !ALONE.has(key) || modifiers.includes(undefined)) return null;
+  return { modifiers: modifiers as Modifier[], key };
+}
+
 export function heldModifiers(event: Pressed): Modifier[] {
   const held: [boolean, Modifier][] = [
     [event.metaKey, 'meta'],
@@ -71,9 +87,10 @@ export function fromKeyboardEvent(event: Pressed): Combo | null {
 
 /** The name on each key of the combination. */
 export function keyNames(combo: Combo, os: Os): string[] {
+  const alone = ALONE.get(combo.key);
   return [
     ...combo.modifiers.map((m) => MODIFIER_NAMES[os][m]),
-    KEY_NAMES.get(combo.key) ?? combo.key,
+    alone ? MODIFIER_NAMES[os][alone] : (KEY_NAMES.get(combo.key) ?? combo.key),
   ];
 }
 
@@ -103,8 +120,11 @@ export function nextId(list: Shortcut[]): number {
   return id;
 }
 
-/** Combinations the OS takes before the window can see them. */
-export function presets(os: Os): (Combo & { label: string })[] {
+/**
+ * Combinations the OS takes before the window can see them, after the keys
+ * most often held if modifiers alone will do.
+ */
+export function presets(os: Os, modifiersAlone = false): (Combo & { label: string })[] {
   const preset = (label: string, key: string, ...modifiers: Modifier[]) => ({
     label,
     modifiers,
@@ -121,7 +141,9 @@ export function presets(os: Os): (Combo & { label: string })[] {
           preset('画面の切り取り', 'KeyS', 'meta', 'shift'),
           preset('ウィンドウを閉じる', 'F4', 'alt'),
         ];
+  const held = modifiersAlone ? ['Space', 'ShiftLeft', 'ControlLeft', 'AltLeft'] : [];
   return [
+    ...held.map((key) => preset(format({ modifiers: [], key }, os), key)),
     ...system,
     preset('Esc', 'Escape'),
     preset('音量＋', 'AudioVolumeUp'),

@@ -7,6 +7,7 @@ import {
   fromKeyboardEvent,
   heldModifiers,
   keyNames,
+  modifierCombo,
   move,
   nextId,
   presets,
@@ -14,7 +15,7 @@ import {
 } from './shortcuts';
 
 /** A combination with the name the user gave it. */
-export type Named = Combo & { label: string };
+export type Named = Combo & { label: string; hold?: boolean };
 
 /** What the dialog asks for, if not a named combination. */
 export interface RecordOptions {
@@ -22,7 +23,15 @@ export interface RecordOptions {
   keysOnly?: boolean;
   /** Why a pressed combination will not do, or null. */
   reject?(combo: Combo): string | null;
+  /** Ctrl, Shift and Alt will do by themselves. */
+  modifiersAlone?: boolean;
+  /** Asks whether the keys are typed or held; the answer comes back in `hold`. */
+  asksHold?: boolean;
+  /** Offers 空にする. */
+  clear?(): void;
 }
+
+const MODIFIER_CODE = /^(Control|Shift|Alt|Meta)(Left|Right)$/;
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -46,6 +55,9 @@ export function createShortcutEditor(options: EditorOptions) {
   const hint = $('record-hint');
   const preset = $<HTMLSelectElement>('preset');
   const save = $<HTMLButtonElement>('save');
+  const pressChoice = $<HTMLInputElement>('editor-press');
+  const holdChoice = $<HTMLInputElement>('editor-hold');
+  const clearButton = $<HTMLButtonElement>('clear');
   const confirmReset = $<HTMLDialogElement>('confirm-reset');
 
   let shortcuts: Shortcut[] = [];
@@ -55,6 +67,14 @@ export function createShortcutEditor(options: EditorOptions) {
   let done: (saved: Named) => void = () => {};
   let combo: Combo | null = null;
   let reject: RecordOptions['reject'];
+  let modifiersAlone = false;
+  let asksHold = false;
+  let clear: RecordOptions['clear'];
+  let offered: ReturnType<typeof presets> = [];
+  /** The modifiers down while recording, in press order. */
+  let down: string[] = [];
+  /** Those down at the last press; null once another key has joined them. */
+  let together: string[] | null = null;
   let recording = false;
   /** What the PC was last told about reading a key. */
   let told = false;
@@ -123,27 +143,47 @@ export function createShortcutEditor(options: EditorOptions) {
   /** With the recorded key still down, the PC is told once it has been let go. */
   function stopRecording(keyDown = false) {
     recording = false;
+    down = [];
     hint.textContent = '';
     showCombo();
     if (!keyDown) tell(false);
+  }
+
+  /** Ends the recording with the combination, unless it will not do. */
+  function take(pressed: Combo, keyDown: boolean) {
+    const refusal = reject?.(pressed);
+    if (refusal) {
+      hint.textContent = refusal;
+      return;
+    }
+    combo = pressed;
+    stopRecording(keyDown);
   }
 
   function open(
     title: string,
     initial: Named | null,
     save: (saved: Named) => void,
-    { keysOnly = false, reject: refuse }: RecordOptions = {},
+    options: RecordOptions = {},
   ) {
+    const { keysOnly = false } = options;
     done = save;
-    reject = refuse;
+    reject = options.reject;
+    modifiersAlone = options.modifiersAlone ?? false;
+    asksHold = options.asksHold ?? false;
+    clear = options.clear;
+    $('editor-hold-field').hidden = !asksHold;
+    (initial?.hold ? holdChoice : pressChoice).checked = true;
+    clearButton.hidden = !clear;
     $('editor-label-field').hidden = keysOnly;
     $('preset-field').hidden = keysOnly;
     combo = initial && { modifiers: initial.modifiers, key: initial.key };
     label.value = initial?.label ?? '';
     $('editor-title').textContent = title;
+    offered = presets(os, modifiersAlone);
     preset.replaceChildren(
       new Option('選んでください', ''),
-      ...presets(os).map((p, i) => new Option(format(p, os), String(i))),
+      ...offered.map((p, i) => new Option(format(p, os), String(i))),
     );
     dialog.returnValue = '';
     stopRecording();
@@ -197,27 +237,32 @@ export function createShortcutEditor(options: EditorOptions) {
     event.stopPropagation();
     taken = event.code;
     if (event.repeat) return;
-    const held = heldModifiers(event);
-    if (event.code === 'Escape' && held.length === 0) return stopRecording();
-    const pressed = fromKeyboardEvent(event);
-    if (pressed) {
-      const refusal = reject?.(pressed);
-      if (refusal) {
-        hint.textContent = refusal;
-        return;
-      }
-      combo = pressed;
-      return stopRecording(true);
+    if (event.code === 'Escape' && heldModifiers(event).length === 0) return stopRecording();
+    const modifierOnly = MODIFIER_CODE.test(event.code);
+    if (!modifierOnly) together = null;
+    else if (modifiersAlone) {
+      // A new start once the last ones have all been let go.
+      if (!down.length) together = [];
+      down.push(event.code);
+      together &&= [...down];
     }
-    const modifierOnly = /^(Control|Shift|Alt|Meta)(Left|Right)$/.test(event.code);
+    const pressed = fromKeyboardEvent(event);
+    if (pressed) return take(pressed, true);
     hint.textContent = modifierOnly ? '続けて、もう1つのキーを押してください' : 'このキーは使えません';
   });
   // A released Space clicks the button, which would start recording again.
   record.addEventListener('keyup', (event) => {
-    if (event.code !== taken) return;
-    taken = null;
+    if (event.code === taken) {
+      taken = null;
+      event.preventDefault();
+      if (!recording) tell(false);
+    }
+    if (!down.includes(event.code)) return;
+    // Or the WebView would open its menu on Alt.
     event.preventDefault();
-    if (!recording) tell(false);
+    down = down.filter((code) => code !== event.code);
+    const pressed = !down.length && together && modifierCombo(together);
+    if (pressed) take(pressed, false);
   });
   // Escape ends the recording, not the dialog.
   dialog.addEventListener('cancel', (event) => {
@@ -225,7 +270,7 @@ export function createShortcutEditor(options: EditorOptions) {
   });
 
   preset.addEventListener('change', () => {
-    const chosen = presets(os)[Number(preset.value || NaN)];
+    const chosen = offered[Number(preset.value || NaN)];
     if (!chosen) return;
     combo = { modifiers: chosen.modifiers, key: chosen.key };
     if (!label.value.trim()) label.value = chosen.label;
@@ -234,10 +279,14 @@ export function createShortcutEditor(options: EditorOptions) {
 
   dialog.addEventListener('close', () => {
     recording = false;
-    // Before what was recorded is saved.
+    down = [];
+    // Before what was recorded is saved, or the slot emptied.
     tell(false);
+    if (dialog.returnValue === 'clear') return clear?.();
     if (dialog.returnValue !== 'save' || !combo) return;
-    done({ label: label.value.trim() || autoLabel(combo, os), ...combo });
+    const named: Named = { label: label.value.trim() || autoLabel(combo, os), ...combo };
+    if (asksHold) named.hold = holdChoice.checked;
+    done(named);
   });
 
   /**
@@ -257,6 +306,7 @@ export function createShortcutEditor(options: EditorOptions) {
   }
 
   $('cancel').addEventListener('click', () => dialog.close());
+  clearButton.addEventListener('click', () => dialog.close('clear'));
   add.addEventListener('click', () => edit(null));
   $('reset').addEventListener('click', () => {
     confirmReset.returnValue = '';

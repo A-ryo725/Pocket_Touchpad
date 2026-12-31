@@ -5,6 +5,7 @@ import {
   autoLabel,
   format,
   fromKeyboardEvent,
+  modifierCombo,
   move,
   nextId,
   presets,
@@ -53,6 +54,31 @@ describe('fromKeyboardEvent', () => {
   });
 });
 
+describe('modifierCombo', () => {
+  it('takes the last pressed as the key and the rest as modifiers', () => {
+    expect(modifierCombo(['ShiftLeft'])).toEqual({ modifiers: [], key: 'ShiftLeft' });
+    expect(modifierCombo(['ControlLeft', 'AltLeft', 'ShiftLeft'])).toEqual({
+      modifiers: ['ctrl', 'alt'],
+      key: 'ShiftLeft',
+    });
+  });
+
+  it('counts the right-hand keys as the left-hand ones', () => {
+    expect(modifierCombo(['ControlRight', 'ShiftLeft'])).toEqual({
+      modifiers: ['ctrl'],
+      key: 'ShiftLeft',
+    });
+    expect(modifierCombo(['AltRight'])).toEqual({ modifiers: [], key: 'AltLeft' });
+    expect(modifierCombo(['ShiftLeft', 'ShiftRight'])).toEqual({ modifiers: [], key: 'ShiftLeft' });
+  });
+
+  it('refuses the Win key, other keys and nothing at all', () => {
+    for (const codes of [[], ['MetaLeft'], ['MetaRight'], ['MetaLeft', 'ShiftLeft'], ['KeyA']]) {
+      expect(modifierCombo(codes), codes.join()).toBeNull();
+    }
+  });
+});
+
 describe('format', () => {
   it('writes the keys the way Windows names them', () => {
     const windows = (modifiers: Shortcut['modifiers'], key: string) =>
@@ -64,6 +90,14 @@ describe('format', () => {
     expect(windows([], 'Digit7')).toBe('7');
     expect(windows([], 'AudioVolumeUp')).toBe('音量を上げる');
     expect(windows([], 'F11')).toBe('F11');
+  });
+
+  it('names a modifier that is the key itself', () => {
+    const alone = (key: string, os: 'windows' | 'macos') => format({ modifiers: [], key }, os);
+    expect(alone('ShiftLeft', 'windows')).toBe('Shift');
+    expect(alone('ControlLeft', 'windows')).toBe('Ctrl');
+    expect(alone('AltLeft', 'windows')).toBe('Alt');
+    expect(alone('AltLeft', 'macos')).toBe('Option');
   });
 
   it('uses the Mac names on a Mac', () => {
@@ -125,6 +159,15 @@ describe('presets', () => {
       expect.arrayContaining(['Win + D', 'Alt + Tab', 'Esc', '再生 / 停止', 'ミュート']),
     );
     expect(combos('macos')).toEqual(expect.arrayContaining(['Cmd + Tab', '再生 / 停止']));
+  });
+
+  it('adds the keys that are held, when modifiers alone will do', () => {
+    const labelled = presets('windows', true).slice(0, 4);
+    expect(labelled.map((p) => format(p, 'windows'))).toEqual(['Space', 'Shift', 'Ctrl', 'Alt']);
+    expect(labelled.map((p) => p.label)).toEqual(['Space', 'Shift', 'Ctrl', 'Alt']);
+    expect(presets('windows', true).slice(4)).toEqual(presets('windows'));
+    expect(combos('windows')[0]).toBe('Win + D');
+    expect(combos('windows')).not.toContain('Shift');
   });
 
   it('fits the labels the PC side keeps', () => {
