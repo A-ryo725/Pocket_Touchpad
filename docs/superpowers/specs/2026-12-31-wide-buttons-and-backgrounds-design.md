@@ -1,6 +1,6 @@
 # つなげたボタンと、背景の画像（設計）
 
-作成: 2026-12-31。状態: 未実装。作り方の手がかりは、実装計画（`docs/superpowers/plans/2026-12-31-wide-buttons-and-backgrounds.md`）。
+作成: 2026-12-31。状態: 実装済み、実機は未確認。作り方の手がかりは、実装計画（`docs/superpowers/plans/2026-12-31-wide-buttons-and-backgrounds.md`）。
 左手デバイスの設計（`2026-12-31-left-hand-device-design.md`）と、ボタンの画像の設計（`2026-12-31-button-images-design.md`）に足す。
 
 ## 何を作るか、なぜか
