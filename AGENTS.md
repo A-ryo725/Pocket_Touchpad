@@ -67,6 +67,7 @@
         ├── protocol/        # バイナリプロトコル定義・パーサー（単体テスト必須）
         ├── input/           # OS入力抽象化レイヤー
         │   ├── mod.rs       # InputBackend トレイト、加速度・サブピクセル・フェイルセーフ
+        │   ├── clipboard.rs # 文章を貼り付けるためのクリップボード（Clipboard トレイトとWindows実装）
         │   ├── windows.rs   # Windows SendInput 実装 (#[cfg(target_os = "windows")])
         │   └── macos.rs     # macOS CGEventPost 実装 (#[cfg(target_os = "macos")])
         ├── screen/          # PC画面の映像
@@ -98,7 +99,6 @@
 
 ### 4.2 設定の一元化とスマホUIの誤操作防止ルール
 - **スマホ画面に歯車ボタンや設定UIを絶対に置かない**。感度・加速度・スクロール設定・ショートカット登録・スマホ画面レイアウト切替（クリックボタンやショートカットバーの表示ON/OFF）はすべて **PC側ソフト（`src-desktop/`）に一元化** する。
-  - 例外：左手デバイスで、登録済みの配置を選ぶタブだけはスマホに置いてよい。編集はPC側だけ。
 - 設定同期（`0x07`）は **PC → スマホの片方向プッシュ** とし、PC側設定ファイルを唯一の正（Single Source of Truth）とする。
 - `src-mobile/` にはReact/Vue等の重いフレームワークを導入しない。ビルド成果物（HTML+CSS+JS合計）は **100KB以下（目標50KB以下）** を厳守する。
 - スマホ側CSS/イベントで以下を徹底し、ブラウザ内誤操作を完全にロックする：
