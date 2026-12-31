@@ -15,7 +15,8 @@ use ::windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::apart::{Destroyed, Kind};
-use super::{Aim, Contact, InputBackend, InputError, Key, MouseButton, PenSample};
+use super::clipboard::WindowsClipboard;
+use super::{Aim, Clipboard, Contact, InputBackend, InputError, Key, MouseButton, PenSample};
 use crate::display::Area;
 
 static DESTROYED: Mutex<Destroyed> = Mutex::new(Destroyed::never());
@@ -90,6 +91,10 @@ impl InputBackend for WindowsBackend {
 
     fn touch_cancel(&mut self) {
         self.touch.cancel();
+    }
+
+    fn clipboard(&self) -> Box<dyn Clipboard> {
+        Box::new(WindowsClipboard)
     }
 }
 

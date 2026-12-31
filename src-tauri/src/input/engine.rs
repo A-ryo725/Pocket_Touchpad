@@ -1,10 +1,11 @@
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::{
-    Aim, Contact, InputBackend, InputError, Key, Modifier, MouseButton, PenPhase, PenSample,
-    TargetOs, TouchPhase, TouchSample, MAX_TOUCHES,
+    Aim, Clipboard, Contact, InputBackend, InputError, Key, Modifier, MouseButton, PenPhase,
+    PenSample, TargetOs, TouchPhase, TouchSample, MAX_TOUCHES,
 };
-use crate::config::{Action, Deck, Gestures, Mode, Settings, Shortcut, Turn, SLOTS};
+use crate::config::{Action, Deck, Gestures, Mode, Press, Settings, Shortcut, Turn, SLOTS};
 use crate::protocol::{ButtonState, ClientEvent, Gesture};
 
 /// Feel of the pointer and scroll. Speeds are finger CSS px per ms.
@@ -203,14 +204,16 @@ impl Device {
         modifiers.iter().all(|m| self.press_key(m.key(os), by)) && self.press_key(key, by)
     }
 
-    /// Presses a combination and lets go of it again.
-    fn chord(&mut self, modifiers: &[Modifier], key: Key) {
+    /// Presses a combination and lets go of it again. Returns whether all of
+    /// it was pressed.
+    fn chord(&mut self, modifiers: &[Modifier], key: Key) -> bool {
         // A key stuck by an earlier failure would change this combination.
         if self.has_stuck_key() {
-            return;
+            return false;
         }
-        self.press_combination(modifiers, key, CHORD);
+        let pressed = self.press_combination(modifiers, key, CHORD);
         self.let_go(CHORD);
+        pressed
     }
 
     /// Keeps a combination down for `by`, or none of it.
@@ -443,6 +446,8 @@ pub struct InputEngine {
     gestures: Gestures,
     deck: Deck,
     mode: Mode,
+    /// The text the latest event asked to have pasted.
+    paste: Option<Arc<str>>,
     /// As the backend was last told.
     aim: Option<Aim>,
     tip: Tip,
@@ -471,6 +476,7 @@ impl InputEngine {
             gestures: Gestures::default(),
             deck: Deck::default(),
             mode: Mode::default(),
+            paste: None,
             aim: None,
             tip: Tip::Up,
             motion: Motion::default(),
@@ -567,6 +573,7 @@ impl InputEngine {
         now: Instant,
     ) -> Option<Navigation> {
         self.device.said = Said::default();
+        self.paste = None;
         self.retry_pending();
         if self.session != Some(session) {
             return None;
@@ -625,6 +632,27 @@ impl InputEngine {
             } => self.turn_dial(layout, role, steps),
         }
         None
+    }
+
+    /// The backend's, for the thread that pastes.
+    pub fn clipboard(&self) -> Box<dyn Clipboard> {
+        self.device.backend.clipboard()
+    }
+
+    /// The text the latest event given to `handle` asked to have pasted. The
+    /// caller puts it in the clipboard, which may be kept waiting, and then
+    /// calls `paste`.
+    pub fn take_paste(&mut self) -> Option<Arc<str>> {
+        self.paste.take()
+    }
+
+    /// Presses the paste keys once, if `session` is still the current one and
+    /// still a left-hand device. Returns whether it did.
+    pub fn paste(&mut self, session: u64) -> bool {
+        self.retry_pending();
+        self.session == Some(session)
+            && self.mode == Mode::Deck
+            && self.device.chord(&[Modifier::Primary], Key::KeyV)
     }
 
     /// What the latest event given to `handle` made the OS hear of. A frame
@@ -720,7 +748,9 @@ impl InputEngine {
             Action::MiddleClick => {
                 self.click(MouseButton::Middle);
             }
-            Action::Shortcut { modifiers, key, .. } => self.device.chord(modifiers, *key),
+            Action::Shortcut { modifiers, key, .. } => {
+                self.device.chord(modifiers, *key);
+            }
         }
     }
 
@@ -739,9 +769,16 @@ impl InputEngine {
             .layouts
             .get(usize::from(layout))
             .and_then(|layout| layout.buttons.get(usize::from(slot))?.as_ref());
-        match button {
-            Some(button) if button.hold => self.device.hold(&button.modifiers, button.key, by),
-            Some(button) => self.device.chord(&button.modifiers, button.key),
+        match button.map(|button| &button.press) {
+            Some(Press::Text { text }) => self.paste = Some(text.clone()),
+            Some(Press::Keys {
+                modifiers,
+                key,
+                hold: true,
+            }) => self.device.hold(modifiers, *key, by),
+            Some(Press::Keys { modifiers, key, .. }) => {
+                self.device.chord(modifiers, *key);
+            }
             None => {}
         }
     }
@@ -831,7 +868,9 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::config::{Action, Deck, DeckButton, Gestures, KeyCombo, Role, Shortcut, Turn};
+    use crate::config::{
+        Action, Deck, DeckButton, Gestures, KeyCombo, Press, Role, Shortcut, Turn,
+    };
     use crate::display::Area;
     use crate::input::{
         Contact, InputError, Key, Modifier, MouseButton, PenPhase, PenSample, TargetOs, TouchPhase,
@@ -2617,17 +2656,25 @@ mod tests {
     const SPACE_DOWN: Call = Call::Key(Key::Space, true);
     const SPACE_UP: Call = Call::Key(Key::Space, false);
 
+    const TEXT: &str = "一行目\n二行目";
+
     /// What the tests of the deck press. Slot 4 of the first layout is free,
-    /// and the second one has a single role.
+    /// its slot 6 pastes, and the second one has a single role.
     fn test_deck() -> Deck {
         let button = |modifiers: &[Modifier], key, hold| {
             Some(DeckButton {
                 label: "b".into(),
-                modifiers: modifiers.to_vec(),
-                key,
-                hold,
+                press: Press::Keys {
+                    modifiers: modifiers.to_vec(),
+                    key,
+                    hold,
+                },
             })
         };
+        let text = Some(DeckButton {
+            label: "t".into(),
+            press: Press::Text { text: TEXT.into() },
+        });
         let role = |turn| Role {
             label: "r".into(),
             turn,
@@ -2645,6 +2692,7 @@ mod tests {
         first.buttons[2] = button(&[], Key::ControlLeft, true);
         first.buttons[3] = button(&[Modifier::Ctrl], Key::Space, true);
         first.buttons[5] = shift.clone();
+        first.buttons[6] = text;
         first.dial = vec![
             role(Turn::Zoom),
             role(Turn::Scroll),
@@ -2897,6 +2945,111 @@ mod tests {
         // A release is taken from any layout.
         rig.send(deck_button(1, 0, false));
         assert_eq!(rig.rec.take(), [SHIFT_UP]);
+    }
+
+    /// The slot of the first layout that pastes.
+    const PASTES: u8 = 6;
+
+    /// Ctrl+V, or Cmd+V, as one press.
+    fn paste_keys() -> [Call; 4] {
+        let primary = Modifier::Primary.key(TargetOs::current());
+        [
+            Call::Key(primary, true),
+            Call::Key(Key::KeyV, true),
+            Call::Key(Key::KeyV, false),
+            Call::Key(primary, false),
+        ]
+    }
+
+    #[test]
+    fn a_text_button_presses_nothing_and_asks_once_for_its_paste() {
+        let mut rig = deck_rig();
+        assert_eq!(down(&mut rig, PASTES), []);
+        assert_eq!(rig.engine.take_paste().as_deref(), Some(TEXT));
+        assert_eq!(rig.engine.take_paste(), None);
+        assert_eq!(up(&mut rig, PASTES), []);
+        assert_eq!(rig.engine.take_paste(), None);
+
+        // One not taken is not handed out for a later event.
+        down(&mut rig, PASTES);
+        down(&mut rig, 1);
+        assert_eq!(rig.engine.take_paste(), None);
+    }
+
+    #[test]
+    fn a_text_button_asks_nothing_where_a_button_does_nothing() {
+        let mut rig = deck_rig();
+        down(&mut rig, PASTES);
+        let old = rig.session;
+        rig.session = rig.engine.begin_session();
+        rig.engine
+            .handle(old, &deck_button(0, PASTES, true), rig.start);
+        assert_eq!(rig.engine.take_paste(), None, "another connection");
+
+        rig.engine.apply_settings(&second_layout());
+        down(&mut rig, PASTES);
+        assert_eq!(rig.engine.take_paste(), None, "another layout");
+
+        rig.engine.apply_settings(&mode_settings(Mode::Touchpad));
+        down(&mut rig, PASTES);
+        assert_eq!(rig.engine.take_paste(), None, "another mode");
+    }
+
+    #[test]
+    fn a_paste_presses_the_primary_modifier_and_v() {
+        let mut rig = deck_rig();
+        assert!(rig.engine.paste(rig.session));
+        assert_eq!(rig.rec.take(), paste_keys());
+    }
+
+    #[test]
+    fn a_paste_joins_what_is_held() {
+        let mut rig = deck_rig();
+        down(&mut rig, 0);
+        assert!(rig.engine.paste(rig.session));
+        assert_eq!(rig.rec.take(), paste_keys());
+        assert_eq!(up(&mut rig, 0), [SHIFT_UP]);
+    }
+
+    #[test]
+    fn a_paste_is_for_the_same_connection_and_the_deck_only() {
+        let mut rig = deck_rig();
+        let old = rig.session;
+        rig.session = rig.engine.begin_session();
+        assert!(!rig.engine.paste(old), "a replaced connection");
+        rig.engine.end_session(rig.session);
+        assert!(!rig.engine.paste(rig.session), "an ended connection");
+        rig.session = rig.engine.begin_session();
+        rig.engine.apply_settings(&mode_settings(Mode::Touchpad));
+        assert!(!rig.engine.paste(rig.session), "another mode");
+        assert_eq!(rig.rec.take(), []);
+    }
+
+    #[test]
+    fn a_paste_presses_nothing_while_a_key_is_stuck() {
+        let mut rig = deck_rig();
+        down(&mut rig, 0);
+        rig.rec.fail(&[SHIFT_UP]);
+        up(&mut rig, 0);
+        assert!(!rig.engine.paste(rig.session));
+        // Only the release, tried once more.
+        assert_eq!(rig.rec.take(), [SHIFT_UP]);
+
+        // Which goes through, and then the paste does.
+        rig.rec.fail(&[]);
+        assert!(rig.engine.paste(rig.session));
+        let mut expected = vec![SHIFT_UP];
+        expected.extend(paste_keys());
+        assert_eq!(rig.rec.take(), expected);
+    }
+
+    #[test]
+    fn a_paste_the_os_refuses_leaves_nothing_down() {
+        let mut rig = deck_rig();
+        let [primary_down, v_down, _, primary_up] = paste_keys();
+        rig.rec.fail(&[v_down]);
+        assert!(!rig.engine.paste(rig.session));
+        assert_eq!(rig.rec.take(), [primary_down, v_down, primary_up]);
     }
 
     #[test]

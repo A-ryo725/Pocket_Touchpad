@@ -1844,6 +1844,17 @@ async function main(browser, binary, host) {
     assert.deepEqual(hand.since(from), pressed([primary, 'KeyZ']));
   });
 
+  await deckStep('a text button puts its text in the clipboard and pastes it', async (from) => {
+    await choose(3);
+    await deck.tap(await on('あいさつ', 1));
+    await hand.wait(from, `key ${primary} up`);
+    assert.deepEqual(hand.since(from), [
+      'clipboard "お世話になっております。\\nよろしくお願いします。"',
+      ...pressed([primary, 'KeyV']),
+    ]);
+    await choose(1);
+  });
+
   await deckStep('another layout chosen on the PC lets go of Shift', async (from) => {
     const shift = await on('Shift', 1);
     await deck.start(shift);

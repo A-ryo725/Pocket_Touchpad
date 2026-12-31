@@ -1,5 +1,6 @@
 use std::convert::Infallible;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -7,9 +8,9 @@ use serde::Serialize;
 use tokio::sync::{watch, Notify};
 use tokio::time::sleep;
 
-use crate::config::Settings;
+use crate::config::{Mode, Settings};
 use crate::display::{Area, Display, Hold, Layout, Monitors, News, Shown, Size};
-use crate::input::{main_aim, screen_aspect, Aim, InputEngine, Navigation, Said};
+use crate::input::{main_aim, screen_aspect, Aim, Clipboard, InputEngine, Navigation, Said};
 use crate::network::{generate_token, token_matches};
 use crate::protocol::{self, ClientEvent};
 use crate::screen::{platform_source, Source};
@@ -18,6 +19,8 @@ use crate::screen::{platform_source, Source};
 const RTT_SAMPLES: usize = 60;
 /// How often `shutdown` tries again, as no timer outlives the process.
 const SHUTDOWN_RETRIES: u32 = 5;
+/// Pastes that wait behind the one being made; more are dropped.
+const PASTES_WAITING: usize = 4;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Timing {
@@ -38,6 +41,13 @@ pub struct Timing {
     pub monitor_linger: Duration,
     /// The longest `hold_display` waits.
     pub monitor_hold: Duration,
+    /// Pause between attempts at a clipboard another program has open.
+    pub paste_retry: Duration,
+    /// How long they go on before the paste is given up.
+    pub paste_patience: Duration,
+    /// The least from the paste keys to the next text in the clipboard, so that
+    /// the program has read the one before.
+    pub paste_gap: Duration,
 }
 
 impl Default for Timing {
@@ -51,6 +61,9 @@ impl Default for Timing {
             screen_restart: Duration::from_secs(1),
             monitor_linger: Duration::from_secs(10),
             monitor_hold: Duration::from_secs(10),
+            paste_retry: Duration::from_millis(10),
+            paste_patience: Duration::from_millis(300),
+            paste_gap: Duration::from_millis(150),
         }
     }
 }
@@ -219,6 +232,13 @@ struct State {
 }
 
 impl State {
+    /// Whether what the phone of `session` asked to have pasted still is to be.
+    fn wants_paste(&self, session: u64) -> bool {
+        self.phone.as_ref().is_some_and(|p| p.session == session)
+            && !self.paused
+            && self.settings.mode == Mode::Deck
+    }
+
     fn check(&self, token: &str, client: &str) -> Result<(), Refusal> {
         if self.shut_down {
             Err(Refusal::ShuttingDown)
@@ -249,6 +269,54 @@ fn remember(state: &mut State) -> Option<(i32, i32)> {
     Some(at)
 }
 
+/// A text a phone has asked to have pasted.
+struct Paste {
+    session: u64,
+    text: Arc<str>,
+}
+
+/// Puts one text after another in the clipboard and has it pasted. A thread of
+/// its own, as the clipboard may keep it waiting; it ends when the hub is gone,
+/// which it therefore holds only weakly, and never while it waits.
+fn paste_in_turn(
+    hub: Weak<Hub>,
+    pastes: Receiver<Paste>,
+    mut clipboard: Box<dyn Clipboard>,
+    timing: Timing,
+) {
+    let mut pasted_at: Option<Instant> = None;
+    for Paste { session, text } in pastes {
+        if let Some(at) = pasted_at {
+            thread::sleep(timing.paste_gap.saturating_sub(at.elapsed()));
+        }
+        let deadline = Instant::now() + timing.paste_patience;
+        let copied = loop {
+            let Some(hub) = hub.upgrade() else { return };
+            // What nobody waits for is not to replace what has been copied.
+            if !hub.lock().wants_paste(session) {
+                break false;
+            }
+            drop(hub);
+            if clipboard.set_text(&text).is_ok() {
+                break true;
+            }
+            if Instant::now() >= deadline {
+                break false;
+            }
+            thread::sleep(timing.paste_retry);
+        };
+        // Without the text in it, the keys would paste what was copied before.
+        if !copied {
+            continue;
+        }
+        let Some(hub) = hub.upgrade() else { return };
+        // Asked again in the same step as the keys are pressed.
+        if hub.update(|state| state.wants_paste(session) && state.engine.paste(session)) {
+            pasted_at = Some(Instant::now());
+        }
+    }
+}
+
 /// Everything the connections and the app share.
 pub struct Hub {
     state: Mutex<State>,
@@ -260,6 +328,8 @@ pub struct Hub {
     /// which is not for while the state is locked.
     display: OnceLock<Display>,
     monitor_moved: OnceLock<MonitorMoved>,
+    /// To the thread that pastes. Sending never waits.
+    pastes: SyncSender<Paste>,
     pub(super) timing: Timing,
     /// Origin of the ping timestamps.
     epoch: Instant,
@@ -309,7 +379,9 @@ impl Hub {
     pub fn with_timing(mut engine: InputEngine, settings: Settings, timing: Timing) -> Arc<Hub> {
         let settings = settings.sanitized();
         engine.apply_settings(&settings);
-        Arc::new(Hub {
+        let clipboard = engine.clipboard();
+        let (pastes, queued) = sync_channel(PASTES_WAITING);
+        let hub = Arc::new(Hub {
             state: Mutex::new(State {
                 engine,
                 settings,
@@ -334,9 +406,13 @@ impl Hub {
             screen_source: OnceLock::new(),
             display: OnceLock::new(),
             monitor_moved: OnceLock::new(),
+            pastes,
             timing,
             epoch: Instant::now(),
-        })
+        });
+        let weak = Arc::downgrade(&hub);
+        thread::spawn(move || paste_in_turn(weak, queued, clipboard, timing));
+        hub
     }
 
     /// `tell` is called after each back or forward click the OS has taken. It
@@ -818,7 +894,7 @@ impl Hub {
                 Said::default()
             }
             event => {
-                let (navigation, said) = self.update(|state| {
+                let (navigation, said, text) = self.update(|state| {
                     if state.phone.as_ref().is_some_and(|p| p.session == session) {
                         state.rate.frames = state.rate.frames.saturating_add(1);
                     }
@@ -826,8 +902,12 @@ impl Hub {
                         return Default::default();
                     }
                     let navigation = state.engine.handle(session, &event, Instant::now());
-                    (navigation, state.engine.said())
+                    (navigation, state.engine.said(), state.engine.take_paste())
                 });
+                if let Some(text) = text {
+                    // A full queue, or a thread that has died, loses the paste.
+                    let _ = self.pastes.try_send(Paste { session, text });
+                }
                 // Told once the input is out and the state unlocked.
                 if let (Some(navigation), Some(tell)) = (navigation, self.navigated.get()) {
                     tell(navigation);
@@ -961,10 +1041,11 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::*;
-    use crate::config::{Mode, MonitorKind};
+    use crate::config::{DeckButton, Mode, MonitorKind, Press};
     use crate::display::{Area, Layout, Look, Shown};
     use crate::input::{
-        Aim, Contact, InputBackend, InputError, Key, MouseButton, Navigation, PenPhase, PenSample,
+        Aim, Clipboard, Contact, InputBackend, InputError, Key, Modifier, MouseButton, Navigation,
+        PenPhase, PenSample, TargetOs,
     };
     use crate::protocol::{ButtonState, TouchPhase, TouchSample};
 
@@ -979,6 +1060,67 @@ mod tests {
         moves: Arc<AtomicU32>,
         /// How often it was told of a pen.
         pens: Arc<AtomicU32>,
+        /// Its keys and its clipboard.
+        board: Arc<Board>,
+    }
+
+    /// Something done that a paste is made of.
+    #[derive(Clone, Debug, PartialEq)]
+    enum Did {
+        Copy(String),
+        Key(Key, bool),
+    }
+
+    #[derive(Default)]
+    struct Board {
+        /// The texts the clipboard took and the keys pressed, in order.
+        log: Mutex<Vec<(Did, Instant)>>,
+        /// Attempts at the clipboard, refused ones too.
+        tries: AtomicU32,
+        /// This many attempts find it in use.
+        busy: AtomicU32,
+        /// Every attempt at this text finds it in use.
+        never: Mutex<&'static str>,
+        /// An attempt waits while a test holds this.
+        gate: Mutex<()>,
+    }
+
+    impl Board {
+        fn note(&self, did: Did) {
+            self.log.lock().unwrap().push((did, Instant::now()));
+        }
+
+        fn done(&self) -> Vec<Did> {
+            let log = self.log.lock().unwrap();
+            log.iter().map(|(did, _)| did.clone()).collect()
+        }
+
+        fn hold(&self) -> MutexGuard<'_, ()> {
+            self.gate.lock().unwrap()
+        }
+
+        fn tried(&self) -> u32 {
+            self.tries.load(Ordering::SeqCst)
+        }
+    }
+
+    struct FakeClipboard(Arc<Board>);
+
+    impl Clipboard for FakeClipboard {
+        fn set_text(&mut self, text: &str) -> Result<(), InputError> {
+            let board = &self.0;
+            board.tries.fetch_add(1, Ordering::SeqCst);
+            drop(board.gate.lock());
+            let busy = board
+                .busy
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok();
+            if busy || *board.never.lock().unwrap() == text {
+                return Err(InputError::Rejected);
+            }
+            board.note(Did::Copy(text.into()));
+            Ok(())
+        }
     }
 
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1008,8 +1150,12 @@ mod tests {
         fn scroll(&mut self, _: i32, _: i32) -> Result<(), InputError> {
             Ok(())
         }
-        fn key(&mut self, _: Key, _: bool) -> Result<(), InputError> {
+        fn key(&mut self, k: Key, down: bool) -> Result<(), InputError> {
+            self.board.note(Did::Key(k, down));
             Ok(())
+        }
+        fn clipboard(&self) -> Box<dyn Clipboard> {
+            Box::new(FakeClipboard(self.board.clone()))
         }
         fn zoom(&mut self, _: i32) -> Result<(), InputError> {
             Ok(())
@@ -1075,6 +1221,251 @@ mod tests {
         assert_eq!(timing.first_touch_repeat, Duration::from_millis(10));
         assert_eq!(timing.monitor_linger, Duration::from_secs(10));
         assert_eq!(timing.monitor_hold, Duration::from_secs(10));
+        assert_eq!(timing.paste_retry, Duration::from_millis(10));
+        assert_eq!(timing.paste_patience, Duration::from_millis(300));
+        assert_eq!(timing.paste_gap, Duration::from_millis(150));
+    }
+
+    /// The texts of the first slots of the deck of `pasting_hub`.
+    const TEXTS: [&str; 6] = ["1", "2", "3", "4", "5", "6"];
+    /// And the slot behind them, which presses a key.
+    const KEY_SLOT: u8 = 6;
+    /// How long what must not happen is given to happen.
+    const SETTLE: Duration = Duration::from_millis(300);
+
+    fn pasting_deck() -> Settings {
+        let mut settings = Settings {
+            mode: Mode::Deck,
+            ..Settings::default()
+        };
+        let button = |press| {
+            Some(DeckButton {
+                label: "b".into(),
+                press,
+            })
+        };
+        let buttons = &mut settings.deck.layouts[0].buttons;
+        for (slot, text) in buttons.iter_mut().zip(TEXTS) {
+            *slot = button(Press::Text { text: text.into() });
+        }
+        buttons[usize::from(KEY_SLOT)] = button(Press::Keys {
+            modifiers: Vec::new(),
+            key: Key::KeyB,
+            hold: false,
+        });
+        settings
+    }
+
+    /// A left-hand device whose clipboard is waited for as long as `patience`.
+    fn pasting_hub(patience: Duration, gap: Duration) -> (Arc<Hub>, Arc<Board>) {
+        let recorder = Recorder::default();
+        let settings = pasting_deck();
+        let engine = InputEngine::new(Box::new(recorder.clone()), &settings);
+        let timing = Timing {
+            paste_retry: Duration::from_millis(1),
+            paste_patience: patience,
+            paste_gap: gap,
+            ..Timing::default()
+        };
+        let hub = Hub::with_timing(engine, settings, timing);
+        (hub, recorder.board)
+    }
+
+    fn press(hub: &Arc<Hub>, claim: &Claim, slot: u8) {
+        let event = ClientEvent::DeckButton {
+            layout: 0,
+            slot,
+            down: true,
+        };
+        hub.handle(claim.session, event);
+    }
+
+    /// What the paste keys come to.
+    fn paste_keys() -> [Did; 4] {
+        let primary = Modifier::Primary.key(TargetOs::current());
+        [
+            Did::Key(primary, true),
+            Did::Key(Key::KeyV, true),
+            Did::Key(Key::KeyV, false),
+            Did::Key(primary, false),
+        ]
+    }
+
+    fn pasted(text: &str) -> Vec<Did> {
+        let mut all = vec![Did::Copy(text.into())];
+        all.extend(paste_keys());
+        all
+    }
+
+    /// Waits for as much as `expected`, and says whether that is what was done.
+    fn expect(board: &Board, expected: &[Did]) {
+        eventually("done", || board.done().len() >= expected.len());
+        assert_eq!(board.done(), expected);
+    }
+
+    #[test]
+    fn a_text_is_put_in_the_clipboard_and_then_pasted() {
+        let (hub, board) = pasting_hub(PATIENCE, Duration::ZERO);
+        let claim = connect(&hub);
+        press(&hub, &claim, 0);
+        expect(&board, &pasted("1"));
+    }
+
+    #[test]
+    fn nothing_is_pressed_until_the_clipboard_takes_the_text() {
+        let (hub, board) = pasting_hub(PATIENCE, Duration::ZERO);
+        board.busy.store(3, Ordering::SeqCst);
+        let claim = connect(&hub);
+        press(&hub, &claim, 0);
+        expect(&board, &pasted("1"));
+        assert_eq!(board.tried(), 4);
+    }
+
+    #[test]
+    fn a_text_the_clipboard_never_takes_is_given_up_and_the_next_one_pasted() {
+        let (hub, board) = pasting_hub(Duration::from_millis(100), Duration::ZERO);
+        *board.never.lock().unwrap() = "1";
+        let claim = connect(&hub);
+        press(&hub, &claim, 0);
+        press(&hub, &claim, 1);
+        // Never what was copied before in place of the first one.
+        expect(&board, &pasted("2"));
+        assert!(board.tried() > 2, "tried once only");
+    }
+
+    #[test]
+    fn input_goes_on_while_the_clipboard_is_waited_for() {
+        let (hub, board) = pasting_hub(PATIENCE, Duration::ZERO);
+        let claim = connect(&hub);
+        let key = [Did::Key(Key::KeyB, true), Did::Key(Key::KeyB, false)];
+
+        // Inside the clipboard, which does not answer.
+        let gate = board.hold();
+        press(&hub, &claim, 0);
+        eventually("asked", || board.tried() == 1);
+        press(&hub, &claim, KEY_SLOT);
+        assert_eq!(board.done(), key);
+        drop(gate);
+        expect(&board, &[&key[..], &pasted("1")].concat());
+
+        // And between the attempts at one in use.
+        board.log.lock().unwrap().clear();
+        *board.never.lock().unwrap() = "2";
+        press(&hub, &claim, 1);
+        press(&hub, &claim, KEY_SLOT);
+        assert_eq!(board.done(), key);
+        let tried = board.tried();
+        eventually("still trying", || board.tried() > tried);
+    }
+
+    #[test]
+    fn a_disconnect_while_the_text_is_put_in_pastes_nothing() {
+        let (hub, board) = pasting_hub(PATIENCE, Duration::ZERO);
+        let claim = connect(&hub);
+        let gate = board.hold();
+        press(&hub, &claim, 0);
+        eventually("asked", || board.tried() == 1);
+        drop(claim);
+        drop(gate);
+        let claim = connect(&hub);
+        press(&hub, &claim, 1);
+        expect(&board, &[vec![Did::Copy("1".into())], pasted("2")].concat());
+    }
+
+    /// Stops the pasting while a text is put in and another waits its turn.
+    fn stopped_while_pasting(stop: impl Fn(&Hub), go_on: impl Fn(&Hub)) {
+        let (hub, board) = pasting_hub(PATIENCE, Duration::ZERO);
+        let claim = connect(&hub);
+        let gate = board.hold();
+        press(&hub, &claim, 0);
+        eventually("asked", || board.tried() == 1);
+        press(&hub, &claim, 1);
+        stop(&hub);
+        drop(gate);
+        thread::sleep(SETTLE);
+        // Neither pasted, and the waiting one not even copied.
+        assert_eq!(board.done(), [Did::Copy("1".into())]);
+
+        go_on(&hub);
+        press(&hub, &claim, 2);
+        expect(&board, &[vec![Did::Copy("1".into())], pasted("3")].concat());
+    }
+
+    #[test]
+    fn a_pause_pastes_nothing() {
+        stopped_while_pasting(|hub| hub.set_paused(true), |hub| hub.set_paused(false));
+    }
+
+    #[test]
+    fn another_use_of_the_phone_pastes_nothing() {
+        let touchpad = |hub: &Hub| {
+            hub.update_settings(Settings {
+                mode: Mode::Touchpad,
+                ..pasting_deck()
+            });
+        };
+        stopped_while_pasting(touchpad, |hub| hub.update_settings(pasting_deck()));
+    }
+
+    #[test]
+    fn a_hung_clipboard_does_not_keep_the_app_from_shutting_down() {
+        let (hub, board) = pasting_hub(PATIENCE, Duration::ZERO);
+        let claim = connect(&hub);
+        let gate = board.hold();
+        press(&hub, &claim, 0);
+        eventually("asked", || board.tried() == 1);
+        hub.shutdown();
+        drop(gate);
+        thread::sleep(SETTLE);
+        assert_eq!(board.done(), [Did::Copy("1".into())]);
+    }
+
+    #[test]
+    fn a_text_is_not_replaced_right_after_it_was_pasted() {
+        let gap = Duration::from_millis(100);
+        let (hub, board) = pasting_hub(PATIENCE, gap);
+        let claim = connect(&hub);
+        press(&hub, &claim, 0);
+        press(&hub, &claim, 1);
+        expect(&board, &[pasted("1"), pasted("2")].concat());
+        let log = board.log.lock().unwrap();
+        let (v_up, next_copy) = (log[3].1, log[5].1);
+        assert!(next_copy - v_up >= gap, "{:?}", next_copy - v_up);
+    }
+
+    #[test]
+    fn only_four_pastes_wait_their_turn() {
+        let (hub, board) = pasting_hub(PATIENCE, Duration::ZERO);
+        let claim = connect(&hub);
+        let gate = board.hold();
+        press(&hub, &claim, 0);
+        eventually("asked", || board.tried() == 1);
+        for slot in 1..6 {
+            press(&hub, &claim, slot);
+        }
+        drop(gate);
+        let mut expected = TEXTS[..5]
+            .iter()
+            .flat_map(|t| pasted(t))
+            .collect::<Vec<_>>();
+        expect(&board, &expected);
+        // The sixth has been dropped, not put off.
+        press(&hub, &claim, 0);
+        expected.extend(pasted("1"));
+        expect(&board, &expected);
+    }
+
+    #[test]
+    fn the_thread_that_pastes_ends_with_the_hub() {
+        let (hub, board) = pasting_hub(PATIENCE, Duration::ZERO);
+        let claim = connect(&hub);
+        press(&hub, &claim, 0);
+        expect(&board, &pasted("1"));
+        drop(claim);
+        drop(hub);
+        // The engine and its backend went with the hub; the thread's clipboard
+        // goes when it has ended.
+        eventually("ended", || Arc::strong_count(&board) == 1);
     }
 
     #[test]

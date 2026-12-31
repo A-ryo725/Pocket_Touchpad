@@ -14,7 +14,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub use deck::{Deck, DeckButton, DeckLayout, Role, Turn, LAYOUTS, MAX_ROLES, SLOTS};
+pub use deck::{Deck, DeckButton, DeckLayout, Press, Role, Turn, LAYOUTS, MAX_ROLES, SLOTS};
 pub use gestures::{Action, Gestures};
 pub use hotkey::{Hotkey, KeyCombo};
 pub use shortcuts::{default_shortcuts, Shortcut};
@@ -328,7 +328,7 @@ impl<'a> From<&'a DeckLayout> for ClientLayout<'a> {
             buttons: layout.buttons.each_ref().map(|button| {
                 button.as_ref().map(|button| ClientButton {
                     label: &button.label,
-                    hold: button.hold,
+                    hold: matches!(button.press, Press::Keys { hold: true, .. }),
                 })
             }),
         }
@@ -494,9 +494,17 @@ mod tests {
         first.buttons[0] = None;
         second.buttons[3] = Some(DeckButton {
             label: "全選択".into(),
-            modifiers: vec![Modifier::Primary],
-            key: Key::KeyA,
-            hold: true,
+            press: Press::Keys {
+                modifiers: vec![Modifier::Primary],
+                key: Key::KeyA,
+                hold: true,
+            },
+        });
+        second.buttons[5] = Some(DeckButton {
+            label: "あいさつ".into(),
+            press: Press::Text {
+                text: "お世話になっております。\n".into(),
+            },
         });
         second.dial.truncate(2);
         third.name = "会議".into();
@@ -1097,10 +1105,18 @@ mod tests {
             ..Settings::default()
         };
         settings.deck.layouts[1].buttons[4] = None;
+        settings.deck.layouts[0].buttons[7] = Some(DeckButton {
+            label: "あいさつ".into(),
+            press: Press::Text {
+                text: "ひみつの文章".into(),
+            },
+        });
         settings.deck.selected = 1;
         let text = settings.client_config_json(false, 1.6);
         assert!(!text.contains("\"modifiers\""), "{text}");
         assert!(!text.contains("\"key\""), "{text}");
+        assert!(!text.contains("\"text\""), "{text}");
+        assert!(!text.contains("ひみつの文章"), "{text}");
 
         let sent: Value = serde_json::from_str(&text).unwrap();
         let button = |label: &str, hold: bool| json!({"label": label, "hold": hold});
@@ -1116,7 +1132,7 @@ mod tests {
                     button("貼り付け", false),
                     button("選択解除", false),
                     button("ブラシ", false),
-                    button("消しゴム", false),
+                    button("あいさつ", false),
                     button("Alt", true),
                     button("Space", true),
                     button("Shift", true),

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
@@ -8,6 +10,7 @@ pub const LAYOUTS: usize = 3;
 pub const SLOTS: usize = 12;
 pub const MAX_ROLES: usize = 4;
 const MAX_NAME_CHARS: usize = 10;
+const MAX_TEXT_CHARS: usize = 1000;
 
 /// The layouts of the left-hand device, of which the PC chooses one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -29,10 +32,26 @@ pub struct DeckLayout {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeckButton {
     pub label: String,
-    pub modifiers: Vec<Modifier>,
-    pub key: Key,
-    /// Down for as long as it is touched, instead of pressed once.
-    pub hold: bool,
+    #[serde(flatten)]
+    pub press: Press,
+}
+
+/// What a button does. The file tells the two apart by their fields, and takes
+/// one with both for a text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Press {
+    /// Pasted once; never sent to the phone.
+    Text {
+        /// Shared, so that pressing the button copies nothing.
+        text: Arc<str>,
+    },
+    Keys {
+        modifiers: Vec<Modifier>,
+        key: Key,
+        /// Down for as long as it is touched, instead of pressed once.
+        hold: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,22 +76,18 @@ impl Default for Deck {
         use Key::*;
         use Modifier::{Alt, Ctrl, Meta, Primary, Shift};
 
-        let button = |label: &str, modifiers: &[Modifier], key| {
+        let keyed = |label: &str, modifiers: &[Modifier], key, hold| {
             Some(DeckButton {
                 label: label.to_string(),
-                modifiers: modifiers.to_vec(),
-                key,
-                hold: false,
+                press: Press::Keys {
+                    modifiers: modifiers.to_vec(),
+                    key,
+                    hold,
+                },
             })
         };
-        let held = |label: &str, key| {
-            Some(DeckButton {
-                label: label.to_string(),
-                modifiers: Vec::new(),
-                key,
-                hold: true,
-            })
-        };
+        let button = |label, modifiers, key| keyed(label, modifiers, key, false);
+        let held = |label, key| keyed(label, &[], key, true);
         let role = |label: &str, turn| Role {
             label: label.to_string(),
             turn,
@@ -199,12 +214,46 @@ impl Deck {
                 };
                 tidy_text(&mut role.label, MAX_LABEL_CHARS, || kind.to_string());
             }
-            for button in layout.buttons.iter_mut().flatten() {
-                tidy_label(&mut button.label, button.key);
+            for slot in &mut layout.buttons {
+                if slot.as_mut().is_some_and(|button| !button.tidy()) {
+                    *slot = None;
+                }
             }
         }
         self
     }
+}
+
+impl DeckButton {
+    /// False if there is nothing left for it to do.
+    fn tidy(&mut self) -> bool {
+        match &mut self.press {
+            Press::Keys { key, .. } => tidy_label(&mut self.label, *key),
+            Press::Text { text } => {
+                *text = clean_text(text).into();
+                // The first line with something on it, if there is one.
+                let Some(line) = text.lines().map(str::trim).find(|line| !line.is_empty()) else {
+                    return false;
+                };
+                tidy_text(&mut self.label, MAX_LABEL_CHARS, || {
+                    let cut: String = line.chars().take(MAX_LABEL_CHARS).collect();
+                    cut.trim_end().to_string()
+                });
+            }
+        }
+        true
+    }
+}
+
+/// With `\n` as the only line end, no other control character but the tab, and
+/// no longer than there is room for.
+fn clean_text(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .chars()
+        .filter(|&c| matches!(c, '\n' | '\t') || !c.is_control())
+        .take(MAX_TEXT_CHARS)
+        .collect()
 }
 
 impl DeckLayout {
@@ -268,9 +317,11 @@ mod tests {
         {
             let expected = DeckButton {
                 label: label.into(),
-                modifiers: modifiers.to_vec(),
-                key,
-                hold,
+                press: Press::Keys {
+                    modifiers: modifiers.to_vec(),
+                    key,
+                    hold,
+                },
             };
             let case = format!("{} {}", layout.name, slot + 1);
             assert_eq!(button.as_ref(), Some(&expected), "{case}");
@@ -441,6 +492,87 @@ mod tests {
             json!("scrollSideways")
         );
         assert_eq!(Deck::deserialize(value).unwrap(), deck);
+    }
+
+    fn text_button(label: &str, text: &str) -> DeckButton {
+        DeckButton {
+            label: label.into(),
+            press: Press::Text { text: text.into() },
+        }
+    }
+
+    /// What is left of a text button once a file holding it has been read.
+    fn tidied(label: &str, text: &str) -> Option<DeckButton> {
+        let mut deck = Deck::default();
+        deck.layouts[0].buttons[0] = Some(text_button(label, text));
+        deck.sanitized().layouts[0].buttons[0].take()
+    }
+
+    #[test]
+    fn a_text_button_is_a_label_and_a_text_in_the_file() {
+        let mut deck = Deck::default();
+        deck.layouts[2].buttons[11] = Some(text_button("あいさつ", "一行目\n二行目"));
+        let value = serde_json::to_value(&deck).unwrap();
+        assert_eq!(
+            value["layouts"][2]["buttons"][11],
+            json!({"label": "あいさつ", "text": "一行目\n二行目"})
+        );
+        assert_eq!(Deck::deserialize(value).unwrap(), deck);
+    }
+
+    #[test]
+    fn a_button_with_both_a_text_and_a_key_is_a_text() {
+        let mut value = serde_json::to_value(Deck::default()).unwrap();
+        value["layouts"][0]["buttons"][0]["text"] = json!("こんにちは");
+        let deck = Deck::deserialize(value).unwrap();
+        assert_eq!(
+            deck.layouts[0].buttons[0],
+            Some(text_button("元に戻す", "こんにちは"))
+        );
+    }
+
+    #[test]
+    fn a_text_keeps_its_lines_and_tabs_and_no_other_control_characters() {
+        assert_eq!(
+            tidied("x", " a\r\nb\rc\n\n\td\0e\u{7}f\u{7f}g\u{85}h \n"),
+            Some(text_button("x", " a\nb\nc\n\n\tdefgh \n"))
+        );
+    }
+
+    #[test]
+    fn a_text_is_cut_to_1000_characters() {
+        let longest = "😀".repeat(1000);
+        assert_eq!(tidied("x", &longest), Some(text_button("x", &longest)));
+        assert_eq!(
+            tidied("x", &format!("{longest}a")),
+            Some(text_button("x", &longest))
+        );
+        // Counted after what is dropped.
+        assert_eq!(
+            tidied("x", &format!("\0\r\n{}", "あ".repeat(999))),
+            Some(text_button("x", &format!("\n{}", "あ".repeat(999))))
+        );
+    }
+
+    #[test]
+    fn a_text_of_nothing_to_see_frees_the_slot() {
+        for blank in ["", "   ", "\r\n\t\n", "\u{3000}\n ", "\0\u{1b}"] {
+            assert_eq!(tidied("あいさつ", blank), None, "{blank:?}");
+        }
+    }
+
+    #[test]
+    fn a_text_button_without_a_name_is_named_after_its_first_line() {
+        let text = format!("\n \t\n  {}  \nnext", "あ".repeat(30));
+        assert_eq!(
+            tidied(" ", &text),
+            Some(text_button(&"あ".repeat(20), &text))
+        );
+        assert_eq!(tidied("", "短い "), Some(text_button("短い", "短い ")));
+        assert_eq!(
+            tidied(&"い".repeat(30), "x"),
+            Some(text_button(&"い".repeat(20), "x"))
+        );
     }
 
     #[test]

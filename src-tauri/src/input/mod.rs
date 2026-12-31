@@ -1,5 +1,6 @@
 #[cfg(any(target_os = "windows", test))]
 mod apart;
+mod clipboard;
 mod engine;
 #[cfg(any(target_os = "windows", test))]
 mod fingers;
@@ -11,6 +12,7 @@ mod windows;
 
 use std::fmt;
 
+pub use clipboard::Clipboard;
 pub use engine::{InputEngine, Navigation, Said, Tuning};
 pub use keys::{Key, Modifier, TargetOs};
 /// For CI's tests, which take its devices away by hand.
@@ -89,6 +91,10 @@ pub trait InputBackend: Send {
     /// Takes every finger away, as if it had never meant to touch. Cannot
     /// fail; nothing if no finger is touching.
     fn touch_cancel(&mut self);
+    /// The clipboard, for the thread that pastes.
+    fn clipboard(&self) -> Box<dyn Clipboard> {
+        Box::new(clipboard::NoClipboard)
+    }
 }
 
 /// The main screen, to aim at while no other is chosen.

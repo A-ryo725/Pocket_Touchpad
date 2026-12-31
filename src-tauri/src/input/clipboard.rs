@@ -1,0 +1,102 @@
+use super::InputError;
+
+/// Apart from the other input, as whoever has the clipboard may keep it
+/// waiting.
+pub trait Clipboard: Send {
+    /// Replaces what was copied. After an error nothing is to be pasted.
+    fn set_text(&mut self, text: &str) -> Result<(), InputError>;
+}
+
+/// Stands in where there is no clipboard to write to.
+pub(super) struct NoClipboard;
+
+impl Clipboard for NoClipboard {
+    fn set_text(&mut self, _: &str) -> Result<(), InputError> {
+        Err(InputError::Unsupported)
+    }
+}
+
+/// `text` as Windows' programs expect it of the clipboard.
+#[cfg(any(target_os = "windows", test))]
+fn wide_text(text: &str) -> Vec<u16> {
+    text.replace('\n', "\r\n")
+        .encode_utf16()
+        .chain([0])
+        .collect()
+}
+
+#[cfg(target_os = "windows")]
+pub(super) use windows::WindowsClipboard;
+
+#[cfg(target_os = "windows")]
+mod windows {
+    use std::mem::size_of_val;
+
+    use ::windows::core::{Error, Result};
+    use ::windows::Win32::Foundation::{GlobalFree, HANDLE};
+    use ::windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use ::windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    use ::windows::Win32::System::Ole::CF_UNICODETEXT;
+
+    use super::{wide_text, Clipboard, InputError};
+
+    pub struct WindowsClipboard;
+
+    impl Clipboard for WindowsClipboard {
+        /// Fails at once while another program has the clipboard open.
+        fn set_text(&mut self, text: &str) -> std::result::Result<(), InputError> {
+            let wide = wide_text(text);
+            // With no window: one that does not answer its messages would keep
+            // other programs waiting.
+            // SAFETY: closed below on this thread, whatever happens between.
+            unsafe { OpenClipboard(None) }.map_err(|_| InputError::Rejected)?;
+            // SAFETY: the clipboard is open.
+            let replaced = unsafe { replace(&wide) };
+            // SAFETY: opened above. There is nothing to do if it fails.
+            let _ = unsafe { CloseClipboard() };
+            replaced.map_err(|_| InputError::Rejected)
+        }
+    }
+
+    /// Puts `wide`, which ends in NUL, in place of what the clipboard holds.
+    ///
+    /// # Safety
+    /// The clipboard must be open.
+    unsafe fn replace(wide: &[u16]) -> Result<()> {
+        // SAFETY: the caller has it open. The block is as large as `wide`, is
+        // written while locked, and stays ours to free until it is taken.
+        unsafe {
+            EmptyClipboard()?;
+            let memory = GlobalAlloc(GMEM_MOVEABLE, size_of_val(wide))?;
+            let to = GlobalLock(memory).cast::<u16>();
+            let taken = if to.is_null() {
+                Err(Error::from_thread())
+            } else {
+                to.copy_from_nonoverlapping(wide.as_ptr(), wide.len());
+                // Reports an error, although there is none, as it unlocks.
+                let _ = GlobalUnlock(memory);
+                SetClipboardData(CF_UNICODETEXT.0.into(), Some(HANDLE(memory.0))).map(drop)
+            };
+            if taken.is_err() {
+                let _ = GlobalFree(Some(memory));
+            }
+            taken
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_for_windows_has_its_line_ends_and_ends_in_nul() {
+        assert_eq!(
+            wide_text("a\nあ😀\n"),
+            [0x61, 0x0d, 0x0a, 0x3042, 0xd83d, 0xde00, 0x0d, 0x0a, 0]
+        );
+        assert_eq!(wide_text(""), [0]);
+    }
+}

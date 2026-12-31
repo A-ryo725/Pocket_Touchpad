@@ -2,7 +2,9 @@
 //!
 //! cargo run --example dev_server -- [--show-buttons] [--show-bar] [--bar-top] [--ignore-palms] [--pen] [--monitor] [--extend] [--deck] [--screen FILE] [--port N] [--host IP]
 //!
-//! The first line of output is `URL http://...`, then one line per injected call.
+//! The first line of output is `URL http://...`, then one line per injected call,
+//! and `clipboard "..."` for a text put there. `--deck` gives the last button of
+//! the third layout such a text.
 //! Typing `pause` or `resume` does what pausing in the app does,
 //! `screen on` or `screen off` what the switch for showing the screen does,
 //! `mode pen`, `mode monitor` or `mode deck` what the choice of use does, and
@@ -22,11 +24,13 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use pocketpad_lib::config::{BarPosition, Mode, MonitorKind, PalmRejection, Settings};
+use pocketpad_lib::config::{
+    BarPosition, DeckButton, Mode, MonitorKind, PalmRejection, Press, Settings,
+};
 use pocketpad_lib::display::{nearest, place, Area, Layout, Look, Monitors, Shown, Size, SIZES};
 use pocketpad_lib::input::{
-    Aim, Contact, InputBackend, InputEngine, InputError, Key, MouseButton, PenPhase, PenSample,
-    TouchPhase, MAX_TOUCHES,
+    Aim, Clipboard, Contact, InputBackend, InputEngine, InputError, Key, MouseButton, PenPhase,
+    PenSample, TouchPhase, MAX_TOUCHES,
 };
 use pocketpad_lib::network::candidates;
 use pocketpad_lib::screen::{Picture, Source};
@@ -76,7 +80,20 @@ struct Printer {
     fingers: [Option<(u16, u16)>; MAX_TOUCHES],
 }
 
+struct PrintedClipboard;
+
+impl Clipboard for PrintedClipboard {
+    fn set_text(&mut self, text: &str) -> Result<(), InputError> {
+        line(format_args!("clipboard {text:?}"));
+        Ok(())
+    }
+}
+
 impl InputBackend for Printer {
+    fn clipboard(&self) -> Box<dyn Clipboard> {
+        Box::new(PrintedClipboard)
+    }
+
     fn move_rel(&mut self, dx: i32, dy: i32) -> Result<(), InputError> {
         line(format_args!("move {dx} {dy}"));
         Ok(())
@@ -219,7 +236,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--bar-top" => settings.shortcut_bar_position = BarPosition::Top,
             "--ignore-palms" => settings.palm_rejection = PalmRejection::Auto,
             "--pen" => settings.mode = Mode::Pen,
-            "--deck" => settings.mode = Mode::Deck,
+            "--deck" => {
+                settings.mode = Mode::Deck;
+                settings.deck.layouts[2].buttons[11] = Some(DeckButton {
+                    label: "あいさつ".into(),
+                    press: Press::Text {
+                        text: "お世話になっております。\nよろしくお願いします。".into(),
+                    },
+                });
+            }
             "--monitor" => {
                 settings.mode = Mode::Monitor;
                 settings.monitor_kind = MonitorKind::Mirror;
