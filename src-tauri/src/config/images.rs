@@ -69,11 +69,6 @@ pub(super) fn read_image<'de, D: Deserializer<'de>>(
     Ok(given.as_str().and_then(ImageId::parse))
 }
 
-/// A `hideName` in the settings, likewise.
-pub(super) fn read_hide_name<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
-    Ok(Value::deserialize(deserializer)? == Value::Bool(true))
-}
-
 /// What the content says it is, of the two kinds that are kept.
 pub fn mime(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {

@@ -144,8 +144,6 @@ export interface Face {
 
 export interface Shortcut extends Face {
   id: number;
-  /** The image is shown alone. */
-  hideName?: boolean;
 }
 
 /** `auto` ignores palms on a tablet's screen only. */
@@ -156,8 +154,6 @@ export type Mode = 'touchpad' | 'pen' | 'monitor' | 'deck';
 
 export interface DeckButton extends Face {
   hold: boolean;
-  /** The image is shown alone. */
-  hideName?: boolean;
 }
 
 /** A layout of the left-hand device, as shown; its keys stay on the PC. */
@@ -205,10 +201,6 @@ const isFace = (face: any) =>
   (face.image === undefined ||
     (typeof face.image === 'string' && /^[0-9a-f]{32}$/.test(face.image)));
 
-/** A face whose name may be left out. */
-const isButton = (button: any) =>
-  isFace(button) && ['undefined', 'boolean'].includes(typeof button.hideName);
-
 const isLayout = (layout: any) =>
   Array.isArray(layout?.dial) &&
   layout.dial.length >= 1 &&
@@ -216,7 +208,7 @@ const isLayout = (layout: any) =>
   layout.dial.every(isFace) &&
   Array.isArray(layout.buttons) &&
   layout.buttons.length === 12 &&
-  layout.buttons.every((b: any) => b === null || (isButton(b) && typeof b.hold === 'boolean'));
+  layout.buttons.every((b: any) => b === null || (isFace(b) && typeof b.hold === 'boolean'));
 
 export function parseConfig(text: string): ClientConfig | null {
   let raw: any;
@@ -248,7 +240,7 @@ export function parseConfig(text: string): ClientConfig | null {
     Array.isArray(config.gestures) &&
     config.gestures.every((g: any) => typeof g === 'number') &&
     Array.isArray(config.shortcuts) &&
-    config.shortcuts.every((s: any) => isButton(s) && typeof s.id === 'number') &&
+    config.shortcuts.every((s: any) => isFace(s) && typeof s.id === 'number') &&
     Array.isArray(config.layouts) &&
     config.layouts.length === 3 &&
     config.layouts.every(isLayout) &&

@@ -10,9 +10,8 @@
 //! `mode pen`, `mode monitor` or `mode deck` what the choice of use does, and
 //! `layout 1` to `layout 3` what the choice of a layout of the deck does.
 //! `rows 3` leaves the bottom row of that layout free.
-//! `images` puts an image on buttons 1 (with its name), 2 and 10 (held) and on
-//! the first role of the layout chosen, and on shortcuts 1 (with its name) and
-//! 2; `images lost` removes their files. A `screen` or `images` command is
+//! `images` puts an image on buttons 1, 2 and 10 (held) and on the first role of
+//! the layout chosen, and on shortcuts 1 and 2; `images lost` removes their files. A `screen` or `images` command is
 //! followed by the line `set ...` once it is in.
 //!
 //! `--monitor` is the second monitor that shows the same as the main screen, and
@@ -231,11 +230,11 @@ fn add_images(settings: &mut Settings, images: &ImageStore) -> io::Result<()> {
         images.add(include_bytes!("../icons/icon.png")).map(Some)
     };
     let layout = &mut settings.deck.layouts[usize::from(settings.deck.selected)];
-    for (slot, hide_name) in [(0, false), (1, true), (9, true)] {
+    for slot in [0, 1, 9] {
         let Some(button) = &mut layout.buttons[slot] else {
             continue;
         };
-        (button.image, button.hide_name) = (add()?, hide_name);
+        button.image = add()?;
         if slot == 9 {
             if let Press::Keys { hold, .. } = &mut button.press {
                 *hold = true;
@@ -245,8 +244,8 @@ fn add_images(settings: &mut Settings, images: &ImageStore) -> io::Result<()> {
     if let Some(role) = layout.dial.first_mut() {
         role.image = add()?;
     }
-    for (shortcut, hide_name) in settings.shortcuts.iter_mut().zip([false, true]) {
-        (shortcut.image, shortcut.hide_name) = (add()?, hide_name);
+    for shortcut in settings.shortcuts.iter_mut().take(2) {
+        shortcut.image = add()?;
     }
     Ok(())
 }
@@ -271,7 +270,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 settings.deck.layouts[2].buttons[11] = Some(DeckButton {
                     label: "あいさつ".into(),
                     image: None,
-                    hide_name: false,
                     press: Press::Text {
                         text: "お世話になっております。\nよろしくお願いします。".into(),
                     },

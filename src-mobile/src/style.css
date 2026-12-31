@@ -142,8 +142,13 @@ video {
   visibility: visible;
 }
 
-.pictured.alone > .name {
-  display: none;
+/* A button shows its image alone. The name is not seen, but still read out. */
+button.pictured > .name {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 
 button {
@@ -176,33 +181,7 @@ button.pressed {
   word-break: auto-phrase;
 }
 
-#bar button.pictured {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  align-items: center;
-  gap: 1px;
-}
-
-/* 20px high, and less in a low row. */
 #bar button.pictured > .image {
-  position: static;
-  flex: 0 1 20px;
-  min-height: 0;
-  width: 100%;
-}
-
-#bar button.pictured > .name {
-  flex: none;
-  max-width: 100%;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-size: 11px;
-}
-
-#bar button.alone.pictured > .image {
-  position: absolute;
   inset: 0;
   margin: auto;
   width: calc(100% - 8px);
@@ -305,62 +284,14 @@ button.pressed {
   text-underline-offset: 4px;
 }
 
-#deck button.pictured {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
-  padding: 4px;
-  /* For the name to know how low the button is. */
-  container-type: size;
-}
-
 #deck button.pictured > .image {
-  position: static;
-  flex: 1 1 0;
-  min-height: 0;
-  width: 100%;
-}
-
-/* Not where the image is alone, as `display` here would bring the name back. */
-#deck button.pictured:not(.alone) > .name,
-#dial-name.pictured > .name {
-  flex: none;
-  max-width: 100%;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-}
-
-/* Two lines would leave the image too small to be told by. */
-@container (max-height: 59px) {
-  /* Not a clamp of one, which can centre the line without its "…" and cut that. */
-  #deck button.pictured:not(.alone) > .name {
-    display: block;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-  }
-}
-
-/*
- * The name's box cuts off what is outside it, the underline too. A taller line
- * makes room for it; padding would show the top of the line that is cut off.
- */
-#deck button.hold.pictured {
-  line-height: 1.35;
-  text-underline-offset: 2px;
-}
-
-#deck button.alone.pictured > .image {
-  position: absolute;
   inset: 8px;
   width: calc(100% - 16px);
   height: calc(100% - 16px);
 }
 
 /* With no name to underline. */
-#deck button.hold.alone.pictured::after {
+#deck button.hold.pictured::after {
   content: '';
   position: absolute;
   left: 30%;
@@ -407,17 +338,30 @@ button.pressed {
   word-break: auto-phrase;
 }
 
+/*
+ * Narrower than without an image and higher up, so that a second line stays in
+ * the centre circle. Six characters still share a line on most screens.
+ */
 #dial-name.pictured {
   display: flex;
   flex-direction: column;
   align-items: center;
+  width: 31cqw;
+  margin-top: -3.5cqw;
 }
 
-/* With two lines of the name it stays in the centre, its corners too. */
+#dial-name.pictured > .name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  max-width: 100%;
+}
+
 #dial-name.pictured > .image {
   position: static;
-  width: 20cqw;
-  height: 13cqw;
+  width: 16cqw;
+  height: 12cqw;
 }
 
 /* Spaced here, as `cqw` on #dial itself would be of the deck. */

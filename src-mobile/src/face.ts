@@ -3,13 +3,12 @@ import type { Face } from './protocol';
 /** The images each element has had, so that one shown before is back at once. */
 const kept = new WeakMap<HTMLElement, Map<string, HTMLImageElement>>();
 /** What each element with an image was last painted with. */
-const faces = new WeakMap<HTMLElement, Face & { hideName?: boolean }>();
+const faces = new WeakMap<HTMLElement, Face>();
 
 /** The name stays up until the image has arrived, and where it never does. */
-export function paint(target: HTMLElement, face: Face & { hideName?: boolean }): void {
-  const { label, image, hideName } = face;
-  target.classList.remove('pictured', 'alone', 'failed');
-  target.removeAttribute('aria-label');
+export function paint(target: HTMLElement, face: Face): void {
+  const { label, image } = face;
+  target.classList.remove('pictured', 'failed');
   if (image === undefined) {
     target.textContent = label;
     return;
@@ -18,11 +17,6 @@ export function paint(target: HTMLElement, face: Face & { hideName?: boolean }):
   const name = document.createElement('span');
   name.className = 'name';
   name.textContent = label;
-  if (hideName) {
-    target.classList.add('alone');
-    // A name that is not displayed is not read out.
-    target.setAttribute('aria-label', label);
-  }
   const picture = pictureOf(target, image);
   target.replaceChildren(picture, name);
   if (picture.complete && picture.naturalWidth > 0) target.classList.add('pictured');

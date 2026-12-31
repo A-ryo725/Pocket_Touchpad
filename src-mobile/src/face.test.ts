@@ -26,7 +26,7 @@ const element = () => {
 const fail = (target: FakeElement) => target.picture!.dispatchEvent(new Event('error'));
 const draw = (
   target: FakeElement,
-  face: { label: string; image?: string; hideName?: boolean },
+  face: { label: string; image?: string },
 ) => paint(target as unknown as HTMLElement, face);
 const name = (target: FakeElement) => target.children.find((child) => child.className === 'name')!;
 
@@ -34,17 +34,15 @@ describe('a face without an image', () => {
   it('is the name and nothing else, as before there were images', () => {
     const target = element();
     draw(target, { label: 'コピー' });
-    expect([target.textContent, target.children]).toEqual(['コピー', []]);
-    expect([target.classes.size, target.attributes]).toEqual([0, {}]);
+    expect([target.textContent, target.children, target.classes.size]).toEqual(['コピー', [], 0]);
   });
 
   it('takes away what an image had brought', () => {
     const target = element();
-    draw(target, { label: 'コピー', image: ONE, hideName: true });
+    draw(target, { label: 'コピー', image: ONE });
     target.picture!.arrive();
     draw(target, { label: '貼り付け' });
-    expect([target.textContent, target.children]).toEqual(['貼り付け', []]);
-    expect([target.classes.size, target.attributes]).toEqual([0, {}]);
+    expect([target.textContent, target.children, target.classes.size]).toEqual(['貼り付け', [], 0]);
   });
 });
 
@@ -69,23 +67,13 @@ describe('a face with an image', () => {
     expect([name(target).textContent, target.classes.has('pictured')]).toEqual(['コピー', false]);
     target.picture!.arrive();
     expect(target.classes.has('pictured')).toBe(true);
-    expect([name(target).textContent, target.classes.has('alone')]).toEqual(['コピー', false]);
-    // The name in the page names the button.
-    expect(target.attributes).toEqual({});
-  });
-
-  it('is told apart by its name where the image is to be alone', () => {
-    const target = element();
-    draw(target, { label: 'コピー', image: ONE, hideName: true });
-    expect(target.attributes['aria-label']).toBe('コピー');
-    target.picture!.arrive();
-    expect([...target.classes]).toEqual(['alone', 'pictured']);
-    expect(target.attributes['aria-label']).toBe('コピー');
+    // Still there, out of sight on a button, to be read out as its name.
+    expect([name(target).textContent, target.textContent]).toEqual(['コピー', 'コピー']);
   });
 
   it('is the name alone where the image cannot be had', () => {
     const target = element();
-    draw(target, { label: 'コピー', image: ONE, hideName: true });
+    draw(target, { label: 'コピー', image: ONE });
     target.picture!.dispatchEvent(new Event('error'));
     expect([target.picture, target.textContent]).toEqual([undefined, 'コピー']);
     expect(target.classes.has('pictured')).toBe(false);
@@ -129,16 +117,15 @@ describe('a face with an image', () => {
 describe('images that did not arrive', () => {
   it('are asked for again, on the same elements, one shared by two of them too', () => {
     const [first, second] = [element(), element()];
-    draw(first, { label: 'コピー', image: ONE, hideName: true });
+    draw(first, { label: 'コピー', image: ONE });
     draw(second, { label: '貼り付け', image: ONE });
     fail(first);
     fail(second);
     retry();
     expect([first.picture!.src, second.picture!.src]).toEqual(Array(2).fill(`/images/${ONE}`));
     expect([first.textContent, second.textContent]).toEqual(['コピー', '貼り付け']);
-    expect(first.attributes['aria-label']).toBe('コピー');
     first.picture!.arrive();
-    expect([...first.classes]).toEqual(['alone', 'pictured']);
+    expect([...first.classes]).toEqual(['pictured']);
   });
 
   it('are the only ones: what arrived or is on its way is left alone', () => {

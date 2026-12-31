@@ -282,7 +282,7 @@ describe('the shortcut bar', () => {
       shortcutBarPosition: 'bottom',
       shortcuts: [
         { id: 7, label: 'コピー', image: ONE },
-        { id: 8, label: '貼り付け', image: TWO, hideName: true },
+        { id: 8, label: '貼り付け', image: TWO },
         { id: 9, label: '戻る' },
       ],
       paused: false,
@@ -299,11 +299,6 @@ describe('the shortcut bar', () => {
       undefined,
     ]);
     expect(keys().map((key) => key.textContent)).toEqual(['コピー', '貼り付け', '戻る']);
-    expect(keys().map((key) => key.attributes['aria-label'])).toEqual([
-      undefined,
-      '貼り付け',
-      undefined,
-    ]);
     expect(keys()[2]!.children).toEqual([]);
   });
 

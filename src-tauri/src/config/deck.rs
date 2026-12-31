@@ -3,7 +3,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use super::images::{read_hide_name, read_image, ImageId};
+use super::images::{read_image, ImageId};
 use super::{tidy_label, tidy_text, KeyCombo, MAX_LABEL_CHARS};
 use crate::input::{Key, Modifier};
 
@@ -39,14 +39,6 @@ pub struct DeckButton {
         skip_serializing_if = "Option::is_none"
     )]
     pub image: Option<ImageId>,
-    /// The phone shows the image alone.
-    #[serde(
-        rename = "hideName",
-        default,
-        deserialize_with = "read_hide_name",
-        skip_serializing_if = "std::ops::Not::not"
-    )]
-    pub hide_name: bool,
     #[serde(flatten)]
     pub press: Press,
 }
@@ -101,7 +93,6 @@ impl Default for Deck {
             Some(DeckButton {
                 label: label.to_string(),
                 image: None,
-                hide_name: false,
                 press: Press::Keys {
                     modifiers: modifiers.to_vec(),
                     key,
@@ -251,8 +242,6 @@ impl Deck {
 impl DeckButton {
     /// False if there is nothing left for it to do.
     fn tidy(&mut self) -> bool {
-        // A button without an image has only its name to show.
-        self.hide_name &= self.image.is_some();
         match &mut self.press {
             Press::Keys { key, .. } => tidy_label(&mut self.label, *key),
             Press::Text { text } => {
@@ -344,7 +333,6 @@ mod tests {
             let expected = DeckButton {
                 label: label.into(),
                 image: None,
-                hide_name: false,
                 press: Press::Keys {
                     modifiers: modifiers.to_vec(),
                     key,
@@ -527,7 +515,6 @@ mod tests {
         DeckButton {
             label: label.into(),
             image: None,
-            hide_name: false,
             press: Press::Text { text: text.into() },
         }
     }

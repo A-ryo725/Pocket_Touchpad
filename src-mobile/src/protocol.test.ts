@@ -128,7 +128,7 @@ describe('parseConfig', () => {
     gestures: [1, 5],
     shortcuts: [
       { id: 3, label: 'コピー' },
-      { id: 4, label: '保存', image: '0123456789abcdef0123456789abcdef', hideName: true },
+      { id: 4, label: '保存', image: '0123456789abcdef0123456789abcdef' },
     ],
     paused: false,
     mode: 'touchpad',
@@ -145,7 +145,7 @@ describe('parseConfig', () => {
         ],
         buttons: [
           { label: 'Shift', hold: true },
-          { label: 'x', hold: false, image: 'f'.repeat(32), hideName: true },
+          { label: 'x', hold: false, image: 'f'.repeat(32) },
           ...Array(10).fill(null),
         ],
       },
@@ -221,10 +221,6 @@ describe('parseConfig', () => {
       'g'.repeat(32), `${'a'.repeat(32)}\n`, 5, null];
     for (const image of not) {
       for (const text of places({ image })) expect(parseConfig(text), text).toBeNull();
-    }
-    // The dial always shows its names.
-    for (const text of places({ image: 'a'.repeat(32), hideName: 'yes' }).filter((_, at) => at !== 1)) {
-      expect(parseConfig(text), text).toBeNull();
     }
   });
 

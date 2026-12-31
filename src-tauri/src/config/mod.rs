@@ -175,7 +175,6 @@ impl Settings {
                 shortcut.id = spare.next().expect("spare shortcut id");
             }
             tidy_label(&mut shortcut.label, shortcut.key);
-            shortcut.hide_name &= shortcut.image.is_some();
         }
         for action in self.gestures.actions_mut() {
             if let Action::Shortcut { label, key, .. } = action {
@@ -244,7 +243,6 @@ impl Settings {
                     id: s.id,
                     label: &s.label,
                     image: s.image,
-                    hide_name: s.hide_name,
                 })
                 .collect(),
             layouts: self.deck.layouts.each_ref().map(ClientLayout::from),
@@ -324,8 +322,6 @@ struct ClientShortcut<'a> {
     label: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     image: Option<ImageId>,
-    #[serde(rename = "hideName", skip_serializing_if = "std::ops::Not::not")]
-    hide_name: bool,
 }
 
 /// A layout as the phone shows it: names and images only, the keys stay on the
@@ -349,8 +345,6 @@ struct ClientButton<'a> {
     hold: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     image: Option<ImageId>,
-    #[serde(rename = "hideName", skip_serializing_if = "std::ops::Not::not")]
-    hide_name: bool,
 }
 
 impl<'a> From<&'a DeckLayout> for ClientLayout<'a> {
@@ -369,7 +363,6 @@ impl<'a> From<&'a DeckLayout> for ClientLayout<'a> {
                     label: &button.label,
                     hold: matches!(button.press, Press::Keys { hold: true, .. }),
                     image: button.image,
-                    hide_name: button.hide_name,
                 })
             }),
         }
@@ -581,7 +574,6 @@ mod tests {
         second.buttons[3] = Some(DeckButton {
             label: "全選択".into(),
             image: None,
-            hide_name: false,
             press: Press::Keys {
                 modifiers: vec![Modifier::Primary],
                 key: Key::KeyA,
@@ -591,7 +583,6 @@ mod tests {
         second.buttons[5] = Some(DeckButton {
             label: "あいさつ".into(),
             image: None,
-            hide_name: false,
             press: Press::Text {
                 text: "お世話になっております。\n".into(),
             },
@@ -624,7 +615,6 @@ mod tests {
             modifiers: vec![Modifier::Primary],
             key,
             image: None,
-            hide_name: false,
         }
     }
 
@@ -1200,7 +1190,6 @@ mod tests {
         settings.deck.layouts[0].buttons[7] = Some(DeckButton {
             label: "あいさつ".into(),
             image: None,
-            hide_name: false,
             press: Press::Text {
                 text: "ひみつの文章".into(),
             },
@@ -1428,11 +1417,9 @@ mod tests {
     fn pictured() -> Settings {
         let mut settings = changed();
         settings.shortcuts[0].image = image('1');
-        settings.shortcuts[0].hide_name = true;
         let [first, second, third] = &mut settings.deck.layouts;
         first.dial[0].image = image('2');
-        let keys = second.buttons[3].as_mut().unwrap();
-        (keys.image, keys.hide_name) = (image('3'), true);
+        second.buttons[3].as_mut().unwrap().image = image('3');
         second.buttons[5].as_mut().unwrap().image = image('4');
         third.buttons[0].as_mut().unwrap().image = image('5');
         settings
@@ -1451,7 +1438,7 @@ mod tests {
             file["shortcuts"][0],
             json!({
                 "id": 3, "label": "閉じる", "modifiers": ["primary"], "key": "KeyW",
-                "image": "1".repeat(32), "hideName": true,
+                "image": "1".repeat(32),
             })
         );
         let layouts = &file["deck"]["layouts"];
@@ -1463,10 +1450,10 @@ mod tests {
             layouts[1]["buttons"][3],
             json!({
                 "label": "全選択", "modifiers": ["primary"], "key": "KeyA", "hold": true,
-                "image": "3".repeat(32), "hideName": true,
+                "image": "3".repeat(32),
             })
         );
-        // A text button, with its name shown.
+        // A text button.
         assert_eq!(
             layouts[1]["buttons"][5],
             json!({
@@ -1484,7 +1471,6 @@ mod tests {
             settings.client_config_json(false, 1.6),
         ] {
             assert!(!text.contains("\"image\""), "{text}");
-            assert!(!text.contains("\"hideName\""), "{text}");
         }
     }
 
@@ -1507,14 +1493,11 @@ mod tests {
             layouts[1]["buttons"][5]["image"] = broken.clone();
             fs::write(&path, file.to_string()).unwrap();
 
-            // Without their images, their names are shown again.
             let mut expected = pictured();
             expected.shortcuts[0].image = None;
-            expected.shortcuts[0].hide_name = false;
             let [first, second, _] = &mut expected.deck.layouts;
             first.dial[0].image = None;
-            let keys = second.buttons[3].as_mut().unwrap();
-            (keys.image, keys.hide_name) = (None, false);
+            second.buttons[3].as_mut().unwrap().image = None;
             second.buttons[5].as_mut().unwrap().image = None;
             assert_eq!(SettingsStore::load(&path).1, expected, "{broken}");
             assert_eq!(dir.files(), ["settings.json"], "the file was set aside");
@@ -1522,36 +1505,30 @@ mod tests {
     }
 
     #[test]
-    fn a_broken_hide_name_costs_only_itself() {
+    fn a_hide_name_left_in_the_file_is_ignored() {
+        // Written by builds that were never released.
         let dir = TempDir::new();
         let path = dir.0.join("settings.json");
         let mut file = serde_json::to_value(pictured()).unwrap();
-        file["shortcuts"][0]["hideName"] = json!("yes");
-        file["deck"]["layouts"][1]["buttons"][3]["hideName"] = json!(1);
+        for at in [
+            "/shortcuts/0",
+            "/deck/layouts/0/dial/0",
+            "/deck/layouts/1/buttons/3",
+            "/deck/layouts/1/buttons/5",
+        ] {
+            file.pointer_mut(at).unwrap()["hideName"] = json!(true);
+        }
         fs::write(&path, file.to_string()).unwrap();
-        let mut expected = pictured();
-        expected.shortcuts[0].hide_name = false;
-        expected.deck.layouts[1].buttons[3]
-            .as_mut()
-            .unwrap()
-            .hide_name = false;
-        assert_eq!(SettingsStore::load(&path).1, expected);
-        assert_eq!(dir.files(), ["settings.json"], "the file was set aside");
-    }
 
-    #[test]
-    fn a_name_is_not_hidden_behind_no_image() {
-        let mut settings = changed();
-        settings.shortcuts[0].hide_name = true;
-        settings.deck.layouts[1].buttons[3]
-            .as_mut()
-            .unwrap()
-            .hide_name = true;
-        settings.deck.layouts[1].buttons[5]
-            .as_mut()
-            .unwrap()
-            .hide_name = true;
-        assert_eq!(settings.sanitized(), changed());
+        let loaded = SettingsStore::load(&path).1;
+        assert_eq!(loaded, pictured());
+        assert_eq!(dir.files(), ["settings.json"], "the file was set aside");
+        for text in [
+            serde_json::to_string(&loaded).unwrap(),
+            loaded.client_config_json(false, 1.6),
+        ] {
+            assert!(!text.contains("hideName"), "{text}");
+        }
     }
 
     #[test]
@@ -1571,7 +1548,7 @@ mod tests {
         let sent: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(
             sent["shortcuts"],
-            json!([{"id": 3, "label": "閉じる", "image": "1".repeat(32), "hideName": true}])
+            json!([{"id": 3, "label": "閉じる", "image": "1".repeat(32)}])
         );
         let layouts = &sent["layouts"];
         assert_eq!(
@@ -1581,7 +1558,7 @@ mod tests {
         assert_eq!(layouts[0]["dial"][1], json!({"label": "ブラシサイズ"}));
         assert_eq!(
             layouts[1]["buttons"][3],
-            json!({"label": "全選択", "hold": true, "image": "3".repeat(32), "hideName": true})
+            json!({"label": "全選択", "hold": true, "image": "3".repeat(32)})
         );
         assert_eq!(
             layouts[1]["buttons"][5],

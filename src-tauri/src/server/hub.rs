@@ -1246,7 +1246,6 @@ mod tests {
             Some(DeckButton {
                 label: "b".into(),
                 image: None,
-                hide_name: false,
                 press,
             })
         };

@@ -4,7 +4,6 @@ export class FakeElement extends EventTarget {
   className = '';
   children: FakeElement[] = [];
   parentNode: FakeElement | null = null;
-  attributes: Record<string, string> = {};
   properties: Record<string, string> = {};
   style = { setProperty: (name: string, value: string) => (this.properties[name] = value) };
   classes = new Set<string>();
@@ -48,14 +47,6 @@ export class FakeElement extends EventTarget {
     if (!parent) return;
     parent.children = parent.children.filter((child) => child !== this);
     this.parentNode = null;
-  }
-
-  setAttribute(name: string, value: string) {
-    this.attributes[name] = value;
-  }
-
-  removeAttribute(name: string) {
-    delete this.attributes[name];
   }
 
   /** The image that is a child of this, if any. */

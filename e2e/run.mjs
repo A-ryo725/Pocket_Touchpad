@@ -2013,6 +2013,26 @@ async function main(browser, binary, host) {
       count,
       { timeout: WAIT_MS },
     );
+  /** Of each button shown with an image: what the image leaves of it, and its name. */
+  const pictured = ({ page }) =>
+    page.evaluate(() =>
+      [...document.querySelectorAll('button.pictured')]
+        .filter((button) => button.checkVisibility())
+        .map((button) => {
+          const [outer, image, name] = [
+            button,
+            button.querySelector('.image'),
+            button.querySelector('.name'),
+          ].map((element) => element.getBoundingClientRect());
+          return {
+            left: [outer.width - image.width, outer.height - image.height].map(Math.round),
+            height: Math.round(image.height),
+            named: name.width > 1,
+          };
+        }),
+    );
+  const nameWidth = async (page, selector) =>
+    (await page.locator(`${selector} >> .name`).boundingBox()).width;
   /** The `nth` button of the layout shown, counted from 0. */
   const slot = (nth) => `#deck-buttons button:visible >> nth=${nth}`;
   const undo = pressed([primary, 'KeyZ']);
@@ -2036,6 +2056,12 @@ async function main(browser, binary, host) {
     // Three buttons and the dial.
     await pictures(deck, 4);
     assertUnmoved(await boxes(deck), before);
+    // The image alone, with 8px round it inside the border.
+    const faces = await pictured(deck);
+    assert.deepEqual(
+      faces.map(({ left, named }) => ({ left, named })),
+      Array(3).fill({ left: [18, 18], named: false }),
+    );
     // A touch lands on the button or the dial: what is drawn there may be replaced
     // under the finger, whose lift would then not be heard.
     const targets = await deck.page.evaluate(() =>
@@ -2069,8 +2095,7 @@ async function main(browser, binary, host) {
     await hand.wait(from, `key ${primary} up`);
     await sleep(100);
     assert.deepEqual(hand.since(from), undo);
-    // The tenth shows its image alone, and is still called by its name.
-    assert.equal(await deck.page.locator(slot(9)).innerText(), '');
+    // Still called by its name, which is not seen.
     assert.equal(await deck.page.getByRole('button', { name: 'Space', exact: true }).count(), 1);
     const held = hand.mark();
     const [x, y] = await deck.center(`${slot(9)} >> img`);
@@ -2092,6 +2117,12 @@ async function main(browser, binary, host) {
     await told(server, 'images');
     await pictures(bar, 2);
     assertUnmoved(await boxes(bar), before);
+    const faces = await pictured(bar);
+    assert.deepEqual(
+      faces.map(({ height, named }) => ({ height, named })),
+      Array(2).fill({ height: 32, named: false }),
+    );
+    assert.equal(await bar.page.getByRole('button', { name: '貼り付け', exact: true }).count(), 1);
     assert.deepEqual(bar.errors, []);
     await bar.context.close();
   });
@@ -2128,13 +2159,42 @@ async function main(browser, binary, host) {
       [1180, 746],
     ]) {
       await deck.page.setViewportSize({ width, height });
-      const [used, centre] = await deck.page.evaluate(() => {
-        document.querySelector('#dial-name > .name').textContent =
-          'ブラシの不透明度をなめらかに調整する役割';
-        const box = (id) => document.getElementById(id).getBoundingClientRect();
-        return [box('dial-dots').bottom - box('dial-name').top, box('dial').width * 0.35];
+      // Its height against the centre, and how far a corner of its text is out of it.
+      const [used, centre, out] = await deck.page.evaluate(() => {
+        const name = document.querySelector('#dial-name > .name');
+        name.textContent = 'ブラシの不透明度をなめらかに調整する役割';
+        const box = (element) => element.getBoundingClientRect();
+        const [dial, holder, dots] = ['dial', 'dial-name', 'dial-dots'].map((id) =>
+          box(document.getElementById(id)),
+        );
+        const [x, y, radius] = [dial.x + dial.width / 2, dial.y + dial.height / 2, dial.width * 0.175];
+        const cut = box(name);
+        const range = document.createRange();
+        range.selectNodeContents(name);
+        const lines = [...range.getClientRects()].filter((line) => line.top < cut.bottom - 4);
+        // The "…" follows the last line, by about a character, and is cut off with it.
+        const ellipsis = parseFloat(getComputedStyle(name).fontSize);
+        const corners = lines.flatMap((line, i) => {
+          const right = line.right + (i === lines.length - 1 ? ellipsis : 0);
+          const across = [Math.max(line.left, cut.left), Math.min(right, cut.right)];
+          const down = [Math.max(line.top, cut.top), Math.min(line.bottom, cut.bottom)];
+          return across.flatMap((a) => down.map((d) => Math.hypot(a - x, d - y) - radius));
+        });
+        return [dots.bottom - holder.top, radius * 2, Math.max(...corners)];
       });
-      assert.ok(used <= centre, `${used}px in a centre of ${centre}px at ${width}x${height}`);
+      const at = `at ${width}x${height}`;
+      assert.ok(used <= centre, `${used}px in a centre of ${centre}px ${at}`);
+      assert.ok(out <= 0.5, `the name is ${out}px out of the centre ${at}`);
+      // The narrow name must not split the roles the app comes with, where the
+      // dial is large enough for them.
+      if (Math.min(width, height) > 320) {
+        const lines = await deck.page.evaluate(() => {
+          const name = document.querySelector('#dial-name > .name');
+          name.textContent = 'ブラシサイズ';
+          return Math.round(name.offsetHeight / parseFloat(getComputedStyle(name).lineHeight));
+        });
+        assert.equal(lines, 1, `ブラシサイズ on ${lines} lines ${at}`);
+      }
     }
     assert.deepEqual(deck.errors, []);
     await deck.context.close();
@@ -2147,12 +2207,14 @@ async function main(browser, binary, host) {
     const bar = await screenOf({ width: 390, height: 760 });
     await pictures(bar, 0);
     assert.equal(await bar.page.locator('#bar button >> nth=1').innerText(), '貼り付け');
+    assert.ok((await nameWidth(bar.page, '#bar button >> nth=1')) > 1, 'the name is not seen');
     await bar.context.close();
     deck = await openPhone(await newContext(browser), hand.url);
     await deck.status('');
     await deck.page.locator(slot(0)).waitFor();
     await pictures(deck, 0);
     assert.equal(await deck.page.locator(slot(9)).innerText(), 'Space');
+    assert.ok((await nameWidth(deck.page, slot(9))) > 1, 'the name is not seen');
     const tapped = hand.mark();
     await deck.tap(await deck.center(slot(0)));
     await hand.wait(tapped, `key ${primary} up`);
