@@ -540,6 +540,7 @@ impl InputEngine {
             ClientEvent::Gesture { gesture } => self.gesture(gesture),
             ClientEvent::Pong { .. } => {}
             ClientEvent::Touch(sample) => self.device.touch(sample),
+            ClientEvent::DeckButton { .. } | ClientEvent::Dial { .. } => {}
         }
         None
     }

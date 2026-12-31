@@ -3,6 +3,8 @@
 
 pub mod screen;
 
+use crate::config::{LAYOUTS, MAX_ROLES, SLOTS};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MouseButton {
     Left,
@@ -109,6 +111,18 @@ pub enum ClientEvent {
     },
     Pen(PenSample),
     Touch(TouchSample),
+    /// A button of a deck layout; the PC knows what keys it stands for.
+    DeckButton {
+        layout: u8,
+        slot: u8,
+        down: bool,
+    },
+    /// The dial turned while doing `role`; positive is to the right.
+    Dial {
+        layout: u8,
+        role: u8,
+        steps: i16,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +143,10 @@ const SHORTCUT: u8 = 0x06;
 const PEN: u8 = 0x08;
 /// 0x09 is the video's setup, which is sent as text.
 const TOUCH: u8 = 0x0A;
+const DECK_BUTTON: u8 = 0x0B;
+const DIAL: u8 = 0x0C;
+/// The most steps one frame of the dial turns, either way.
+pub const MAX_STEPS: i16 = 32;
 const MAX_PRESSURE: u16 = 1024;
 /// The longest frame.
 const MAX_FRAME: usize = 8;
@@ -216,6 +234,33 @@ pub fn decode(frame: &[u8]) -> Result<ClientEvent, DecodeError> {
                 y: u16::from_le_bytes([y0, y1]),
             }))
         }
+        DECK_BUTTON => {
+            let [layout, slot, state] = exact(payload)?;
+            if usize::from(layout) >= LAYOUTS || usize::from(slot) >= SLOTS || state > 1 {
+                return Err(DecodeError::Value);
+            }
+            Ok(ClientEvent::DeckButton {
+                layout,
+                slot,
+                down: state == 1,
+            })
+        }
+        DIAL => {
+            let [layout, role, lo, hi] = exact(payload)?;
+            let steps = i16::from_le_bytes([lo, hi]);
+            // `abs` would overflow on `i16::MIN`.
+            if usize::from(layout) >= LAYOUTS
+                || usize::from(role) >= MAX_ROLES
+                || !(1..=MAX_STEPS.unsigned_abs()).contains(&steps.unsigned_abs())
+            {
+                return Err(DecodeError::Value);
+            }
+            Ok(ClientEvent::Dial {
+                layout,
+                role,
+                steps,
+            })
+        }
         _ => Err(DecodeError::UnknownType),
     }
 }
@@ -247,6 +292,17 @@ pub fn encode(ev: &ClientEvent) -> ([u8; MAX_FRAME], usize) {
             let [y0, y1] = sample.y.to_le_bytes();
             let phase = sample.phase as u8;
             return ([TOUCH, sample.id, phase, x0, x1, y0, y1, 0], 7);
+        }
+        ClientEvent::DeckButton { layout, slot, down } => {
+            (DECK_BUTTON, [layout, slot, u8::from(down), 0], 4)
+        }
+        ClientEvent::Dial {
+            layout,
+            role,
+            steps,
+        } => {
+            let [lo, hi] = steps.to_le_bytes();
+            (DIAL, [layout, role, lo, hi], 5)
         }
     };
     let [a, b, c, d] = payload;
@@ -327,6 +383,16 @@ mod tests {
         ] {
             all.push(ClientEvent::Touch(TouchSample { id, phase, x, y }));
         }
+        for (layout, slot, down) in [(0, 0, true), (2, 11, false)] {
+            all.push(ClientEvent::DeckButton { layout, slot, down });
+        }
+        for (layout, role, steps) in [(0, 0, 1), (2, 3, -32), (1, 2, 32)] {
+            all.push(ClientEvent::Dial {
+                layout,
+                role,
+                steps,
+            });
+        }
         all
     }
 
@@ -340,7 +406,7 @@ mod tests {
 
     #[test]
     fn exact_bytes_are_little_endian() {
-        let cases: [(&[u8], ClientEvent); 12] = [
+        let cases: [(&[u8], ClientEvent); 14] = [
             (&[4, 0, 0xb5, 0x02], ClientEvent::Pinch { value: 693 }),
             (&[4, 0, 0x00, 0x80], ClientEvent::Pinch { value: i16::MIN }),
             (
@@ -406,6 +472,22 @@ mod tests {
                     y: 65535,
                 }),
             ),
+            (
+                &[0x0b, 2, 11, 1],
+                ClientEvent::DeckButton {
+                    layout: 2,
+                    slot: 11,
+                    down: true,
+                },
+            ),
+            (
+                &[0x0c, 1, 3, 0xe0, 0xff],
+                ClientEvent::Dial {
+                    layout: 1,
+                    role: 3,
+                    steps: -32,
+                },
+            ),
         ];
         for (bytes, ev) in cases {
             assert_eq!(decode(bytes), Ok(ev));
@@ -459,6 +541,23 @@ mod tests {
             [0x0a, 0, 0xff, 0, 0, 0, 0],
         ] {
             assert_eq!(decode(&bad), Err(DecodeError::Value), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_deck_has_three_layouts_of_twelve_buttons_and_four_roles() {
+        for bad in [
+            &[0x0b, 3, 0, 1][..],
+            &[0x0b, 0, 12, 1],
+            &[0x0b, 0, 0, 2],
+            &[0x0c, 3, 0, 1, 0],
+            &[0x0c, 0, 4, 1, 0],
+            &[0x0c, 0, 0, 0, 0],
+            &[0x0c, 0, 0, 33, 0],
+            &[0x0c, 0, 0, 0xdf, 0xff],
+            &[0x0c, 0, 0, 0, 0x80],
+        ] {
+            assert_eq!(decode(bad), Err(DecodeError::Value), "{bad:?}");
         }
     }
 

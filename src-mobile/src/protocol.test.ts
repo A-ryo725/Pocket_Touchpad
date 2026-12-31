@@ -6,6 +6,8 @@ import {
   RETRY,
   encodeAnswer,
   encodeButton,
+  encodeDeckButton,
+  encodeDial,
   encodeGesture,
   encodePen,
   encodePinch,
@@ -15,6 +17,7 @@ import {
   encodeTouch,
   encodeView,
   isPing,
+  MAX_STEPS,
   PenPhase,
   TouchPhase,
   parseConfig,
@@ -90,6 +93,17 @@ describe('binary frames', () => {
       [0, 1, 2, 3].map((phase) => [0x0a, 0, phase, 0, 0, 0xff, 0xff]),
     );
     expect(bytes(encodeTouch(0, TouchPhase.Up, 65535, 0))).toEqual([0x0a, 0, 0, 0xff, 0xff, 0, 0]);
+  });
+
+  it('encodes a button of the deck in 4 bytes, as the PC reads them', () => {
+    expect(bytes(encodeDeckButton(2, 11, true))).toEqual([0x0b, 2, 11, 1]);
+    expect(bytes(encodeDeckButton(0, 0, false))).toEqual([0x0b, 0, 0, 0]);
+  });
+
+  it('encodes steps of the dial as a little endian i16, up to 32 each way', () => {
+    expect(MAX_STEPS).toBe(32);
+    expect(bytes(encodeDial(1, 3, -32))).toEqual([0x0c, 1, 3, 0xe0, 0xff]);
+    expect(bytes(encodeDial(0, 0, 32))).toEqual([0x0c, 0, 0, 0x20, 0x00]);
   });
 
   it('recognises only 5 byte ping frames', () => {

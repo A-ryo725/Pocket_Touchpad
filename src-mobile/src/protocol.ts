@@ -45,6 +45,10 @@ const PING = 0x05;
 const SHORTCUT = 0x06;
 const PEN = 0x08;
 const TOUCH = 0x0a;
+const DECK_BUTTON = 0x0b;
+const DIAL = 0x0c;
+/** The most steps one frame of the dial turns, either way. */
+export const MAX_STEPS = 32;
 
 function motion(type: number, dx: number, dy: number): ArrayBuffer {
   const view = new DataView(new ArrayBuffer(5));
@@ -109,6 +113,21 @@ export function encodeTouch(id: number, phase: TouchPhase, x: number, y: number)
   view.setUint8(2, phase);
   view.setUint16(3, x, true);
   view.setUint16(5, y, true);
+  return view.buffer;
+}
+
+/** `layout` is 0 to 2 and `slot`, the button's place in it, 0 to 11. */
+export function encodeDeckButton(layout: number, slot: number, down: boolean): ArrayBuffer {
+  return new Uint8Array([DECK_BUTTON, layout, slot, down ? 1 : 0]).buffer;
+}
+
+/** `role` is 0 to 3; `steps` is not 0, up to `MAX_STEPS` each way, positive to the right. */
+export function encodeDial(layout: number, role: number, steps: number): ArrayBuffer {
+  const view = new DataView(new ArrayBuffer(5));
+  view.setUint8(0, DIAL);
+  view.setUint8(1, layout);
+  view.setUint8(2, role);
+  view.setInt16(3, steps, true);
   return view.buffer;
 }
 
