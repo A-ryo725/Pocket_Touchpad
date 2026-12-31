@@ -109,13 +109,10 @@ const ui = createUi({
   release: (button) => arbiter.set('zone', button, ButtonState.Up),
 });
 
-const deck = createDeck(
-  {
-    button: (layout, slot, down) => sender.deckButton(layout, slot, down),
-    dial: (layout, role, steps) => sender.dial(layout, role, steps),
-  },
-  localStorage,
-);
+const deck = createDeck({
+  button: (layout, slot, down) => sender.deckButton(layout, slot, down),
+  dial: (layout, role, steps) => sender.dial(layout, role, steps),
+});
 
 // A timer rather than animation frames: a pending button Up must still go out
 // when the page has just been hidden.

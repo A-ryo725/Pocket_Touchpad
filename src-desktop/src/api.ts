@@ -67,6 +67,8 @@ export interface DeckLayout {
 
 /** The layouts of the left-hand device, always 3. */
 export interface Deck {
+  /** The one the phone shows, from 0. */
+  selected: number;
   layouts: DeckLayout[];
 }
 

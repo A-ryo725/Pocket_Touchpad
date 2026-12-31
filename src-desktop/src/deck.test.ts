@@ -31,7 +31,10 @@ const layout = (name: string): DeckLayout => ({
   ),
 });
 
-const deckOf = (): Deck => ({ layouts: [layout('お絵かき'), layout('動画編集'), layout('普段使い')] });
+const deckOf = (): Deck => ({
+  selected: 0,
+  layouts: [layout('お絵かき'), layout('動画編集'), layout('普段使い')],
+});
 
 interface Recording {
   title: string;
@@ -118,7 +121,7 @@ describe('the tabs of the layouts', () => {
   const selected = () => tabs().filter((t) => t.getAttribute('aria-selected') === 'true');
   const shownName = () => nameField().value;
 
-  it('are named after the layouts and open on the first', () => {
+  it('are named after the layouts and open on the one chosen', () => {
     expect(tabs().map((t) => t.textContent)).toEqual(['お絵かき', '動画編集', '普段使い']);
     expect(selected()).toEqual([tabs()[0]]);
     expect(shownName()).toBe('お絵かき');
@@ -128,11 +131,27 @@ describe('the tabs of the layouts', () => {
     for (const tab of tabs()) expect(tab.getAttribute('aria-controls')).toBe('deck-panel');
   });
 
-  it('choose what is edited only', () => {
+  it('say that they choose what the phone shows', () => {
+    expect($('deck-tabs').getAttribute('aria-label')).toBe('スマホに出す配置');
+    expect($('deck-tabs').nextElementSibling!.textContent).toBe('選んだ配置が、スマホに出ます。');
+  });
+
+  it('choose what is edited and what the phone shows', () => {
     tabs()[2]!.click();
     expect(shownName()).toBe('普段使い');
     expect($('deck-panel').getAttribute('aria-labelledby')).toBe(tabs()[2]!.id);
+    expect(sent).toEqual([{ ...deckOf(), selected: 2 }]);
+  });
+
+  it('send nothing when the one chosen is clicked', () => {
+    tabs()[0]!.click();
     expect(sent).toEqual([]);
+  });
+
+  it('follow the choice in a state that arrives', () => {
+    settings.show({ ...deckOf(), selected: 1 }, 'windows');
+    expect(selected()).toEqual([tabs()[1]]);
+    expect(shownName()).toBe('動画編集');
   });
 
   it('move with the arrows, round the ends, and with Home and End', () => {
@@ -151,7 +170,7 @@ describe('the tabs of the layouts', () => {
       expect(tabs().map((t) => t.tabIndex)).toEqual([0, 1, 2].map((i) => (i === at ? 0 : -1)));
     }
     expect(press(tabs()[2]!, 'ArrowLeft', { altKey: true }).defaultPrevented).toBe(false);
-    expect(sent).toEqual([]);
+    expect(sent.map((deck) => deck.selected)).toEqual([1, 2, 0, 2, 0, 2]);
   });
 });
 
@@ -159,10 +178,10 @@ describe('the name of a layout', () => {
   it('is sent when committed, and only that of the one chosen', () => {
     tabs()[1]!.click();
     type(nameField(), 'CLIP');
-    expect(sent).toEqual([]);
-    commit(nameField());
     expect(sent).toHaveLength(1);
-    const expected = deckOf();
+    commit(nameField());
+    expect(sent).toHaveLength(2);
+    const expected = { ...deckOf(), selected: 1 };
     expected.layouts[1]!.name = 'CLIP';
     expect(last()).toEqual(expected);
     expect(tabs()[1]!.textContent).toBe('CLIP');
@@ -182,6 +201,19 @@ describe('the name of a layout', () => {
     expect(nameField().value).toBe('CL');
     commit(nameField());
     expect(settings.editing()).toBe(false);
+  });
+
+  it('stays with its layout when another tab is clicked before the PC answers', () => {
+    start(deckOf(), { echo: false });
+    type(nameField(), 'CLIP');
+    // As a browser does it: leaving the field commits, and then comes the click.
+    commit(nameField());
+    tabs()[1]!.click();
+    const expected = { ...deckOf(), selected: 1 };
+    expected.layouts[0]!.name = 'CLIP';
+    expect(last()).toEqual(expected);
+    expect(nameField().value).toBe('動画編集');
+    expect(tabs()[0]!.textContent).toBe('CLIP');
   });
 
   it('shows what the PC made of it', () => {
@@ -218,7 +250,7 @@ describe('a slot', () => {
     expect(options).toMatchObject({ modifiersAlone: true, asksHold: true });
     expect(options!.clear).toBeTypeOf('function');
     save({ label: '手', modifiers: [], key: 'Space', hold: true });
-    const expected = deckOf();
+    const expected = { ...deckOf(), selected: 1 };
     expected.layouts[1]!.buttons[0] = { label: '手', modifiers: [], key: 'Space', hold: true };
     expect(last()).toEqual(expected);
   });

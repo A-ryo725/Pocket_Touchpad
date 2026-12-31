@@ -232,6 +232,7 @@ impl Settings {
                 })
                 .collect(),
             layouts: self.deck.layouts.each_ref().map(ClientLayout::from),
+            layout: self.deck.selected,
             paused,
             mode: self.mode,
             screen,
@@ -288,8 +289,11 @@ struct ClientConfig<'a> {
     /// The ids of the gestures that do something.
     gestures: Vec<u8>,
     shortcuts: Vec<ClientShortcut<'a>>,
-    /// All of them, so that the phone switches without asking.
+    /// All of them: the phone keeps the dial's role of each, and its buttons in
+    /// the page.
     layouts: [ClientLayout<'a>; LAYOUTS],
+    /// The one to show.
+    layout: u8,
     paused: bool,
     mode: Mode,
     /// Video of the screen may be shown.
@@ -307,7 +311,6 @@ struct ClientShortcut<'a> {
 /// A layout as the phone shows it: names only, the keys stay on the PC.
 #[derive(Serialize)]
 struct ClientLayout<'a> {
-    name: &'a str,
     dial: Vec<&'a str>,
     buttons: [Option<ClientButton<'a>>; SLOTS],
 }
@@ -321,7 +324,6 @@ struct ClientButton<'a> {
 impl<'a> From<&'a DeckLayout> for ClientLayout<'a> {
     fn from(layout: &'a DeckLayout) -> Self {
         Self {
-            name: &layout.name,
             dial: layout.dial.iter().map(|role| role.label.as_str()).collect(),
             buttons: layout.buttons.each_ref().map(|button| {
                 button.as_ref().map(|button| ClientButton {
@@ -498,6 +500,7 @@ mod tests {
         });
         second.dial.truncate(2);
         third.name = "会議".into();
+        deck.selected = 2;
         deck
     }
 
@@ -1094,6 +1097,7 @@ mod tests {
             ..Settings::default()
         };
         settings.deck.layouts[1].buttons[4] = None;
+        settings.deck.selected = 1;
         let text = settings.client_config_json(false, 1.6);
         assert!(!text.contains("\"modifiers\""), "{text}");
         assert!(!text.contains("\"key\""), "{text}");
@@ -1103,7 +1107,6 @@ mod tests {
         assert_eq!(
             sent["layouts"][0],
             json!({
-                "name": "お絵かき",
                 "dial": ["ズーム", "ブラシサイズ", "元に戻す／やり直す", "スクロール"],
                 "buttons": [
                     button("元に戻す", false),
@@ -1123,6 +1126,7 @@ mod tests {
         );
         assert_eq!(sent["layouts"].as_array().map(Vec::len), Some(LAYOUTS));
         assert_eq!(sent["layouts"][1]["buttons"][4], json!(null));
+        assert_eq!(sent["layout"], json!(1));
         assert_eq!(sent["mode"], json!("deck"));
         assert_eq!(sent["screen"], json!(false));
     }
@@ -1172,6 +1176,7 @@ mod tests {
                 "mode": "pen",
                 "screen": true,
                 "screenAspect": 1.6,
+                "layout": 2,
             })
         );
     }

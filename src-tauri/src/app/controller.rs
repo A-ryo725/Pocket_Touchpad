@@ -644,6 +644,7 @@ mod tests {
             layout.dial.truncate(1);
             layout.buttons[0] = None;
         }
+        changed.deck.selected = 2;
         app.update_settings(changed.clone());
         app.reset_layout(1);
         app.reset_layout(9);

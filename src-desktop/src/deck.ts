@@ -112,17 +112,18 @@ export function createDeckSettings(options: DeckOptions) {
 
   let deck: Deck;
   let os: Os = 'windows';
-  /** The layout being edited, which is not what the phone shows. */
-  let selected = 0;
 
-  const layout = () => deck.layouts[selected]!;
+  /** The layout being edited, which is the one the phone shows. */
+  const layout = () => deck.layouts[deck.selected]!;
 
   /** Kept here at once, so that the next edit builds on it. */
-  function save(changed: DeckLayout) {
-    const layouts = deck.layouts.map((one, i) => (i === selected ? changed : one));
-    show({ layouts }, os);
+  function put(next: Deck) {
+    show(next, os);
     options.change({ deck });
   }
+
+  const save = (changed: DeckLayout) =>
+    put({ ...deck, layouts: deck.layouts.map((one, i) => (i === deck.selected ? changed : one)) });
 
   const setButton = (at: number, button: DeckLayout['buttons'][number]) =>
     save({ ...layout(), buttons: layout().buttons.map((b, i) => (i === at ? button : b)) });
@@ -159,8 +160,7 @@ export function createDeckSettings(options: DeckOptions) {
   });
 
   function select(at: number) {
-    selected = at;
-    show(deck, os);
+    if (at !== deck.selected) put({ ...deck, selected: at });
   }
 
   const name = nameField($<HTMLInputElement>('deck-name'), (value) =>
@@ -393,7 +393,7 @@ export function createDeckSettings(options: DeckOptions) {
     confirm.showModal();
   });
   confirm.addEventListener('close', () => {
-    if (confirm.returnValue === 'reset') options.reset(selected);
+    if (confirm.returnValue === 'reset') options.reset(deck.selected);
   });
 
   function show(next: Deck, target: Os) {
@@ -402,10 +402,10 @@ export function createDeckSettings(options: DeckOptions) {
     tabs.forEach((tab, at) => {
       const title = deck.layouts[at]!.name;
       if (tab.textContent !== title) tab.textContent = title;
-      tab.setAttribute('aria-selected', String(at === selected));
-      tab.tabIndex = at === selected ? 0 : -1;
+      tab.setAttribute('aria-selected', String(at === deck.selected));
+      tab.tabIndex = at === deck.selected ? 0 : -1;
     });
-    panel.setAttribute('aria-labelledby', tabs[selected]!.id);
+    panel.setAttribute('aria-labelledby', tabs[deck.selected]!.id);
     name.show(layout().name);
     slots.forEach(fill);
     const listed = layout().dial.map((role) => role.label);

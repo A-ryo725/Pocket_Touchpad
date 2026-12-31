@@ -34,7 +34,7 @@ class FakeSocket implements SocketLike {
   }
 }
 
-const layouts = Array(3).fill({ name: 'a', dial: ['ズーム'], buttons: Array(12).fill(null) });
+const layouts = Array(3).fill({ dial: ['ズーム'], buttons: Array(12).fill(null) });
 
 const ping = () => new Uint8Array([0x05, 1, 2, 3, 4]).buffer;
 
@@ -602,6 +602,7 @@ describe('Connection', () => {
         mode: 'touchpad',
         screen: false,
         screenAspect: 1.6,
+        layout: 0,
         layouts,
       }),
     );
@@ -627,6 +628,7 @@ describe('Connection', () => {
       mode: 'monitor',
       screen: false,
       screenAspect: 1.6,
+      layout: 0,
       layouts,
     });
     const view = '{"type":"view","width":1024,"height":768}';

@@ -148,7 +148,6 @@ export type Mode = 'touchpad' | 'pen' | 'monitor' | 'deck';
 
 /** A layout of the left-hand device, as shown; its keys stay on the PC. */
 export interface DeckLayout {
-  name: string;
   /** What the dial can do, one role at a time. */
   dial: string[];
   /** Twelve, three to a row; null where there is none. */
@@ -170,6 +169,8 @@ export interface ClientConfig {
   shortcuts: Shortcut[];
   /** The three layouts of the left-hand device. */
   layouts: DeckLayout[];
+  /** The one of `layouts` to show. */
+  layout: number;
   /** The PC drops all input, so the phone sends none. */
   paused: boolean;
   /**
@@ -185,8 +186,7 @@ export interface ClientConfig {
 }
 
 const isLayout = (layout: any) =>
-  typeof layout?.name === 'string' &&
-  Array.isArray(layout.dial) &&
+  Array.isArray(layout?.dial) &&
   layout.dial.length >= 1 &&
   layout.dial.length <= 4 &&
   layout.dial.every((role: any) => typeof role === 'string') &&
@@ -231,7 +231,8 @@ export function parseConfig(text: string): ClientConfig | null {
     ) &&
     Array.isArray(config.layouts) &&
     config.layouts.length === 3 &&
-    config.layouts.every(isLayout);
+    config.layouts.every(isLayout) &&
+    [0, 1, 2].includes(config.layout);
   return valid ? config : null;
 }
 

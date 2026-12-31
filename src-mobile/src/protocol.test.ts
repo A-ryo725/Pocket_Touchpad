@@ -131,14 +131,14 @@ describe('parseConfig', () => {
     mode: 'touchpad',
     screen: false,
     screenAspect: 1.6,
+    layout: 1,
     layouts: [
       {
-        name: 'お絵かき',
         dial: ['ズーム', 'ブラシサイズ', '元に戻す／やり直す', 'スクロール'],
         buttons: [{ label: 'Shift', hold: true }, null, ...Array(10).fill(null)],
       },
-      { name: '動画編集', dial: ['コマ送り'], buttons: Array(12).fill(null) },
-      { name: '普段使い', dial: ['音量'], buttons: Array(12).fill({ label: 'x', hold: false }) },
+      { dial: ['コマ送り'], buttons: Array(12).fill(null) },
+      { dial: ['音量'], buttons: Array(12).fill({ label: 'x', hold: false }) },
     ],
   };
   const frame = (patch: object = {}) => JSON.stringify({ type: 'config', ...config, ...patch });
@@ -180,6 +180,15 @@ describe('parseConfig', () => {
     expect(parseConfig(frame({ shortcutBarPosition: 'left' }))).toBeNull();
   });
 
+  it('returns null unless the layout to show is one of the 3', () => {
+    for (const layout of [0, 1, 2]) {
+      expect(parseConfig(frame({ layout }))).toEqual({ ...config, layout });
+    }
+    for (const layout of [undefined, null, -1, 3, 1.5, '1']) {
+      expect(parseConfig(frame({ layout })), String(layout)).toBeNull();
+    }
+  });
+
   it('returns null unless there are 3 layouts of 12 buttons and 1 to 4 roles', () => {
     const [first, second, third] = config.layouts;
     const withFirst = (patch: object) =>
@@ -190,7 +199,6 @@ describe('parseConfig', () => {
     }
     expect(parseConfig(frame({ layouts: [first, second, null] }))).toBeNull();
     for (const patch of [
-      { name: 3 },
       { dial: [] },
       { dial: ['a', 'b', 'c', 'd', 'e'] },
       { dial: [1] },

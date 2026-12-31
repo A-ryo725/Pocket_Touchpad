@@ -9,9 +9,11 @@ pub const SLOTS: usize = 12;
 pub const MAX_ROLES: usize = 4;
 const MAX_NAME_CHARS: usize = 10;
 
-/// The layouts of the left-hand device, between which its user switches.
+/// The layouts of the left-hand device, of which the PC chooses one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Deck {
+    /// The layout the phone shows, from 0.
+    pub selected: u8,
     pub layouts: [DeckLayout; LAYOUTS],
 }
 
@@ -170,6 +172,7 @@ impl Default for Deck {
             ],
         };
         Self {
+            selected: 0,
             layouts: [drawing, video, daily],
         }
     }
@@ -235,7 +238,13 @@ impl DeckLayout {
 impl<'de> Deserialize<'de> for Deck {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let given = Value::deserialize(deserializer)?;
-        let mut deck = Self::default();
+        let selected = given.get("selected").and_then(Value::as_u64);
+        let mut deck = Self {
+            selected: selected
+                .filter(|&at| at < LAYOUTS as u64)
+                .map_or(0, |at| at as u8),
+            ..Self::default()
+        };
         for (at, layout) in deck.layouts.iter_mut().enumerate() {
             if let Some(given) = given.get("layouts").and_then(|layouts| layouts.get(at)) {
                 layout.read(given);
@@ -431,6 +440,33 @@ mod tests {
             value["layouts"][1]["dial"][2]["type"],
             json!("scrollSideways")
         );
+        assert_eq!(Deck::deserialize(value).unwrap(), deck);
+    }
+
+    #[test]
+    fn a_selected_layout_that_is_none_of_the_three_is_the_first() {
+        let mut deck = Deck::default();
+        deck.layouts[1].name = "x".into();
+        for given in [
+            None,
+            Some(json!(3)),
+            Some(json!(9)),
+            Some(json!(-1)),
+            Some(json!("x")),
+        ] {
+            let mut value = serde_json::to_value(&deck).unwrap();
+            match &given {
+                Some(selected) => value["selected"] = selected.clone(),
+                None => {
+                    value.as_object_mut().unwrap().remove("selected");
+                }
+            }
+            assert_eq!(Deck::deserialize(value).unwrap(), deck, "{given:?}");
+        }
+
+        deck.selected = 2;
+        let value = serde_json::to_value(&deck).unwrap();
+        assert_eq!(value["selected"], json!(2));
         assert_eq!(Deck::deserialize(value).unwrap(), deck);
     }
 

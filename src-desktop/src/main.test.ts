@@ -25,6 +25,7 @@ const state = {
     },
     openHotkey: { enabled: true, modifiers: ['ctrl', 'alt'], key: 'KeyO' },
     deck: {
+      selected: 0,
       layouts: ['お絵かき', '動画編集', '普段使い'].map((name) => ({
         name,
         dial: [{ label: 'ズーム', type: 'zoom' }],

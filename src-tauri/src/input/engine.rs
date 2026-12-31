@@ -730,6 +730,10 @@ impl InputEngine {
             self.device.let_go(by);
             return;
         }
+        // Sent before the phone heard of another choice.
+        if layout != self.deck.selected {
+            return;
+        }
         let button = self
             .deck
             .layouts
@@ -743,6 +747,9 @@ impl InputEngine {
     }
 
     fn turn_dial(&mut self, layout: u8, role: u8, steps: i16) {
+        if layout != self.deck.selected {
+            return;
+        }
         let role = self
             .deck
             .layouts
@@ -2664,6 +2671,12 @@ mod tests {
         }
     }
 
+    fn second_layout() -> Settings {
+        let mut settings = mode_settings(Mode::Deck);
+        settings.deck.selected = 1;
+        settings
+    }
+
     fn deck_rig() -> Rig {
         Rig::new(mode_settings(Mode::Deck))
     }
@@ -2715,13 +2728,6 @@ mod tests {
         assert_eq!(down(&mut rig, 5), []);
         assert_eq!(up(&mut rig, 0), []);
         assert_eq!(up(&mut rig, 5), [SHIFT_UP]);
-
-        // The same slot of another layout is another button.
-        down(&mut rig, 0);
-        rig.send(deck_button(1, 0, true));
-        assert_eq!(up(&mut rig, 0), []);
-        rig.send(deck_button(1, 0, false));
-        assert_eq!(rig.rec.take(), [SHIFT_UP]);
     }
 
     #[test]
@@ -2819,7 +2825,7 @@ mod tests {
         let mut renamed = mode_settings(Mode::Deck);
         renamed.deck.layouts[0].name = "x".into();
         type End<'a> = &'a dyn Fn(&mut Rig);
-        let ends: [(&str, End); 5] = [
+        let ends: [(&str, End); 6] = [
             ("release_all", &|rig| {
                 rig.engine.release_all();
             }),
@@ -2834,6 +2840,9 @@ mod tests {
             }),
             ("another deck", &|rig| {
                 rig.engine.apply_settings(&renamed);
+            }),
+            ("another layout", &|rig| {
+                rig.engine.apply_settings(&second_layout());
             }),
         ];
         for (name, end) in ends {
@@ -2867,10 +2876,35 @@ mod tests {
     }
 
     #[test]
+    fn a_layout_not_chosen_takes_no_press_and_no_turn() {
+        let turn = |layout| ClientEvent::Dial {
+            layout,
+            role: 0,
+            steps: 1,
+        };
+        let mut rig = deck_rig();
+        rig.send(deck_button(1, 0, true));
+        rig.send(turn(1));
+        assert_eq!(rig.rec.take(), []);
+
+        rig.engine.apply_settings(&second_layout());
+        rig.send(deck_button(0, 0, true));
+        rig.send(turn(0));
+        assert_eq!(rig.rec.take(), []);
+        rig.send(deck_button(1, 0, true));
+        rig.send(turn(1));
+        assert_eq!(rig.rec.take(), [SHIFT_DOWN, NOTCH_IN]);
+        // A release is taken from any layout.
+        rig.send(deck_button(1, 0, false));
+        assert_eq!(rig.rec.take(), [SHIFT_UP]);
+    }
+
+    #[test]
     fn empty_slots_and_missing_roles_do_nothing() {
         let mut rig = deck_rig();
         assert_eq!(down(&mut rig, 4), []);
         assert_eq!(up(&mut rig, 4), []);
+        rig.engine.apply_settings(&second_layout());
         rig.send(ClientEvent::Dial {
             layout: 1,
             role: 3,

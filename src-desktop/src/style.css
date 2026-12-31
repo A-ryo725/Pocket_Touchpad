@@ -953,7 +953,7 @@ kbd {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
-  margin-bottom: 8px;
+  margin-bottom: 4px;
 
   & button {
     position: relative;
@@ -976,6 +976,10 @@ kbd {
       content: '';
     }
   }
+}
+
+#deck-shown {
+  margin-bottom: 8px;
 }
 
 #deck-panel {

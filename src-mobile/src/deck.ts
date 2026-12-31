@@ -6,7 +6,6 @@ export interface DeckActions {
   dial(layout: number, role: number, steps: number): void;
 }
 
-const LAYOUT_KEY = 'pocketpad.layout';
 const COLUMNS = 3;
 
 interface Held {
@@ -15,10 +14,9 @@ interface Held {
   slot: number;
 }
 
-/** The left-hand device: tabs for its layouts, their buttons and the dial. */
-export function createDeck(out: DeckActions, storage: Pick<Storage, 'getItem' | 'setItem'>) {
+/** The left-hand device: the buttons and the dial of the layout the PC has chosen. */
+export function createDeck(out: DeckActions) {
   const deck = document.getElementById('deck')!;
-  const tabs = document.getElementById('deck-tabs')!;
   const buttons = document.getElementById('deck-buttons')!;
   const face = document.getElementById('dial')!;
   const roleName = document.getElementById('dial-name')!;
@@ -28,7 +26,7 @@ export function createDeck(out: DeckActions, storage: Pick<Storage, 'getItem' | 
   let layouts: DeckLayout[] = [];
   /** `layouts` as last heard, to tell a change. */
   let heard = '';
-  let current = saved();
+  let current = 0;
   /** The role of the dial chosen in each layout. */
   const roles = [0, 0, 0];
   let paused = false;
@@ -52,14 +50,6 @@ export function createDeck(out: DeckActions, storage: Pick<Storage, 'getItem' | 
       showRole();
     },
   });
-
-  function saved(): number {
-    try {
-      return Math.max(0, ['0', '1', '2'].indexOf(storage.getItem(LAYOUT_KEY) ?? ''));
-    } catch {
-      return 0;
-    }
-  }
 
   function release(pointerId: number): void {
     const pointer = held.get(pointerId);
@@ -135,15 +125,6 @@ export function createDeck(out: DeckActions, storage: Pick<Storage, 'getItem' | 
   }
 
   function build(): void {
-    tabs.replaceChildren(
-      ...layouts.map(({ name }, index) => {
-        const element = document.createElement('button');
-        element.type = 'button';
-        element.textContent = name;
-        element.addEventListener('pointerdown', () => select(index));
-        return element;
-      }),
-    );
     pages = layouts.map((layout, index) =>
       Array.from({ length: used(layout) }, (_, slot) => slotElement(index, slot)),
     );
@@ -165,24 +146,12 @@ export function createDeck(out: DeckActions, storage: Pick<Storage, 'getItem' | 
   }
 
   function show(): void {
-    [...tabs.children].forEach((tab, index) => tab.classList.toggle('selected', index === current));
+    // The room around the buttons follows the number of rows, so that they grow no taller.
+    deck.style.setProperty('--rows', String(pages[current]!.length / COLUMNS));
     pages.forEach((page, index) => {
       for (const element of page) element.hidden = index !== current;
     });
     showRole();
-  }
-
-  function select(index: number): void {
-    if (index === current) return;
-    // What is held belongs to the layout being left.
-    letGo();
-    current = index;
-    try {
-      storage.setItem(LAYOUT_KEY, String(index));
-    } catch {
-      // It starts from the first next time.
-    }
-    show();
   }
 
   return {
@@ -190,18 +159,21 @@ export function createDeck(out: DeckActions, storage: Pick<Storage, 'getItem' | 
       deck.hidden = config.mode !== 'deck';
       const next = JSON.stringify(config.layouts);
       const changed = next !== heard;
+      const switched = config.layout !== current;
       // The PC has let go of everything, but may have taken a press sent before
       // the phone heard of it.
-      if (config.paused || changed) letGo();
+      if (config.paused || changed || switched) letGo();
       paused = config.paused;
-      if (!changed) return;
-      heard = next;
-      layouts = config.layouts;
-      layouts.forEach((layout, index) => {
-        if (roles[index]! >= layout.dial.length) roles[index] = 0;
-      });
-      build();
-      show();
+      current = config.layout;
+      if (changed) {
+        heard = next;
+        layouts = config.layouts;
+        layouts.forEach((layout, index) => {
+          if (roles[index]! >= layout.dial.length) roles[index] = 0;
+        });
+        build();
+      }
+      if (changed || switched) show();
     },
     letGo,
     lift,

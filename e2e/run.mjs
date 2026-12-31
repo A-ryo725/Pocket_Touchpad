@@ -1623,7 +1623,8 @@ async function main(browser, binary, host) {
   );
 
   const hand = await startServer(binary, host, ['--deck', '--ignore-palms']);
-  const TABS = ['お絵かき', '動画編集', '普段使い'];
+  /** A button that only one layout has, by which it is told from the others. */
+  const OWN_BUTTONS = ['ブラシ', '削除', '切り取り'];
   const DRAWING = [
     '元に戻す',
     'やり直す',
@@ -1646,12 +1647,13 @@ async function main(browser, binary, host) {
     const [x, y] = await deck.center(`#deck-buttons button:text-is("${label}"):visible`);
     return [x, y, id];
   };
-  const tabAt = async (index, id = 8) => {
-    const [x, y] = await deck.center(`#deck-tabs button >> nth=${index}`);
-    return [x, y, id];
-  };
-  const selectedTab = () => deck.page.locator('#deck-tabs button.selected').textContent();
   const roleName = () => deck.page.locator('#dial-name').textContent();
+  /** Chooses a layout on the PC and waits for the phone to show it. */
+  async function choose(layout) {
+    hand.tell(`layout ${layout}`);
+    const own = `#deck-buttons button:text-is("${OWN_BUTTONS[layout - 1]}"):visible`;
+    await deck.page.locator(own).waitFor({ timeout: WAIT_MS });
+  }
   /** A finger going round on the ring of the dial, clockwise from the top. */
   async function turnDial(degrees, moves = 12) {
     const box = await deck.page.locator('#dial').boundingBox();
@@ -1666,49 +1668,65 @@ async function main(browser, binary, host) {
     await deck.end();
   }
 
-  await deckStep('as a left-hand device the only controls are the tabs and buttons', async () => {
+  await deckStep('as a left-hand device the only controls are the buttons', async () => {
     deck = await openPhone(await newContext(browser), hand.url);
     await deck.status('');
     await deck.page.locator('#deck').waitFor();
-    assert.deepEqual(await deck.controls(), [...TABS, ...DRAWING]);
-    assert.equal(await selectedTab(), TABS[0]);
+    assert.deepEqual(await deck.controls(), DRAWING);
     assert.equal(await roleName(), 'ズーム');
   });
 
-  /** The tabs, the dial and twelve buttons are on the screen, apart, and readable. */
-  async function assertDeckFits({ page }, { width, height }) {
-    for (let layout = 0; layout < 3; layout++) {
-      await page.locator(`#deck-tabs button >> nth=${layout}`).dispatchEvent('pointerdown');
+  /**
+   * The dial and twelve buttons are on the screen, readable, and well apart. The
+   * dial and the height of a button are as given; a button is up to 8px narrower
+   * than `width`, for the room between them.
+   */
+  async function assertDeckFits({ page }, screen, sizes) {
+    const near = (got, wanted, what) =>
+      assert.ok(Math.abs(got - wanted) <= 2, `${what} ${got}, not ${wanted}`);
+    for (const layout of [1, 2, 3]) {
+      await choose(layout);
       const found = await page.evaluate(() => {
         const box = (element) => element.getBoundingClientRect().toJSON();
-        const tabs = [...document.querySelectorAll('#deck-tabs button')];
         const keys = [...document.querySelectorAll('#deck-buttons button')].filter((e) =>
           e.checkVisibility(),
         );
         const dial = document.getElementById('dial');
         const root = document.documentElement;
         return {
-          tabs: tabs.map(box),
           dial: box(dial),
           keys: keys.map(box),
-          cut: [...tabs, ...keys, document.getElementById('dial-name')]
+          cut: [...keys, document.getElementById('dial-name')]
             .filter((e) => e.scrollHeight > e.clientHeight || e.scrollWidth > e.clientWidth)
             .map((e) => e.textContent),
           scrolls: root.scrollWidth > innerWidth || root.scrollHeight > innerHeight,
         };
       });
-      const { tabs, dial, keys, cut, scrolls } = found;
+      const { dial, keys, cut, scrolls } = found;
       assert.equal(scrolls, false, 'the page scrolls');
       assert.deepEqual(cut, [], 'labels cut off');
-      assert.deepEqual([tabs.length, keys.length], [3, 12]);
+      assert.equal(keys.length, 12);
       assert.equal(new Set(keys.map((key) => Math.round(key.top))).size, 4, 'not four rows');
-      assert.ok(tabs.every((tab) => tab.height >= 36), 'a low tab');
-      assert.ok(keys.every((key) => key.height >= 44), `a low button ${keys[0].height}`);
       assert.ok(Math.abs(dial.width - dial.height) < 1, `dial ${dial.width}x${dial.height}`);
-      const parts = [...tabs, dial, ...keys];
+      near(dial.width, sizes.dial, 'dial');
+      const [first, beside, below] = [keys[0], keys[1], keys[3]];
+      near(first.height, sizes.height, 'button height');
+      assert.ok(
+        first.width <= sizes.width + 0.5 && first.width >= sizes.width - 8,
+        `button width ${first.width}, not ${sizes.width}`,
+      );
+      const fromDial =
+        screen.width > screen.height ? first.left - dial.right : dial.top - keys.at(-1).bottom;
+      for (const gap of [beside.left - first.right, below.top - first.bottom, fromDial]) {
+        assert.ok(Math.abs(gap - 16) <= 1, `${gap}px apart`);
+      }
+      const parts = [dial, ...keys];
       for (const [i, a] of parts.entries()) {
         const inside =
-          a.left >= 12 && a.right <= width - 11.5 && a.top >= 16 && a.bottom <= height - 19.5;
+          a.left >= 12 &&
+          a.right <= screen.width - 11.5 &&
+          a.top >= 16 &&
+          a.bottom <= screen.height - 19.5;
         assert.ok(inside, `outside the margins: ${JSON.stringify(a)}`);
         for (const b of parts.slice(i + 1)) {
           const apart =
@@ -1720,13 +1738,13 @@ async function main(browser, binary, host) {
         }
       }
     }
-    await page.locator('#deck-tabs button >> nth=0').dispatchEvent('pointerdown');
+    await choose(1);
   }
 
-  /** Where a touch on a shown tab or button would land on something else. */
+  /** Where a touch on a shown button would land on something else. */
   const coveredPoints = () =>
     deck.page.evaluate(() =>
-      [...document.querySelectorAll('#deck-tabs button, #deck-buttons button')]
+      [...document.querySelectorAll('#deck-buttons button')]
         .filter((element) => element.checkVisibility())
         .flatMap((element) => {
           const { left, top, right, bottom } = element.getBoundingClientRect();
@@ -1772,14 +1790,14 @@ async function main(browser, binary, host) {
     await deck.page.evaluate(() => document.exitFullscreen());
   }
 
-  for (const [name, size, tapped] of [
-    ['a phone held upright', { width: 390, height: 760 }, 'Shift'],
-    ['a phone on its side', { width: 760, height: 390 }],
-    ['an iPad on its side', { width: 1180, height: 746 }],
+  for (const [name, size, sizes, tapped] of [
+    ['a phone held upright', { width: 390, height: 760 }, { dial: 333, width: 117, height: 78 }, 'Shift'],
+    ['a phone on its side', { width: 760, height: 390 }, { dial: 306, width: 134, height: 71 }],
+    ['an iPad on its side', { width: 1180, height: 746 }, { dial: 578, width: 183, height: 160 }],
   ]) {
     await deckStep(`the left-hand device fits ${name}`, async () => {
       await deck.page.setViewportSize(size);
-      await assertDeckFits(deck, size);
+      await assertDeckFits(deck, size, sizes);
       await assertTurnedDialCoversNothing(tapped);
     });
   }
@@ -1826,19 +1844,18 @@ async function main(browser, binary, host) {
     assert.deepEqual(hand.since(from), pressed([primary, 'KeyZ']));
   });
 
-  await deckStep('a tab lets go of the Shift held on the layout left', async (from) => {
+  await deckStep('another layout chosen on the PC lets go of Shift', async (from) => {
     const shift = await on('Shift', 1);
-    const second = await tabAt(1);
     await deck.start(shift);
     await hand.wait(from, 'key ShiftLeft down');
-    await deck.start(shift, second);
-    await deck.end(second);
+    await choose(2);
     await hand.wait(from, 'key ShiftLeft up', 'the release on switching', RELEASE_AT_ONCE_MS);
-    assert.equal(await selectedTab(), TABS[1]);
+    // The finger still down is on a button of the new layout, which it does not press.
+    await deck.move([shift[0] + 1, shift[1], 1]);
     await deck.end();
     await sleep(100);
     assert.deepEqual(hand.since(from), ['key ShiftLeft down', 'key ShiftLeft up']);
-    await deck.tap(await tabAt(0));
+    await choose(1);
   });
 
   const SPACE = ['key Space down', 'key Space up'];
@@ -1850,26 +1867,26 @@ async function main(browser, binary, host) {
     await hand.wait(from, SPACE[1], 'the release of Space', RELEASE_AT_ONCE_MS);
   }
 
-  await deckStep('a pause lets go of Space, and leaves only the tabs', async (from) => {
+  await deckStep('a pause lets go of Space, and still shows the layout chosen', async (from) => {
     await holdSpace(from, () => hand.tell('pause'));
     await deck.status('一時停止中');
     await deck.end();
     await deck.tap(await on('Space', 1));
     await turnDial(93);
-    await deck.tap(await tabAt(1));
-    assert.equal(await selectedTab(), TABS[1]);
-    await deck.tap(await tabAt(0));
+    await choose(2);
+    await choose(1);
     hand.tell('resume');
     await deck.status('');
     assert.deepEqual(hand.since(from), SPACE);
   });
 
   await deckStep(
-    'Space pressed before the phone hears of a pause or another use is let go once it does',
+    'Space pressed before the phone hears of a pause, use or layout is let go once it does',
     async () => {
       for (const [away, back] of [
         ['pause', 'resume'],
         ['mode pen', 'mode deck'],
+        ['layout 2', 'layout 1'],
       ]) {
         const from = hand.mark();
         await deck.holdBack();
@@ -1917,16 +1934,6 @@ async function main(browser, binary, host) {
     hand.tell('mode deck');
     await deck.page.locator('#deck').waitFor();
     assert.deepEqual(hand.since(from), SPACE);
-  });
-
-  await deckStep('the layout chosen is still there after a reload', async () => {
-    await deck.tap(await tabAt(1));
-    await deck.page.reload();
-    await deck.status('');
-    await deck.page.locator('#deck').waitFor();
-    assert.equal(await selectedTab(), TABS[1]);
-    assert.equal(await roleName(), 'コマ送り');
-    await deck.tap(await tabAt(0));
   });
 
   await deckStep('hiding the page lets go of Space', async (from) => {

@@ -34,46 +34,34 @@ const slots = (filled: Record<number, Button>) =>
 
 const layouts = (): DeckLayout[] => [
   {
-    name: 'お絵かき',
     dial: ['ズーム', 'ブラシサイズ', 'スクロール'],
     buttons: slots({ 0: key('元に戻す'), 3: key('コピー'), 10: key('Shift', true) }),
   },
-  { name: '動画編集', dial: ['コマ送り', '音量'], buttons: slots({ 0: key('削除'), 8: key('末尾へ') }) },
-  { name: '普段使い', dial: ['音量'], buttons: slots({ 0: key('切り取り'), 11: key('ミュート') }) },
+  { dial: ['コマ送り', '音量'], buttons: slots({ 0: key('削除'), 8: key('末尾へ') }) },
+  { dial: ['音量'], buttons: slots({ 0: key('切り取り'), 11: key('ミュート') }) },
 ];
 
 const config = (patch: Partial<ClientConfig> = {}) =>
-  ({ mode: 'deck', paused: false, layouts: layouts(), ...patch }) as ClientConfig;
+  ({ mode: 'deck', paused: false, layout: 0, layouts: layouts(), ...patch }) as ClientConfig;
 
 let known: Record<string, FakeElement>;
 let page: EventTarget;
 let calls: string[];
-let saved: Map<string, string>;
-let storage: Pick<Storage, 'getItem' | 'setItem'>;
 let deck: ReturnType<typeof createDeck>;
 let time: number;
 
-const make = () =>
-  createDeck(
-    {
-      button: (layout, slot, down) => calls.push(`button ${layout} ${slot} ${down ? 'down' : 'up'}`),
-      dial: (layout, role, steps) => calls.push(`dial ${layout} ${role} ${steps}`),
-    },
-    storage,
-  );
+/** What the page showed at each word to the PC. */
+let shownAtCall: string[];
 
-function freshPage() {
+beforeEach(() => {
   known = Object.fromEntries(
-    ['deck', 'deck-tabs', 'deck-buttons', 'dial', 'dial-name', 'dial-dots', 'dial-mark'].map(
-      (id) => [id, new FakeElement()],
-    ),
+    ['deck', 'deck-buttons', 'dial', 'dial-name', 'dial-dots', 'dial-mark'].map((id) => [
+      id,
+      new FakeElement(),
+    ]),
   );
   page = new EventTarget();
   vi.stubGlobal('addEventListener', page.addEventListener.bind(page));
-}
-
-beforeEach(() => {
-  freshPage();
   vi.stubGlobal('document', {
     getElementById: (id: string) => known[id],
     createElement: () => new FakeElement(),
@@ -81,25 +69,27 @@ beforeEach(() => {
   time = 1000;
   vi.stubGlobal('performance', { now: () => time });
   calls = [];
-  saved = new Map();
-  storage = {
-    getItem: (name) => saved.get(name) ?? null,
-    setItem: (name, value) => void saved.set(name, value),
-  };
-  deck = make();
+  shownAtCall = [];
+  deck = createDeck({
+    button: (layout, slot, down) => {
+      calls.push(`button ${layout} ${slot} ${down ? 'down' : 'up'}`);
+      shownAtCall.push(shown()[0]!.textContent);
+    },
+    dial: (layout, role, steps) => calls.push(`dial ${layout} ${role} ${steps}`),
+  });
   deck.apply(config());
 });
 
 afterEach(() => vi.unstubAllGlobals());
 
-const tabs = () => known['deck-tabs']!.children;
-const selected = () => tabs().findIndex((tab) => tab.classes.has('selected'));
 /** The slots of the layout shown, filled and free. */
 const shown = () => known['deck-buttons']!.children.filter((element) => !element.hidden);
 const touch = (slot: number, id: number) =>
   shown()[slot]!.dispatchEvent(pointer('pointerdown', id));
 const lift = (id: number) => page.dispatchEvent(pointer('pointerup', id));
-const tab = (index: number) => tabs()[index]!.dispatchEvent(pointer('pointerdown', 99));
+/** The PC's word that another layout is to be shown. */
+const choose = (layout: number, patch: Partial<ClientConfig> = {}) =>
+  deck.apply(config({ layout, ...patch }));
 
 const dialEvent = (type: string, id: number, x: number, y: number) => {
   const target = type === 'pointerdown' ? known.dial! : page;
@@ -124,8 +114,7 @@ describe('the deck', () => {
     expect(known.deck!.hidden).toBe(true);
   });
 
-  it('names its tabs and buttons, and marks the buttons that are held', () => {
-    expect(tabs().map((t) => t.textContent)).toEqual(['お絵かき', '動画編集', '普段使い']);
+  it('names its buttons, and marks those that are held', () => {
     expect(shown().map((b) => b.textContent).filter(Boolean)).toEqual(['元に戻す', 'コピー', 'Shift']);
     expect(shown().map((b) => b.classes.has('hold')).indexOf(true)).toBe(10);
   });
@@ -181,63 +170,43 @@ describe('the deck', () => {
   it('keeps a row that is free, unless every row below is free too', () => {
     // The third row of the first layout is free, and the fourth is not.
     expect(shown()).toHaveLength(12);
-    tab(1);
+    choose(1);
     expect(shown()).toHaveLength(9);
-    tab(2);
+    choose(2);
     expect(shown()).toHaveLength(12);
+  });
+
+  it('tells the page how many rows there are, as the room around them follows', () => {
+    const rows = () => known.deck!.properties['--rows'];
+    expect(rows()).toBe('4');
+    choose(1);
+    expect(rows()).toBe('3');
   });
 });
 
-describe('the tabs', () => {
-  it('let go of what is held before showing another layout', () => {
+describe('another layout chosen on the PC', () => {
+  it('is shown once what was held on the last has been let go of', () => {
     touch(10, 1);
-    tab(1);
+    choose(1);
     expect(calls).toEqual(['button 0 10 down', 'button 0 10 up']);
-    expect(selected()).toBe(1);
-    expect(shown()[0]!.textContent).toBe('削除');
+    expect(shownAtCall).toEqual(['元に戻す', '元に戻す']);
+    expect([shown()[0]!.textContent, role()]).toEqual(['削除', 'コマ送り']);
     lift(1);
     expect(calls).toHaveLength(2);
     touch(0, 2);
     expect(calls.at(-1)).toBe('button 1 0 down');
   });
 
-  it('keep what is held when the layout shown is tapped', () => {
-    touch(10, 1);
-    tab(0);
-    expect(calls).toEqual(['button 0 10 down']);
+  it('is the one shown from the start', () => {
+    deck.apply(config({ layout: 2, layouts: layouts().reverse() }));
+    expect(shown()[0]!.textContent).toBe('元に戻す');
   });
 
-  it('are remembered for the next time', () => {
-    expect(selected()).toBe(0);
-    tab(1);
-    expect(saved.get('pocketpad.layout')).toBe('1');
-    freshPage();
-    const again = make();
-    again.apply(config());
-    expect(selected()).toBe(1);
-    expect(shown()[0]!.textContent).toBe('削除');
-    expect(role()).toBe('コマ送り');
-  });
-
-  it('start from the first where nothing usable is saved', () => {
-    for (const value of ['9', 'x', '', '-1', '1.5']) {
-      saved.set('pocketpad.layout', value);
-      freshPage();
-      make().apply(config());
-      expect(selected(), value).toBe(0);
-    }
-  });
-
-  it('work where nothing can be saved', () => {
-    const refuse = () => {
-      throw new Error('denied');
-    };
-    storage = { getItem: refuse, setItem: refuse };
-    freshPage();
-    make().apply(config());
-    expect(selected()).toBe(0);
-    tab(2);
-    expect(selected()).toBe(2);
+  it('keeps every button in the page', () => {
+    const before = [...known['deck-buttons']!.children];
+    choose(2);
+    expect(known['deck-buttons']!.children).toEqual(before);
+    known['deck-buttons']!.children.forEach((element, i) => expect(element).toBe(before[i]));
   });
 });
 
@@ -274,18 +243,18 @@ describe('the dial', () => {
 
   it('remembers the role of each layout', () => {
     tapCentre();
-    tab(1);
+    choose(1);
     expect(role()).toBe('コマ送り');
     tapCentre();
-    tab(0);
+    choose(0);
     expect(role()).toBe('ブラシサイズ');
-    tab(1);
+    choose(1);
     expect(role()).toBe('音量');
   });
 
-  it('stops turning when the tabs take its layout away', () => {
+  it('stops turning when its layout is taken away', () => {
     ring('pointerdown', 0);
-    tab(1);
+    choose(1);
     ring('pointermove', 30);
     expect(calls).toEqual([]);
   });
@@ -319,7 +288,7 @@ describe('the dial', () => {
 describe('while the PC is paused', () => {
   beforeEach(() => deck.apply(config({ paused: true })));
 
-  it('sends nothing, and still changes layout', () => {
+  it('sends nothing, and still shows the layout chosen', () => {
     touch(3, 1);
     lift(1);
     ring('pointerdown', 0);
@@ -327,8 +296,8 @@ describe('while the PC is paused', () => {
     ring('pointerup', 90);
     tapCentre();
     expect([calls, role()]).toEqual([[], 'ズーム']);
-    tab(1);
-    expect(selected()).toBe(1);
+    choose(1, { paused: true });
+    expect(shown()[0]!.textContent).toBe('削除');
   });
 });
 
@@ -348,11 +317,9 @@ describe('hearing that the PC has let go', () => {
   it('says up for what is held when the layouts change, and shows the new names', () => {
     touch(10, 1);
     const renamed = layouts();
-    renamed[0]!.name = '下書き';
     renamed[0]!.buttons[10] = key('Ctrl', true);
     deck.apply(config({ layouts: renamed }));
     expect(calls).toEqual(['button 0 10 down', 'button 0 10 up']);
-    expect(tabs()[0]!.textContent).toBe('下書き');
     expect(shown()[10]!.textContent).toBe('Ctrl');
     lift(1);
     expect(calls).toHaveLength(2);
@@ -360,9 +327,9 @@ describe('hearing that the PC has let go', () => {
 
   it('keeps what is held and what is shown when the layouts are the same', () => {
     touch(10, 1);
-    const before = [...tabs(), ...shown()];
+    const before = shown();
     deck.apply(config());
-    const after = [...tabs(), ...shown()];
+    const after = shown();
     expect(after.every((element, i) => element === before[i])).toBe(true);
     expect(calls).toEqual(['button 0 10 down']);
     lift(1);
