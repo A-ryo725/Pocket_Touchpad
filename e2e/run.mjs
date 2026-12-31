@@ -1653,7 +1653,7 @@ async function main(browser, binary, host) {
   const selectedTab = () => deck.page.locator('#deck-tabs button.selected').textContent();
   const roleName = () => deck.page.locator('#dial-name').textContent();
   /** A finger going round on the ring of the dial, clockwise from the top. */
-  async function turnDial(degrees) {
+  async function turnDial(degrees, moves = 12) {
     const box = await deck.page.locator('#dial').boundingBox();
     const at = (angle) => {
       const rad = ((angle - 90) * Math.PI) / 180;
@@ -1662,7 +1662,7 @@ async function main(browser, binary, host) {
       return [x + radius * Math.cos(rad), y + radius * Math.sin(rad), 7];
     };
     await deck.start(at(0));
-    for (let i = 1; i <= 12; i++) await deck.move(at((degrees / 12) * i));
+    for (let i = 1; i <= moves; i++) await deck.move(at((degrees / moves) * i));
     await deck.end();
   }
 
@@ -1723,14 +1723,64 @@ async function main(browser, binary, host) {
     await page.locator('#deck-tabs button >> nth=0').dispatchEvent('pointerdown');
   }
 
-  for (const [name, size] of [
-    ['a phone held upright', { width: 390, height: 760 }],
+  /** Where a touch on a shown tab or button would land on something else. */
+  const coveredPoints = () =>
+    deck.page.evaluate(() =>
+      [...document.querySelectorAll('#deck-tabs button, #deck-buttons button')]
+        .filter((element) => element.checkVisibility())
+        .flatMap((element) => {
+          const { left, top, right, bottom } = element.getBoundingClientRect();
+          // Near the corners, inside their rounding.
+          const [x, y] = [[left + 6, right - 6], [top + 6, bottom - 6]];
+          const points = x.flatMap((across) => y.map((down) => [across, down]));
+          points.push([(left + right) / 2, (top + bottom) / 2]);
+          return points
+            .filter((point) => !element.contains(document.elementFromPoint(...point)))
+            .map((point) => `${element.textContent} at ${point}`);
+        }),
+    );
+
+  /**
+   * What turns with the dial is wider than the dial at an angle, and must not
+   * take the touches meant for what lies beside it.
+   */
+  async function assertTurnedDialCoversNothing(tapped) {
+    const from = hand.mark();
+    const mark = deck.page.locator('#dial-mark');
+    let lines = 0;
+    for (const [degrees, steps, angle] of [
+      [33, 2, 30],
+      [18, 1, 45],
+    ]) {
+      await turnDial(degrees, 3);
+      lines += steps;
+      await until(() => hand.since(from).length >= lines || undefined, `the mark at ${angle}`);
+      assert.equal(await mark.evaluate((e) => e.style.getPropertyValue('--turn')), `${angle}deg`);
+      assert.deepEqual(await coveredPoints(), [], `covered at ${angle} degrees`);
+    }
+    if (tapped) {
+      const before = hand.mark();
+      await deck.tap(await on(tapped, 1));
+      await hand.wait(before, 'key ShiftLeft up');
+      assert.deepEqual(hand.since(before), ['key ShiftLeft down', 'key ShiftLeft up']);
+    }
+    const back = hand.mark();
+    await turnDial(-48, 3);
+    await until(() => hand.since(back).length >= 3 || undefined, 'the mark back at the top');
+    // A touch takes the page fullscreen, where it cannot be resized for the next size.
+    await deck.page.waitForFunction(() => document.fullscreenElement, null, { timeout: WAIT_MS });
+    await deck.page.evaluate(() => document.exitFullscreen());
+  }
+
+  for (const [name, size, tapped] of [
+    ['a phone held upright', { width: 390, height: 760 }, 'Shift'],
     ['a phone on its side', { width: 760, height: 390 }],
     ['an iPad on its side', { width: 1180, height: 746 }],
   ]) {
     await deckStep(`the left-hand device fits ${name}`, async () => {
       await deck.page.setViewportSize(size);
       await assertDeckFits(deck, size);
+      await assertTurnedDialCoversNothing(tapped);
     });
   }
   await deck.page.setViewportSize({ width: 390, height: 760 });

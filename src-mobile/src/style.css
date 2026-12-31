@@ -313,6 +313,8 @@ button.pressed {
   position: absolute;
   inset: 0;
   transform: rotate(var(--turn, 0deg));
+  /* At an angle its corners reach past the dial, over the buttons and tabs. */
+  pointer-events: none;
 }
 
 #dial-mark::before {
