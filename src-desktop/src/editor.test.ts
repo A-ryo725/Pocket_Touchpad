@@ -573,7 +573,8 @@ describe('the dialog for the deck', () => {
       radio('文章').click();
       expect(field().value).toBe('よろしく');
       dialog().close('save');
-      expect(written).toHaveBeenLastCalledWith({ label: 'コピー', text: 'よろしく' });
+      // The name of the keys is not one for the text.
+      expect(written).toHaveBeenLastCalledWith({ label: 'よろしく', text: 'よろしく' });
       openFor(greeting);
       radio('キー').click();
       $('record').click();
@@ -581,11 +582,123 @@ describe('the dialog for the deck', () => {
       key('keyup', 'KeyA');
       dialog().close('save');
       expect(written).toHaveBeenLastCalledWith({
-        label: 'あいさつ',
+        label: 'A',
         modifiers: [],
         key: 'KeyA',
         hold: false,
       });
+    });
+
+    /** By the keys, as the list shows them. */
+    const fromList = (keys: string) => {
+      const preset = $<HTMLSelectElement>('preset');
+      preset.value = [...preset.options].find((o) => o.text === keys)!.value;
+      preset.dispatchEvent(new Event('change'));
+    };
+    const pressKeys = (code: string) => {
+      $('record').click();
+      key('keydown', code);
+      key('keyup', code);
+    };
+    /** The name of what `save` would hand over now. */
+    const savedName = () => {
+      dialog().close('save');
+      return written.mock.lastCall![0].label;
+    };
+
+    it('drops a name not typed here when the kind changes, and brings it back', () => {
+      openFor(copy);
+      radio('文章').click();
+      expect(nameField().value).toBe('');
+      radio('キー').click();
+      expect(nameField().value).toBe('コピー');
+      radio('文章').click();
+      type(field(), 'よろしく\nお願いします');
+      expect(savedName()).toBe('よろしく');
+      // The other way round.
+      openFor(greeting);
+      radio('キー').click();
+      expect(nameField().value).toBe('');
+      radio('文章').click();
+      expect(nameField().value).toBe('あいさつ');
+      radio('キー').click();
+      pressKeys('KeyA');
+      expect(savedName()).toBe('A');
+    });
+
+    it('counts a name filled in from the list as not typed', () => {
+      openFor();
+      fromList('Win + D');
+      expect(nameField().value).toBe('デスクトップ');
+      radio('文章').click();
+      expect(nameField().value).toBe('');
+      radio('キー').click();
+      expect(nameField().value).toBe('デスクトップ');
+      radio('文章').click();
+      type(field(), 'こんにちは');
+      expect(savedName()).toBe('こんにちは');
+      // Also over what was typed and then taken out again.
+      openFor(copy);
+      type(nameField(), '');
+      fromList('Win + D');
+      radio('文章').click();
+      expect(nameField().value).toBe('');
+      // And for a text button turned into keys.
+      openFor(greeting);
+      radio('キー').click();
+      fromList('Win + D');
+      radio('文章').click();
+      expect(nameField().value).toBe('あいさつ');
+      radio('キー').click();
+      expect(nameField().value).toBe('デスクトップ');
+    });
+
+    it('keeps a typed name through every change', () => {
+      for (const initial of [null, copy, greeting]) {
+        openFor(initial);
+        type(nameField(), 'わたし');
+        for (const kind of ['文章', 'キー', '文章', 'キー']) {
+          radio(kind).click();
+          expect(nameField().value, `${initial?.label} ${kind}`).toBe('わたし');
+        }
+      }
+    });
+
+    it('keeps the name of a text button whose kind is left as it was', () => {
+      openFor(greeting);
+      type(field(), 'こんばんは');
+      expect(savedName()).toBe('あいさつ');
+    });
+
+    it('shows the name an empty one comes to as the placeholder', () => {
+      openFor();
+      expect(nameField().placeholder).toBe('');
+      pressKeys('KeyA');
+      expect(nameField().placeholder).toBe('A');
+      fromList('Win + D');
+      expect(nameField().placeholder).toBe('Win + D');
+      radio('文章').click();
+      expect(nameField().placeholder).toBe('');
+      type(field(), '\n こんにちは \n二行目');
+      expect(nameField().placeholder).toBe('こんにちは');
+      type(field(), '𠮷'.repeat(25));
+      expect(nameField().placeholder).toBe('𠮷'.repeat(20));
+      radio('キー').click();
+      expect(nameField().placeholder).toBe('Win + D');
+      // Nothing of it is left for the next opening.
+      openFor(greeting);
+      expect(nameField().placeholder).toBe('こんにちは');
+      openFor();
+      expect(nameField().placeholder).toBe('');
+    });
+
+    it('has no placeholder where no name is asked for', () => {
+      openFor(copy, { noName: true });
+      expect(nameField().placeholder).toBe('');
+      openFor(copy, { keysOnly: true });
+      expect(nameField().placeholder).toBe('');
+      openFor(copy, {});
+      expect(nameField().placeholder).toBe('C');
     });
 
     it('leaves nothing for the next opening', () => {

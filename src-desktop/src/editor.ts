@@ -88,6 +88,10 @@ export function createShortcutEditor(options: EditorOptions) {
   /** 動き as the dialog opened, and whether the user has chosen it since. */
   let openedHeld = false;
   let chose = false;
+  /** Whether the name in the field is the user's own, typed since opening. */
+  let typed = false;
+  /** Else it is that of the chosen kind: the button's own, or from the list. */
+  let untyped = { keys: '', text: '' };
   let clear: RecordOptions['clear'];
   let offered: ReturnType<typeof presets> = [];
   /** The modifiers down while recording, in press order. */
@@ -153,14 +157,28 @@ export function createShortcutEditor(options: EditorOptions) {
     showSave();
   }
 
+  /** What a name left empty comes to. */
+  function autoName() {
+    if (!textChoice.checked) return combo ? autoLabel(combo, os) : '';
+    // By characters, as the PC counts them.
+    return [...firstLine(text.value)].slice(0, MAX_LABEL_CHARS).join('').trimEnd();
+  }
+
   function showSave() {
     save.disabled = textChoice.checked ? !text.value.trim() : !combo;
+    label.placeholder = $('editor-label-field').hidden ? '' : autoName();
   }
 
   function showKind() {
     $('editor-keys').hidden = textChoice.checked;
     $('editor-text-part').hidden = !textChoice.checked;
     showSave();
+  }
+
+  /** A name the user did not type belongs to one kind, not to the other. */
+  function changeKind() {
+    if (!typed) label.value = untyped[textChoice.checked ? 'text' : 'keys'];
+    showKind();
   }
 
   function tell(on: boolean) {
@@ -221,6 +239,8 @@ export function createShortcutEditor(options: EditorOptions) {
     $('preset-field').hidden = keysOnly;
     combo = keys && { modifiers: keys.modifiers, key: keys.key };
     label.value = from?.label ?? '';
+    typed = false;
+    untyped = { keys: keys?.label ?? '', text: written?.label ?? '' };
     text.value = written?.text ?? '';
     $('editor-kind-field').hidden = !asked.takesText;
     (written ? textChoice : keysChoice).checked = true;
@@ -323,19 +343,23 @@ export function createShortcutEditor(options: EditorOptions) {
     const chosen = offered[Number(preset.value || NaN)];
     if (!chosen) return;
     combo = { modifiers: chosen.modifiers, key: chosen.key };
-    if (!label.value.trim()) label.value = chosen.label;
+    if (!label.value.trim()) {
+      label.value = untyped.keys = chosen.label;
+      typed = false;
+    }
     suggestHold(combo);
     stopRecording();
   });
 
-  keysChoice.addEventListener('change', showKind);
+  keysChoice.addEventListener('change', changeKind);
   textChoice.addEventListener('change', () => {
     // A key being read would be hidden from here on.
     stopRecording();
-    showKind();
+    changeKind();
     text.focus();
   });
   text.addEventListener('input', showSave);
+  label.addEventListener('input', () => (typed = true));
 
   // Not `change`, which choosing the one already selected does not send.
   for (const choice of [pressChoice, holdChoice]) {
@@ -349,15 +373,13 @@ export function createShortcutEditor(options: EditorOptions) {
     tell(false);
     if (dialog.returnValue === 'clear') return clear?.();
     if (dialog.returnValue !== 'save') return;
-    const name = label.value.trim();
+    const name = label.value.trim() || autoName();
     if (textChoice.checked) {
       if (!text.value.trim()) return;
-      // By characters, as the PC counts them.
-      const fallback = [...firstLine(text.value)].slice(0, MAX_LABEL_CHARS).join('').trimEnd();
-      return done({ label: name || fallback, text: text.value });
+      return done({ label: name, text: text.value });
     }
     if (!combo) return;
-    const named: Named = { label: name || autoLabel(combo, os), ...combo };
+    const named: Named = { label: name, ...combo };
     if (asksHold) named.hold = holdChoice.checked;
     done(named);
   });
