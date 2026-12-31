@@ -2222,6 +2222,302 @@ async function main(browser, binary, host) {
     assert.deepEqual(deck.errors, []);
     await deck.context.close();
   });
+
+  const extra = await startServer(binary, host, ['--deck', '--ignore-palms']);
+  const extraStep = (name, run) => step(name, run, extra);
+
+  await extraStep('joined buttons span the 16px gap, keep others unmoved, and keep lower rows', async () => {
+    const viewports = [
+      [760, 390],
+      [640, 320],
+      [1180, 746],
+      [390, 760],
+    ];
+    deck = await openPhone(await newContext(browser, { width: 390, height: 760 }), extra.url);
+    await deck.status('');
+    await deck.page.locator(slot(0)).waitFor();
+    await told(extra, 'images');
+    await pictures(deck, 4);
+
+    const readButtons = () =>
+      deck.page.evaluate(() =>
+        [...document.querySelectorAll('#deck-buttons button')]
+          .filter((el) => el.checkVisibility())
+          .map((el) => {
+            const r = el.getBoundingClientRect();
+            const img = el.querySelector('.image');
+            const ir = img ? img.getBoundingClientRect() : null;
+            return {
+              label: el.textContent,
+              x: r.x,
+              y: r.y,
+              left: r.left,
+              top: r.top,
+              right: r.right,
+              bottom: r.bottom,
+              width: r.width,
+              height: r.height,
+              img: img
+                ? {
+                    fit: getComputedStyle(img).objectFit,
+                    inside:
+                      ir.left >= r.left - 0.5 &&
+                      ir.right <= r.right + 0.5 &&
+                      ir.top >= r.top - 0.5 &&
+                      ir.bottom <= r.bottom + 0.5,
+                  }
+                : null,
+            };
+          }),
+      );
+
+    const baseline = new Map();
+    for (const [width, height] of viewports) {
+      await deck.page.setViewportSize({ width, height });
+      baseline.set(`${width}x${height}`, await readButtons());
+    }
+
+    await told(extra, 'joined');
+    await deck.page.waitForFunction(
+      () => [...document.querySelectorAll('#deck-buttons button')].filter((el) => el.checkVisibility()).length === 10,
+      null,
+      { timeout: WAIT_MS },
+    );
+
+    for (const [width, height] of viewports) {
+      await deck.page.setViewportSize({ width, height });
+      const now = await readButtons();
+      const before = new Map(baseline.get(`${width}x${height}`).map((b) => [b.label, b]));
+      const single = before.get('コピー');
+      const wide = now.find((b) => b.label === '元に戻す');
+      const tall = now.find((b) => b.label === '保存');
+      const at = `${width}x${height}`;
+      assert.ok(Math.abs(wide.width - (2 * single.width + 16)) <= 1, `wide width ${wide.width} at ${at}`);
+      assert.ok(Math.abs(wide.height - single.height) <= 1, `wide height ${wide.height} at ${at}`);
+      assert.ok(Math.abs(tall.height - (2 * single.height + 16)) <= 1, `tall height ${tall.height} at ${at}`);
+      assert.ok(Math.abs(tall.width - single.width) <= 1, `tall width ${tall.width} at ${at}`);
+      assert.ok(wide.img && wide.img.fit === 'contain' && wide.img.inside, `wide image crop at ${at}`);
+      for (const item of now) {
+        if (item.label === '元に戻す' || item.label === '保存') continue;
+        const orig = before.get(item.label);
+        for (const k of ['x', 'y', 'width', 'height']) {
+          assert.ok(Math.abs(item[k] - orig[k]) <= 0.5, `${item.label}.${k} moved at ${at}`);
+        }
+      }
+      for (let i = 0; i < now.length; i++) {
+        for (let j = i + 1; j < now.length; j++) {
+          const [a, b] = [now[i], now[j]];
+          const apart =
+            a.right <= b.left + 0.5 ||
+            b.right <= a.left + 0.5 ||
+            a.bottom <= b.top + 0.5 ||
+            b.bottom <= a.top + 0.5;
+          assert.ok(apart, `${a.label} overlaps ${b.label} at ${at}`);
+        }
+      }
+      const fits = await deck.page.evaluate(
+        () =>
+          document.documentElement.scrollWidth <= document.documentElement.clientWidth &&
+          document.documentElement.scrollHeight <= document.documentElement.clientHeight,
+      );
+      assert.ok(fits, `scrollbars at ${at}`);
+    }
+
+    const tapped = extra.mark();
+    await deck.tap(await deck.center(slot(0)));
+    await extra.wait(tapped, `key ${primary} up`);
+    assert.deepEqual(extra.since(tapped), undo);
+
+    await told(extra, 'joined tall');
+    await deck.page.waitForFunction(
+      () => document.getElementById('deck').style.getPropertyValue('--rows') === '4' &&
+        [...document.querySelectorAll('#deck-buttons button')].filter((el) => el.checkVisibility()).length === 9,
+      null,
+      { timeout: WAIT_MS },
+    );
+    const tallInfo = await readButtons();
+    const rowSingle = tallInfo.find((b) => b.label === 'コピー');
+    const rowTall = tallInfo.find((b) => b.label === 'ブラシ');
+    assert.ok(Math.abs(rowTall.height - (2 * rowSingle.height + 16)) <= 1, `joined tall height ${rowTall.height}`);
+    assert.deepEqual(deck.errors, []);
+    await deck.context.close();
+  });
+
+  await extraStep('backgrounds cover lazily, obey pen mirrorScreen, and retry on reconnect', async () => {
+    await told(extra, 'backgrounds');
+    extra.tell('mode touchpad');
+    const context = await newContext(browser, { width: 390, height: 760 });
+    const fetched = [];
+    context.on('request', (request) => {
+      const [, id] = request.url().split('/images/');
+      if (id) fetched.push(id);
+    });
+    const bg = await openPhone(context, extra.url);
+    await bg.status('');
+    const waitShown = (id) =>
+      bg.page.waitForFunction(
+        (wanted) => {
+          const box = document.getElementById('background');
+          const img = box?.querySelector('img');
+          return box?.classList.contains('shown') && !!img && img.getAttribute('src') === `/images/${wanted}`;
+        },
+        id,
+        { timeout: WAIT_MS },
+      );
+    const lastConfig = () =>
+      JSON.parse(bg.received.findLast((f) => typeof f === 'string' && f.includes('"type":"config"')));
+    await bg.page.waitForFunction(
+      () => document.getElementById('background')?.classList.contains('shown'),
+      null,
+      { timeout: WAIT_MS },
+    );
+    const touchpadBg = lastConfig().background;
+    assert.ok(touchpadBg);
+    assert.deepEqual(fetched, [touchpadBg]);
+    const bgStyle = await bg.page.evaluate(() => {
+      const img = document.querySelector('#background img');
+      const r = img.getBoundingClientRect();
+      const cs = getComputedStyle(img);
+      return {
+        full: r.width === innerWidth && r.height === innerHeight,
+        fit: cs.objectFit,
+        pe: cs.pointerEvents,
+      };
+    });
+    assert.deepEqual(bgStyle, { full: true, fit: 'cover', pe: 'none' });
+
+    const moved = extra.mark();
+    await bg.start([195, 380, 1]);
+    await bg.slide([195, 380, 1], 4);
+    await bg.end();
+    await extra.wait(moved, (line) => line.startsWith('move '));
+
+    extra.tell('pause');
+    await bg.status('一時停止中');
+    assert.equal(
+      await bg.page.evaluate(() => getComputedStyle(document.getElementById('status')).backgroundColor),
+      'rgba(0, 0, 0, 0.8)',
+    );
+    extra.tell('resume');
+    await bg.status('');
+
+    extra.tell('mode pen');
+    await bg.page.waitForFunction(
+      () => document.getElementById('app')?.dataset.mode === 'pen' &&
+        document.getElementById('background')?.classList.contains('shown'),
+      null,
+      { timeout: WAIT_MS },
+    );
+    const penBg = lastConfig().background;
+    assert.ok(penBg && penBg !== touchpadBg);
+    assert.deepEqual(fetched, [touchpadBg, penBg]);
+    const penUi = await bg.page.evaluate(() => {
+      const sheet = getComputedStyle(document.getElementById('sheet'));
+      const name = getComputedStyle(document.getElementById('sheet-name'));
+      return { border: sheet.borderColor, shadow: sheet.boxShadow, nameBg: name.backgroundColor };
+    });
+    assert.equal(penUi.border, 'rgba(255, 255, 255, 0.75)');
+    assert.notEqual(penUi.shadow, 'none');
+    assert.equal(penUi.nameBg, 'rgba(0, 0, 0, 0.8)');
+
+    const pen = penOf(bg);
+    const penFrom = extra.mark();
+    await pen('mousePressed', await bg.center('#sheet'), 0.5);
+    await extra.wait(penFrom, (t) => t.startsWith('pen contact '));
+    await pen('mouseReleased', await bg.center('#sheet'));
+
+    // With screen on, background stays hidden even while paused.
+    extra.tell('pause');
+    await bg.status('一時停止中');
+    await told(extra, 'screen on');
+    await bg.page.waitForFunction(
+      () => !document.getElementById('background')?.classList.contains('shown'),
+      null,
+      { timeout: WAIT_MS },
+    );
+    await told(extra, 'screen off');
+    await waitShown(penBg);
+    assert.equal(fetched.filter((id) => id === penBg).length, 1);
+    extra.tell('resume');
+    await bg.status('');
+
+    extra.tell('mode monitor');
+    await bg.page.waitForFunction(
+      () => document.getElementById('app')?.dataset.mode === 'monitor' &&
+        !document.getElementById('background')?.classList.contains('shown'),
+      null,
+      { timeout: WAIT_MS },
+    );
+
+    extra.tell('mode deck');
+    await bg.page.waitForFunction(
+      () => document.getElementById('app')?.dataset.mode === 'deck',
+      null,
+      { timeout: WAIT_MS },
+    );
+    const deckCfg = lastConfig();
+    const [bg0, bg1] = [deckCfg.layouts[0].background, deckCfg.layouts[1].background];
+    await waitShown(bg0);
+    assert.ok(!fetched.includes(bg1), 'layout 2 background fetched before showing');
+    const opaque = await bg.page.evaluate(() => [
+      getComputedStyle(document.querySelector('#deck-buttons button')).backgroundColor,
+      getComputedStyle(document.getElementById('dial')).backgroundColor,
+    ]);
+    assert.deepEqual(opaque, ['rgb(12, 12, 12)', 'rgb(12, 12, 12)']);
+
+    extra.tell('layout 2');
+    await waitShown(bg1);
+    extra.tell('layout 3');
+    await bg.page.waitForFunction(
+      () => !document.getElementById('background')?.classList.contains('shown') &&
+        !document.querySelector('#background img'),
+      null,
+      { timeout: WAIT_MS },
+    );
+    extra.tell('layout 1');
+    await waitShown(bg0);
+    assert.deepEqual(bg.errors, []);
+    await bg.context.close();
+
+    // Failed background stays black and retries once on reconnect.
+    const retryCtx = await newContext(browser, { width: 390, height: 760 });
+    let bgAsked = 0;
+    retryCtx.on('request', (request) => {
+      if (request.url().endsWith(`/images/${bg0}`)) bgAsked++;
+    });
+    const cut = (route) => route.abort();
+    await retryCtx.route(`**/images/${bg0}`, cut);
+    const retryBg = await openPhone(retryCtx, extra.url);
+    await retryBg.status('');
+    await retryBg.page.locator(slot(0)).waitFor();
+    await sleep(100);
+    assert.equal(
+      await retryBg.page.evaluate(() => document.getElementById('background').classList.contains('shown')),
+      false,
+    );
+    await retryCtx.unroute(`**/images/${bg0}`, cut);
+    extra.tell('pause');
+    await retryBg.status('一時停止中');
+    extra.tell('resume');
+    await retryBg.status('');
+    await sleep(100);
+    assert.equal(bgAsked, 1);
+    await retryBg.setHidden(true);
+    await retryBg.status('接続中…');
+    await retryBg.setHidden(false);
+    await retryBg.page.waitForFunction(
+      (wanted) => {
+        const box = document.getElementById('background');
+        const img = box?.querySelector('img');
+        return box?.classList.contains('shown') && !!img && img.getAttribute('src') === `/images/${wanted}`;
+      },
+      bg0,
+      { timeout: WAIT_MS },
+    );
+    assert.equal(bgAsked, 2);
+    assert.deepEqual(retryBg.errors, []);
+    await retryBg.context.close();
+  });
 }
 
 const binary = buildServer();

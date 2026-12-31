@@ -486,3 +486,58 @@ describe('images', () => {
     expect(shown()[0]!.picture!.src).toBe(`/images/${TWO}`);
   });
 });
+
+describe('joined buttons', () => {
+  it('places right and below joined buttons with grid-area and omits covered slots', () => {
+    const joined = layouts();
+    joined[0]!.buttons = slots({
+      0: { label: '横長', hold: false, join: 'right' },
+      2: { label: '縦長', hold: false, join: 'below' },
+      6: key('左下'),
+    });
+    deck.apply(config({ layouts: joined }));
+    const visible = shown();
+    expect(visible.map((el) => el.properties['grid-area'])).toEqual([
+      '1 / 1 / 2 / 3', // slot 0 spans cols 1..3 (slot 1 omitted)
+      '1 / 3 / 3 / 4', // slot 2 spans rows 1..3 (slot 5 omitted)
+      '2 / 1 / 3 / 2', // slot 3
+      '2 / 2 / 3 / 3', // slot 4
+      '3 / 1 / 4 / 2', // slot 6
+      '3 / 2 / 4 / 3', // slot 7
+      '3 / 3 / 4 / 4', // slot 8
+    ]);
+    expect(visible).toHaveLength(7);
+    expect(known.deck!.properties['--rows']).toBe('3');
+    // Origin slot numbers are sent on touch.
+    visible[0]!.dispatchEvent(pointer('pointerdown', 1));
+    visible[1]!.dispatchEvent(pointer('pointerdown', 2));
+    expect(calls).toEqual(['button 0 0 down', 'button 0 2 down']);
+  });
+
+  it('keeps the bottom row when a below-joined button reaches into it', () => {
+    const joined = layouts();
+    joined[0]!.buttons = slots({ 6: { label: '下へ', hold: false, join: 'below' } });
+    deck.apply(config({ layouts: joined }));
+    expect(known.deck!.properties['--rows']).toBe('4');
+    const tall = shown().find((el) => el.textContent === '下へ')!;
+    expect(tall.properties['grid-area']).toBe('3 / 1 / 5 / 2');
+  });
+
+  it('rebuilds when join changes but keeps elements and held presses on background-only changes', () => {
+    touch(0, 1);
+    const before = shown()[0]!;
+    const bgChanged = layouts();
+    bgChanged[0]!.background = 'a'.repeat(32);
+    deck.apply(config({ layouts: bgChanged }));
+    expect(shown()[0]).toBe(before);
+    expect(before.classes.has('pressed')).toBe(true);
+    expect(calls).toEqual(['button 0 0 down']);
+
+    bgChanged[0]!.buttons[0] = { label: '元に戻す', hold: false, join: 'right' };
+    deck.apply(config({ layouts: bgChanged }));
+    expect(calls).toEqual(['button 0 0 down', 'button 0 0 up']);
+    expect(shown()[0]).not.toBe(before);
+    expect(shown()[0]!.properties['grid-area']).toBe('1 / 1 / 2 / 3');
+  });
+});
+

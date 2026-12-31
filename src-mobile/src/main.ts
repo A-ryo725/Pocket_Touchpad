@@ -1,3 +1,4 @@
+import { createBackground } from './background';
 import { ButtonArbiter } from './buttons';
 import { Connection, Sender, checkAuth, clientId } from './connection';
 import { createDeck } from './deck';
@@ -49,8 +50,12 @@ const link = new Connection(
       palms.setMode(next.palmRejection);
       ui.apply(next);
       deck.apply(next);
+      background.apply(next);
       // Not with every config: a slider on the PC would ask for a missing file again and again.
-      if (dropped) retry();
+      if (dropped) {
+        retry();
+        background.retry();
+      }
       dropped = false;
       if (!next.screen) screenView.stop();
       lockOrientation();
@@ -86,6 +91,7 @@ const link = new Connection(
 );
 
 const screenView = createScreen(document.querySelector('video')!, (text) => link.sendText(text));
+const background = createBackground(document.getElementById('background')!);
 
 const sender = new Sender(
   () => link.socket,

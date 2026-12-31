@@ -36,6 +36,41 @@ body {
   font: 14px system-ui, sans-serif;
 }
 
+#background {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  contain: strict;
+}
+
+#background img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+#background.shown img {
+  visibility: visible;
+}
+
+#background.shown ~ #app #sheet {
+  border-color: rgb(255 255 255 / 75%);
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 60%);
+}
+
+#background.shown ~ #app #sheet-name {
+  display: inline-block;
+  padding: 4px 12px;
+  border-radius: 8px;
+  background: rgb(0 0 0 / 80%);
+  color: #fff;
+}
+
 /* The padding is the dead zone: only the children listen for touches. */
 #app {
   position: fixed;
@@ -433,9 +468,10 @@ button.pressed {
   pointer-events: none;
 }
 
-/* The screen or the buttons stay up behind what there is to say, which needs its own ground. */
+/* The screen, the buttons or a background stay up behind what there is to say, which needs its own ground. */
 #app[data-mode='monitor'] + #status:not(:empty),
-#app[data-mode='deck'] + #status:not(:empty) {
+#app[data-mode='deck'] + #status:not(:empty),
+#background.shown ~ #status:not(:empty) {
   width: fit-content;
   height: fit-content;
   margin: auto;

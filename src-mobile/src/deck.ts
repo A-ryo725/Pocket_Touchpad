@@ -37,8 +37,8 @@ export function createDeck(out: DeckActions) {
   let turning: object | null = null;
   /** How far round the mark is, in degrees. */
   let angle = 0;
-  /** The elements of each layout's buttons; all stay in the page. */
-  let pages: HTMLElement[][] = [];
+  /** The row count and elements of each layout's buttons; all stay in the page. */
+  let pages: { rows: number; elements: HTMLElement[] }[] = [];
 
   const dial = new Dial({
     turn(steps) {
@@ -119,19 +119,45 @@ export function createDeck(out: DeckActions) {
     return element;
   }
 
-  /** How many slots to show: the rows that are free at the bottom are left out. */
-  function used({ buttons }: DeckLayout): number {
-    const last = buttons.reduce((found, button, slot) => (button ? slot : found), -1);
-    return Math.ceil((last + 1) / COLUMNS) * COLUMNS;
+  function isCovered(layoutButtons: DeckLayout['buttons'], slot: number): boolean {
+    return (
+      (slot % COLUMNS > 0 && layoutButtons[slot - 1]?.join === 'right') ||
+      (slot >= COLUMNS && layoutButtons[slot - COLUMNS]?.join === 'below')
+    );
+  }
+
+  /** How many rows to show: the rows that are free at the bottom are left out. */
+  function rowCount({ buttons: layoutButtons }: DeckLayout): number {
+    const last = layoutButtons.reduce(
+      (found, button, slot) =>
+        button ? Math.max(found, button.join === 'below' ? slot + COLUMNS : slot) : found,
+      -1,
+    );
+    return Math.ceil((last + 1) / COLUMNS);
   }
 
   function build(): void {
-    pages = layouts.map((layout, index) =>
-      Array.from({ length: used(layout) }, (_, slot) => slotElement(index, slot)),
-    );
+    pages = layouts.map((layout, index) => {
+      const rows = rowCount(layout);
+      const elements: HTMLElement[] = [];
+      for (let slot = 0; slot < rows * COLUMNS; slot++) {
+        if (isCovered(layout.buttons, slot)) continue;
+        const element = slotElement(index, slot);
+        const row = Math.floor(slot / COLUMNS) + 1;
+        const col = (slot % COLUMNS) + 1;
+        const rowSpan = layout.buttons[slot]?.join === 'below' ? 2 : 1;
+        const colSpan = layout.buttons[slot]?.join === 'right' ? 2 : 1;
+        element.style.setProperty(
+          'grid-area',
+          `${row} / ${col} / ${row + rowSpan} / ${col + colSpan}`,
+        );
+        elements.push(element);
+      }
+      return { rows, elements };
+    });
     // Hidden rather than replaced on a switch: the lift of a finger still on an
     // element taken out of the page is not heard of.
-    buttons.replaceChildren(...pages.flat());
+    buttons.replaceChildren(...pages.flatMap((page) => page.elements));
   }
 
   function showRole(): void {
@@ -148,9 +174,9 @@ export function createDeck(out: DeckActions) {
 
   function show(): void {
     // The room around the buttons follows the number of rows, so that they grow no taller.
-    deck.style.setProperty('--rows', String(pages[current]!.length / COLUMNS));
+    deck.style.setProperty('--rows', String(pages[current]!.rows));
     pages.forEach((page, index) => {
-      for (const element of page) element.hidden = index !== current;
+      for (const element of page.elements) element.hidden = index !== current;
     });
     showRole();
   }
@@ -158,7 +184,8 @@ export function createDeck(out: DeckActions) {
   return {
     apply(config: ClientConfig): void {
       deck.hidden = config.mode !== 'deck';
-      const next = JSON.stringify(config.layouts);
+      // Background changes are handled separately so they never rebuild buttons mid-press.
+      const next = JSON.stringify(config.layouts.map(({ dial, buttons: list }) => ({ dial, buttons: list })));
       const changed = next !== heard;
       const switched = config.layout !== current;
       // The PC has let go of everything, but may have taken a press sent before
