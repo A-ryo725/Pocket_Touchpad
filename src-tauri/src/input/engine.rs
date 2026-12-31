@@ -4,7 +4,7 @@ use super::{
     Aim, Contact, InputBackend, InputError, Key, Modifier, MouseButton, PenPhase, PenSample,
     TargetOs, TouchPhase, TouchSample, MAX_TOUCHES,
 };
-use crate::config::{Action, Gestures, Mode, Settings, Shortcut};
+use crate::config::{Action, Deck, Gestures, Mode, Settings, Shortcut, Turn, SLOTS};
 use crate::protocol::{ButtonState, ClientEvent, Gesture};
 
 /// Feel of the pointer and scroll. Speeds are finger CSS px per ms.
@@ -45,6 +45,8 @@ pub struct Tuning {
     pub zoom_step: i32,
     /// A pause this long drops what was short of a step.
     pub zoom_reset: Duration,
+    /// Wheel units one step of the dial scrolls.
+    pub dial_scroll_step: i32,
 }
 
 impl Default for Tuning {
@@ -67,6 +69,7 @@ impl Default for Tuning {
             zoom_units_per_doubling: 600.0,
             zoom_step: 120,
             zoom_reset: Duration::from_millis(300),
+            dial_scroll_step: 120,
         }
     }
 }
@@ -123,13 +126,28 @@ enum Hold {
     ReleasePending,
 }
 
+/// A key that is down on the OS.
+struct Pressed {
+    key: Key,
+    /// Who wants it down, a bit each: the buttons of the deck, and `CHORD`
+    /// while a combination is typed. 0 is waiting for a release.
+    by: u64,
+}
+
+const CHORD: u64 = 1 << 63;
+
+/// The bit of a button of the deck; its number, layout * SLOTS + slot, is less
+/// than 36.
+fn holder(layout: u8, slot: u8) -> u64 {
+    1 << (usize::from(layout) * SLOTS + usize::from(slot))
+}
+
 /// The OS side, with what is currently held down on it.
 struct Device {
     backend: Box<dyn InputBackend>,
     buttons: [Hold; BUTTONS.len()],
-    /// In press order. Shortcuts release their keys at once, so any key left
-    /// here between events is waiting for a release.
-    keys: Vec<Key>,
+    /// In press order.
+    keys: Vec<Pressed>,
     /// What the pen last did, while it is there. Leaving cannot fail, so it is
     /// never pending.
     pen: Option<PenSample>,
@@ -167,36 +185,85 @@ impl Device {
         };
     }
 
-    fn press_key(&mut self, key: Key) -> bool {
-        if self.keys.contains(&key) {
+    fn press_key(&mut self, key: Key, by: u64) -> bool {
+        if let Some(held) = self.keys.iter_mut().find(|held| held.key == key) {
+            held.by |= by;
             return true;
         }
         let pressed = self.backend.key(key, true).is_ok();
         if pressed {
-            self.keys.push(key);
+            self.keys.push(Pressed { key, by });
         }
         pressed
+    }
+
+    /// Presses a combination for `by`, stopping at a key the OS refuses.
+    fn press_combination(&mut self, modifiers: &[Modifier], key: Key, by: u64) -> bool {
+        let os = TargetOs::current();
+        modifiers.iter().all(|m| self.press_key(m.key(os), by)) && self.press_key(key, by)
     }
 
     /// Presses a combination and lets go of it again.
     fn chord(&mut self, modifiers: &[Modifier], key: Key) {
         // A key stuck by an earlier failure would change this combination.
-        if !self.keys.is_empty() {
+        if self.has_stuck_key() {
             return;
         }
-        let os = TargetOs::current();
-        if modifiers.iter().all(|m| self.press_key(m.key(os))) {
-            self.press_key(key);
-        }
-        self.release_keys();
+        self.press_combination(modifiers, key, CHORD);
+        self.let_go(CHORD);
     }
 
-    fn release_keys(&mut self) {
+    /// Keeps a combination down for `by`, or none of it.
+    fn hold(&mut self, modifiers: &[Modifier], key: Key, by: u64) {
+        if !self.press_combination(modifiers, key, by) {
+            self.let_go(by);
+        }
+    }
+
+    /// Releases, latest first, the keys that nobody wants down once `by` does
+    /// not; with 0, only those whose release failed.
+    fn let_go(&mut self, by: u64) {
         for i in (0..self.keys.len()).rev() {
-            if self.backend.key(self.keys[i], false).is_ok() {
+            let held = &mut self.keys[i];
+            held.by &= !by;
+            if held.by == 0 && self.backend.key(held.key, false).is_ok() {
                 self.keys.remove(i);
             }
         }
+    }
+
+    fn release_keys(&mut self) {
+        for held in &mut self.keys {
+            held.by = 0;
+        }
+        self.let_go(0);
+    }
+
+    fn has_stuck_key(&self) -> bool {
+        self.keys.iter().any(|held| held.by == 0)
+    }
+
+    /// One step of zooming. Returns false if no more are worth trying.
+    fn zoom_step(&mut self, delta: i32) -> bool {
+        // A key stuck by an earlier failure would turn this into something else.
+        if self.has_stuck_key() {
+            return false;
+        }
+        let primary = Modifier::Primary.key(TargetOs::current());
+        // `zoom` lets go of the modifier, which a button may be holding.
+        if self.keys.iter().any(|held| held.key == primary) {
+            return self.backend.scroll(0, delta).is_ok();
+        }
+        let result = self.backend.zoom(delta);
+        if result == Err(InputError::Partial) {
+            // Released, and retried if that fails, like any key.
+            self.keys.push(Pressed {
+                key: primary,
+                by: 0,
+            });
+            self.let_go(0);
+        }
+        result.is_ok()
     }
 
     fn pen(&mut self, sample: PenSample) {
@@ -281,7 +348,7 @@ impl Device {
     }
 
     fn has_pending(&self) -> bool {
-        !self.keys.is_empty() || self.buttons.contains(&Hold::ReleasePending)
+        self.has_stuck_key() || self.buttons.contains(&Hold::ReleasePending)
     }
 }
 
@@ -374,6 +441,7 @@ pub struct InputEngine {
     natural_scroll: bool,
     shortcuts: Vec<Shortcut>,
     gestures: Gestures,
+    deck: Deck,
     mode: Mode,
     /// As the backend was last told.
     aim: Option<Aim>,
@@ -401,6 +469,7 @@ impl InputEngine {
             natural_scroll: true,
             shortcuts: Vec::new(),
             gestures: Gestures::default(),
+            deck: Deck::default(),
             mode: Mode::default(),
             aim: None,
             tip: Tip::Up,
@@ -437,10 +506,15 @@ impl InputEngine {
         self.natural_scroll = settings.natural_scroll;
         self.shortcuts = settings.shortcuts;
         self.gestures = settings.gestures;
+        let new_deck = self.deck != settings.deck;
+        self.deck = settings.deck;
         if self.mode != settings.mode {
             self.mode = settings.mode;
             // The new mode may have no way to let go of what the old one held.
             self.release_all();
+        } else if new_deck {
+            // A button being held may now stand for other keys, or be gone.
+            self.device.release_keys();
         }
     }
 
@@ -481,7 +555,7 @@ impl InputEngine {
                 self.device.release_button(button);
             }
         }
-        self.device.release_keys();
+        self.device.let_go(0);
         !self.device.has_pending()
     }
 
@@ -515,9 +589,12 @@ impl InputEngine {
         // Without a screen there is nowhere for a pen or a finger to be.
         let wanted = match event {
             ClientEvent::Pen(_) => {
-                self.mode != Mode::Touchpad && self.aim.is_some() && self.tip != Tip::HeldOver
+                matches!(self.mode, Mode::Pen | Mode::Monitor)
+                    && self.aim.is_some()
+                    && self.tip != Tip::HeldOver
             }
             ClientEvent::Touch(_) => self.mode == Mode::Monitor && self.aim.is_some(),
+            ClientEvent::DeckButton { .. } | ClientEvent::Dial { .. } => self.mode == Mode::Deck,
             ClientEvent::Shortcut { .. } | ClientEvent::Pong { .. } => true,
             _ => self.mode == Mode::Touchpad,
         };
@@ -540,7 +617,12 @@ impl InputEngine {
             ClientEvent::Gesture { gesture } => self.gesture(gesture),
             ClientEvent::Pong { .. } => {}
             ClientEvent::Touch(sample) => self.device.touch(sample),
-            ClientEvent::DeckButton { .. } | ClientEvent::Dial { .. } => {}
+            ClientEvent::DeckButton { layout, slot, down } => self.deck_button(layout, slot, down),
+            ClientEvent::Dial {
+                layout,
+                role,
+                steps,
+            } => self.turn_dial(layout, role, steps),
         }
         None
     }
@@ -642,6 +724,60 @@ impl InputEngine {
         }
     }
 
+    fn deck_button(&mut self, layout: u8, slot: u8, down: bool) {
+        let by = holder(layout, slot);
+        if !down {
+            self.device.let_go(by);
+            return;
+        }
+        let button = self
+            .deck
+            .layouts
+            .get(usize::from(layout))
+            .and_then(|layout| layout.buttons.get(usize::from(slot))?.as_ref());
+        match button {
+            Some(button) if button.hold => self.device.hold(&button.modifiers, button.key, by),
+            Some(button) => self.device.chord(&button.modifiers, button.key),
+            None => {}
+        }
+    }
+
+    fn turn_dial(&mut self, layout: u8, role: u8, steps: i16) {
+        let role = self
+            .deck
+            .layouts
+            .get(usize::from(layout))
+            .and_then(|layout| layout.dial.get(usize::from(role)));
+        let Some(role) = role else {
+            return;
+        };
+        let count = steps.unsigned_abs();
+        let scrolled = i32::from(steps) * self.tuning.dial_scroll_step;
+        match &role.turn {
+            // To the right goes down the page: -y.
+            Turn::Scroll => {
+                let _ = self.device.backend.scroll(0, -scrolled);
+            }
+            Turn::ScrollSideways => {
+                let _ = self.device.backend.scroll(scrolled, 0);
+            }
+            Turn::Zoom => {
+                let delta = i32::from(steps.signum()) * self.tuning.zoom_step;
+                for _ in 0..count {
+                    if !self.device.zoom_step(delta) {
+                        break;
+                    }
+                }
+            }
+            Turn::Keys { right, left } => {
+                let combo = if steps > 0 { right } else { left };
+                for _ in 0..count {
+                    self.device.chord(&combo.modifiers, combo.key);
+                }
+            }
+        }
+    }
+
     fn zoom_by(&mut self, value: i16, now: Instant) {
         let t = &self.tuning;
         let motion = &mut self.motion;
@@ -658,23 +794,9 @@ impl InputEngine {
         motion.zoom_rest -= f64::from(steps * t.zoom_step);
 
         let delta = steps.signum() * t.zoom_step;
-        // A key stuck by an earlier failure would turn this into something else.
-        if !self.device.keys.is_empty() {
-            return;
-        }
         for _ in 0..steps.unsigned_abs() {
-            match self.device.backend.zoom(delta) {
-                Ok(()) => {}
-                Err(error) => {
-                    if error == InputError::Partial {
-                        // Released, and retried if that fails, like any key.
-                        self.device
-                            .keys
-                            .push(Modifier::Primary.key(TargetOs::current()));
-                        self.device.release_keys();
-                    }
-                    break;
-                }
+            if !self.device.zoom_step(delta) {
+                break;
             }
         }
     }
@@ -702,7 +824,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::config::{Action, Gestures, Shortcut};
+    use crate::config::{Action, Deck, DeckButton, Gestures, KeyCombo, Role, Shortcut, Turn};
     use crate::display::Area;
     use crate::input::{
         Contact, InputError, Key, Modifier, MouseButton, PenPhase, PenSample, TargetOs, TouchPhase,
@@ -1816,6 +1938,7 @@ mod tests {
     fn mode_settings(mode: Mode) -> Settings {
         Settings {
             mode,
+            deck: test_deck(),
             ..settings(0.0)
         }
     }
@@ -1902,7 +2025,7 @@ mod tests {
 
     #[test]
     fn every_change_of_mode_lets_go_of_what_is_held() {
-        let modes = [Mode::Touchpad, Mode::Pen, Mode::Monitor];
+        let modes = [Mode::Touchpad, Mode::Pen, Mode::Monitor, Mode::Deck];
         for from in modes {
             for to in modes.into_iter().filter(|&to| to != from) {
                 let mut rig = Rig::new(mode_settings(from));
@@ -1921,7 +2044,10 @@ mod tests {
                         rig.send(touch(0, TouchPhase::Down, 1));
                         &[Call::TouchCancel, Call::PenLeave]
                     }
-                    Mode::Deck => unreachable!("not among the modes tried"),
+                    Mode::Deck => {
+                        rig.send(deck_button(0, 0, true));
+                        &[SHIFT_UP]
+                    }
                 };
                 rig.rec.take();
                 rig.engine.apply_settings(&mode_settings(to));
@@ -2477,5 +2603,298 @@ mod tests {
             pen_says(&mut rig, PenPhase::Contact, 2),
             [Call::Pen(contact)]
         );
+    }
+
+    const Z_DOWN: Call = Call::Key(Key::KeyZ, true);
+    const Z_UP: Call = Call::Key(Key::KeyZ, false);
+    const SPACE_DOWN: Call = Call::Key(Key::Space, true);
+    const SPACE_UP: Call = Call::Key(Key::Space, false);
+
+    /// What the tests of the deck press. Slot 4 of the first layout is free,
+    /// and the second one has a single role.
+    fn test_deck() -> Deck {
+        let button = |modifiers: &[Modifier], key, hold| {
+            Some(DeckButton {
+                label: "b".into(),
+                modifiers: modifiers.to_vec(),
+                key,
+                hold,
+            })
+        };
+        let role = |turn| Role {
+            label: "r".into(),
+            turn,
+        };
+        let combo = |key| KeyCombo {
+            modifiers: Vec::new(),
+            key,
+        };
+        let shift = button(&[], Key::ShiftLeft, true);
+        let mut deck = Deck::default();
+        let [first, second, _] = &mut deck.layouts;
+        first.buttons = Default::default();
+        first.buttons[0] = shift.clone();
+        first.buttons[1] = button(&[Modifier::Ctrl], Key::KeyZ, false);
+        first.buttons[2] = button(&[], Key::ControlLeft, true);
+        first.buttons[3] = button(&[Modifier::Ctrl], Key::Space, true);
+        first.buttons[5] = shift.clone();
+        first.dial = vec![
+            role(Turn::Zoom),
+            role(Turn::Scroll),
+            role(Turn::ScrollSideways),
+            role(Turn::Keys {
+                right: combo(Key::BracketRight),
+                left: combo(Key::BracketLeft),
+            }),
+        ];
+        second.buttons[0] = shift;
+        second.dial = vec![role(Turn::Zoom)];
+        deck
+    }
+
+    fn deck_button(layout: u8, slot: u8, down: bool) -> ClientEvent {
+        ClientEvent::DeckButton { layout, slot, down }
+    }
+
+    fn dial(role: u8, steps: i16) -> ClientEvent {
+        ClientEvent::Dial {
+            layout: 0,
+            role,
+            steps,
+        }
+    }
+
+    fn deck_rig() -> Rig {
+        Rig::new(mode_settings(Mode::Deck))
+    }
+
+    /// What the OS hears when a button of the first layout is touched.
+    fn down(rig: &mut Rig, slot: u8) -> Vec<Call> {
+        rig.send(deck_button(0, slot, true));
+        rig.rec.take()
+    }
+
+    /// And when it is let go of.
+    fn up(rig: &mut Rig, slot: u8) -> Vec<Call> {
+        rig.send(deck_button(0, slot, false));
+        rig.rec.take()
+    }
+
+    #[test]
+    fn a_held_button_holds_its_keys_until_it_is_let_go() {
+        let mut rig = deck_rig();
+        assert_eq!(down(&mut rig, 3), [CTRL_DOWN, SPACE_DOWN]);
+        assert_eq!(down(&mut rig, 3), []);
+        assert_eq!(up(&mut rig, 3), [SPACE_UP, CTRL_UP]);
+        assert_eq!(up(&mut rig, 3), []);
+    }
+
+    #[test]
+    fn a_tap_is_typed_on_landing() {
+        let mut rig = deck_rig();
+        assert_eq!(down(&mut rig, 1), [CTRL_DOWN, Z_DOWN, Z_UP, CTRL_UP]);
+        assert_eq!(up(&mut rig, 1), []);
+    }
+
+    #[test]
+    fn a_tap_joins_what_is_held() {
+        let mut rig = deck_rig();
+        down(&mut rig, 0);
+        // Shift stays down.
+        assert_eq!(down(&mut rig, 1), [CTRL_DOWN, Z_DOWN, Z_UP, CTRL_UP]);
+        assert_eq!(down(&mut rig, 2), [CTRL_DOWN]);
+        // Ctrl is down already, and stays so.
+        assert_eq!(down(&mut rig, 1), [Z_DOWN, Z_UP]);
+        assert_eq!(up(&mut rig, 2), [CTRL_UP]);
+    }
+
+    #[test]
+    fn two_buttons_of_one_key_hold_it_together() {
+        let mut rig = deck_rig();
+        assert_eq!(down(&mut rig, 0), [SHIFT_DOWN]);
+        assert_eq!(down(&mut rig, 5), []);
+        assert_eq!(up(&mut rig, 0), []);
+        assert_eq!(up(&mut rig, 5), [SHIFT_UP]);
+
+        // The same slot of another layout is another button.
+        down(&mut rig, 0);
+        rig.send(deck_button(1, 0, true));
+        assert_eq!(up(&mut rig, 0), []);
+        rig.send(deck_button(1, 0, false));
+        assert_eq!(rig.rec.take(), [SHIFT_UP]);
+    }
+
+    #[test]
+    fn the_dial_turns_into_its_role() {
+        let mut rig = deck_rig();
+        let mut turn = |role, steps| {
+            rig.send(dial(role, steps));
+            rig.rec.take()
+        };
+        let right = |down| Call::Key(Key::BracketRight, down);
+        let left = |down| Call::Key(Key::BracketLeft, down);
+        assert_eq!(turn(0, 2), [NOTCH_IN, NOTCH_IN]);
+        assert_eq!(turn(1, 2), [Call::Scroll(0, -240)]);
+        assert_eq!(turn(2, 2), [Call::Scroll(240, 0)]);
+        assert_eq!(
+            turn(3, 2),
+            [right(true), right(false), right(true), right(false)]
+        );
+        assert_eq!(turn(0, -1), [NOTCH_OUT]);
+        assert_eq!(turn(1, -1), [Call::Scroll(0, 120)]);
+        assert_eq!(turn(2, -1), [Call::Scroll(-120, 0)]);
+        assert_eq!(turn(3, -1), [left(true), left(false)]);
+    }
+
+    #[test]
+    fn zooming_leaves_a_held_ctrl_down() {
+        let mut rig = deck_rig();
+        down(&mut rig, 2);
+        rig.send(dial(0, 1));
+        // `zoom` would have let go of Ctrl.
+        assert_eq!(rig.rec.take(), [Call::Scroll(0, 120)]);
+        assert_eq!(up(&mut rig, 2), [CTRL_UP]);
+
+        // Another key held is no reason against it.
+        down(&mut rig, 0);
+        rig.send(dial(0, 1));
+        assert_eq!(rig.rec.take(), [NOTCH_IN]);
+    }
+
+    #[test]
+    fn a_failed_release_is_retried_without_the_held_ones() {
+        let mut rig = deck_rig();
+        down(&mut rig, 0);
+        down(&mut rig, 2);
+        rig.rec.fail(&[CTRL_UP]);
+        assert_eq!(up(&mut rig, 2), [CTRL_UP]);
+        assert!(rig.engine.release_pending());
+        assert!(!rig.engine.retry_pending());
+        assert_eq!(rig.rec.take(), [CTRL_UP]);
+
+        rig.rec.fail(&[]);
+        assert!(rig.engine.retry_pending());
+        assert_eq!(rig.rec.take(), [CTRL_UP]);
+        assert_eq!(up(&mut rig, 0), [SHIFT_UP]);
+    }
+
+    #[test]
+    fn a_button_takes_back_a_key_whose_release_failed() {
+        let mut rig = deck_rig();
+        down(&mut rig, 2);
+        rig.rec.fail(&[CTRL_UP]);
+        up(&mut rig, 2);
+        // Retried first, and still refused.
+        assert_eq!(down(&mut rig, 2), [CTRL_UP]);
+        rig.rec.fail(&[]);
+        assert!(rig.engine.retry_pending());
+        assert_eq!(rig.rec.take(), []);
+        assert_eq!(up(&mut rig, 2), [CTRL_UP]);
+    }
+
+    #[test]
+    fn a_failed_press_lets_go_of_its_own_keys() {
+        let mut rig = deck_rig();
+        rig.rec.fail(&[SPACE_DOWN]);
+        assert_eq!(down(&mut rig, 3), [CTRL_DOWN, SPACE_DOWN, CTRL_UP]);
+        assert_eq!(up(&mut rig, 3), []);
+
+        // Not those that another button holds.
+        down(&mut rig, 2);
+        assert_eq!(down(&mut rig, 3), [SPACE_DOWN]);
+        assert_eq!(up(&mut rig, 3), []);
+        assert_eq!(up(&mut rig, 2), [CTRL_UP]);
+    }
+
+    /// Shift and Ctrl held by two buttons.
+    fn shift_and_ctrl_held() -> Rig {
+        let mut rig = deck_rig();
+        down(&mut rig, 0);
+        down(&mut rig, 2);
+        rig
+    }
+
+    #[test]
+    fn everything_held_is_let_go() {
+        let mut renamed = mode_settings(Mode::Deck);
+        renamed.deck.layouts[0].name = "x".into();
+        type End<'a> = &'a dyn Fn(&mut Rig);
+        let ends: [(&str, End); 5] = [
+            ("release_all", &|rig| {
+                rig.engine.release_all();
+            }),
+            ("end_session", &|rig| {
+                rig.engine.end_session(rig.session);
+            }),
+            ("begin_session", &|rig| {
+                rig.engine.begin_session();
+            }),
+            ("another mode", &|rig| {
+                rig.engine.apply_settings(&mode_settings(Mode::Touchpad));
+            }),
+            ("another deck", &|rig| {
+                rig.engine.apply_settings(&renamed);
+            }),
+        ];
+        for (name, end) in ends {
+            let mut rig = shift_and_ctrl_held();
+            end(&mut rig);
+            assert_eq!(rig.rec.take(), [CTRL_UP, SHIFT_UP], "{name}");
+            // Sent for fingers that were still there.
+            assert_eq!(up(&mut rig, 0), [], "{name}");
+            assert_eq!(up(&mut rig, 2), [], "{name}");
+        }
+
+        let mut rig = shift_and_ctrl_held();
+        rig.engine.apply_settings(&Settings {
+            pointer_speed: 2.0,
+            ..mode_settings(Mode::Deck)
+        });
+        assert_eq!(rig.rec.take(), []);
+    }
+
+    #[test]
+    fn a_new_deck_does_not_lift_a_pen() {
+        let mut rig = Rig::new(mode_settings(Mode::Pen));
+        rig.send(ClientEvent::Pen(sample(PenPhase::Contact, 1)));
+        rig.rec.take();
+        rig.engine.apply_settings(&Settings {
+            deck: Deck::default(),
+            ..mode_settings(Mode::Pen)
+        });
+        assert_eq!(rig.rec.take(), []);
+        assert!(rig.engine.pointer_active());
+    }
+
+    #[test]
+    fn empty_slots_and_missing_roles_do_nothing() {
+        let mut rig = deck_rig();
+        assert_eq!(down(&mut rig, 4), []);
+        assert_eq!(up(&mut rig, 4), []);
+        rig.send(ClientEvent::Dial {
+            layout: 1,
+            role: 3,
+            steps: 2,
+        });
+        assert_eq!(rig.rec.take(), []);
+    }
+
+    #[test]
+    fn only_the_deck_takes_its_frames() {
+        for mode in [Mode::Touchpad, Mode::Pen, Mode::Monitor] {
+            let mut rig = Rig::new(mode_settings(mode));
+            for event in [deck_button(0, 0, true), deck_button(0, 1, true), dial(1, 2)] {
+                rig.send(event);
+            }
+            assert_eq!(rig.rec.take(), [], "{mode:?}");
+        }
+
+        // With a screen aimed at, so that the mode alone is against these.
+        let mut rig = deck_rig();
+        rig.send(move_x(160));
+        rig.button(MouseButton::Left, ButtonState::Down);
+        rig.send(ClientEvent::Pen(sample(PenPhase::Contact, 1)));
+        rig.send(touch(0, TouchPhase::Down, 1));
+        assert_eq!(rig.rec.take(), []);
     }
 }
