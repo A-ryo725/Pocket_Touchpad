@@ -1920,6 +1920,7 @@ mod tests {
                         rig.send(touch(0, TouchPhase::Down, 1));
                         &[Call::TouchCancel, Call::PenLeave]
                     }
+                    Mode::Deck => unreachable!("not among the modes tried"),
                 };
                 rig.rec.take();
                 rig.engine.apply_settings(&mode_settings(to));

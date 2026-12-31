@@ -1,0 +1,493 @@
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
+
+use super::{tidy_label, tidy_text, KeyCombo, MAX_LABEL_CHARS};
+use crate::input::{Key, Modifier};
+
+pub const LAYOUTS: usize = 3;
+pub const SLOTS: usize = 12;
+pub const MAX_ROLES: usize = 4;
+const MAX_NAME_CHARS: usize = 10;
+
+/// The layouts of the left-hand device, between which its user switches.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Deck {
+    pub layouts: [DeckLayout; LAYOUTS],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DeckLayout {
+    pub name: String,
+    /// What the dial can do, one role at a time.
+    pub dial: Vec<Role>,
+    /// Row by row; the place in the list is the place on the screen.
+    pub buttons: [Option<DeckButton>; SLOTS],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeckButton {
+    pub label: String,
+    pub modifiers: Vec<Modifier>,
+    pub key: Key,
+    /// Down for as long as it is touched, instead of pressed once.
+    pub hold: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Role {
+    pub label: String,
+    #[serde(flatten)]
+    pub turn: Turn,
+}
+
+/// What one step of the dial does.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Turn {
+    Scroll,
+    ScrollSideways,
+    Zoom,
+    Keys { right: KeyCombo, left: KeyCombo },
+}
+
+impl Default for Deck {
+    fn default() -> Self {
+        use Key::*;
+        use Modifier::{Alt, Ctrl, Meta, Primary, Shift};
+
+        let button = |label: &str, modifiers: &[Modifier], key| {
+            Some(DeckButton {
+                label: label.to_string(),
+                modifiers: modifiers.to_vec(),
+                key,
+                hold: false,
+            })
+        };
+        let held = |label: &str, key| {
+            Some(DeckButton {
+                label: label.to_string(),
+                modifiers: Vec::new(),
+                key,
+                hold: true,
+            })
+        };
+        let role = |label: &str, turn| Role {
+            label: label.to_string(),
+            turn,
+        };
+        let combo = |modifiers: &[Modifier], key| KeyCombo {
+            modifiers: modifiers.to_vec(),
+            key,
+        };
+        let keys = |label, right, left| role(label, Turn::Keys { right, left });
+        let zoom = role("ズーム", Turn::Zoom);
+        let scroll = role("スクロール", Turn::Scroll);
+        let volume = keys(
+            "音量",
+            combo(&[], AudioVolumeUp),
+            combo(&[], AudioVolumeDown),
+        );
+
+        let drawing = DeckLayout {
+            name: "お絵かき".to_string(),
+            dial: vec![
+                zoom.clone(),
+                keys(
+                    "ブラシサイズ",
+                    combo(&[], BracketRight),
+                    combo(&[], BracketLeft),
+                ),
+                keys(
+                    "元に戻す／やり直す",
+                    combo(&[Primary, Shift], KeyZ),
+                    combo(&[Primary], KeyZ),
+                ),
+                scroll.clone(),
+            ],
+            buttons: [
+                button("元に戻す", &[Primary], KeyZ),
+                button("やり直す", &[Primary, Shift], KeyZ),
+                button("保存", &[Primary], KeyS),
+                button("コピー", &[Primary], KeyC),
+                button("貼り付け", &[Primary], KeyV),
+                button("選択解除", &[Primary], KeyD),
+                button("ブラシ", &[], KeyB),
+                button("消しゴム", &[], KeyE),
+                held("Alt", AltLeft),
+                held("Space", Space),
+                held("Shift", ShiftLeft),
+                held("Ctrl", ControlLeft),
+            ],
+        };
+        let video = DeckLayout {
+            name: "動画編集".to_string(),
+            dial: vec![
+                keys("コマ送り", combo(&[], ArrowRight), combo(&[], ArrowLeft)),
+                zoom.clone(),
+                role("横スクロール", Turn::ScrollSideways),
+                volume.clone(),
+            ],
+            buttons: [
+                button("元に戻す", &[Primary], KeyZ),
+                button("やり直す", &[Primary, Shift], KeyZ),
+                button("保存", &[Primary], KeyS),
+                button("コピー", &[Primary], KeyC),
+                button("貼り付け", &[Primary], KeyV),
+                button("削除", &[], Delete),
+                button("先頭へ", &[], Home),
+                button("再生/停止", &[], Space),
+                button("末尾へ", &[], End),
+                held("Shift", ShiftLeft),
+                held("Ctrl", ControlLeft),
+                held("Alt", AltLeft),
+            ],
+        };
+        let daily = DeckLayout {
+            name: "普段使い".to_string(),
+            dial: vec![
+                volume,
+                scroll,
+                zoom,
+                keys(
+                    "元に戻す／やり直す",
+                    combo(&[Primary], KeyY),
+                    combo(&[Primary], KeyZ),
+                ),
+            ],
+            buttons: [
+                button("元に戻す", &[Primary], KeyZ),
+                button("やり直す", &[Primary], KeyY),
+                button("切り取り", &[Primary], KeyX),
+                button("コピー", &[Primary], KeyC),
+                button("貼り付け", &[Primary], KeyV),
+                button("画面の切り取り", &[Meta, Shift], KeyS),
+                button("前のタブ", &[Ctrl, Shift], Tab),
+                button("次のタブ", &[Ctrl], Tab),
+                button("アプリ切替", &[Alt], Tab),
+                button("デスクトップ", &[Meta], KeyD),
+                button("再生/停止", &[], MediaPlayPause),
+                button("ミュート", &[], AudioVolumeMute),
+            ],
+        };
+        Self {
+            layouts: [drawing, video, daily],
+        }
+    }
+}
+
+impl Deck {
+    /// Brings values from a file or the UI within what there is room for.
+    pub(super) fn sanitized(mut self) -> Self {
+        let presets = Self::default().layouts;
+        for ((number, layout), preset) in (1..).zip(&mut self.layouts).zip(presets) {
+            tidy_text(&mut layout.name, MAX_NAME_CHARS, || format!("配置{number}"));
+            layout.dial.truncate(MAX_ROLES);
+            // A dial that does nothing could not be turned to anything else.
+            if layout.dial.is_empty() {
+                layout.dial = preset.dial;
+            }
+            for role in &mut layout.dial {
+                let kind = match &role.turn {
+                    Turn::Keys { right, .. } => {
+                        tidy_label(&mut role.label, right.key);
+                        continue;
+                    }
+                    Turn::Scroll => "スクロール",
+                    Turn::ScrollSideways => "横スクロール",
+                    Turn::Zoom => "ズーム",
+                };
+                tidy_text(&mut role.label, MAX_LABEL_CHARS, || kind.to_string());
+            }
+            for button in layout.buttons.iter_mut().flatten() {
+                tidy_label(&mut button.label, button.key);
+            }
+        }
+        self
+    }
+}
+
+impl DeckLayout {
+    /// Takes over what can be read of `given`; the rest stays as it is.
+    fn read(&mut self, given: &Value) {
+        if let Some(name) = given.get("name").and_then(Value::as_str) {
+            self.name = name.to_string();
+        }
+        if let Some(dial) = given.get("dial").and_then(Value::as_array) {
+            self.dial = dial
+                .iter()
+                .enumerate()
+                .filter_map(|(at, role)| {
+                    Role::deserialize(role)
+                        .ok()
+                        .or_else(|| self.dial.get(at).cloned())
+                })
+                .collect();
+        }
+        for (slot, button) in self.buttons.iter_mut().enumerate() {
+            let given = given.get("buttons").and_then(|buttons| buttons.get(slot));
+            if let Some(Ok(known)) = given.map(Option::<DeckButton>::deserialize) {
+                *button = known;
+            }
+        }
+    }
+}
+
+/// A part that is missing or unknown, as one from a newer version would be,
+/// takes its default, so that it does not cost the rest of the file.
+impl<'de> Deserialize<'de> for Deck {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let given = Value::deserialize(deserializer)?;
+        let mut deck = Self::default();
+        for (at, layout) in deck.layouts.iter_mut().enumerate() {
+            if let Some(given) = given.get("layouts").and_then(|layouts| layouts.get(at)) {
+                layout.read(given);
+            }
+        }
+        Ok(deck)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    type Row = (&'static str, &'static [Modifier], Key, bool);
+
+    fn assert_buttons(layout: &DeckLayout, rows: [Row; SLOTS]) {
+        for (slot, (button, (label, modifiers, key, hold))) in
+            layout.buttons.iter().zip(rows).enumerate()
+        {
+            let expected = DeckButton {
+                label: label.into(),
+                modifiers: modifiers.to_vec(),
+                key,
+                hold,
+            };
+            let case = format!("{} {}", layout.name, slot + 1);
+            assert_eq!(button.as_ref(), Some(&expected), "{case}");
+        }
+    }
+
+    fn role(label: &str, turn: Turn) -> Role {
+        Role {
+            label: label.into(),
+            turn,
+        }
+    }
+
+    fn combo(modifiers: &[Modifier], key: Key) -> KeyCombo {
+        KeyCombo {
+            modifiers: modifiers.to_vec(),
+            key,
+        }
+    }
+
+    fn keys(right: KeyCombo, left: KeyCombo) -> Turn {
+        Turn::Keys { right, left }
+    }
+
+    #[test]
+    fn defaults_are_the_three_of_the_design() {
+        use Key::*;
+        use Modifier::{Alt, Ctrl, Meta, Primary, Shift};
+
+        let deck = Deck::default();
+        let [drawing, video, daily] = &deck.layouts;
+        assert_eq!(
+            [&drawing.name, &video.name, &daily.name],
+            ["お絵かき", "動画編集", "普段使い"]
+        );
+        assert_buttons(
+            drawing,
+            [
+                ("元に戻す", &[Primary], KeyZ, false),
+                ("やり直す", &[Primary, Shift], KeyZ, false),
+                ("保存", &[Primary], KeyS, false),
+                ("コピー", &[Primary], KeyC, false),
+                ("貼り付け", &[Primary], KeyV, false),
+                ("選択解除", &[Primary], KeyD, false),
+                ("ブラシ", &[], KeyB, false),
+                ("消しゴム", &[], KeyE, false),
+                ("Alt", &[], AltLeft, true),
+                ("Space", &[], Space, true),
+                ("Shift", &[], ShiftLeft, true),
+                ("Ctrl", &[], ControlLeft, true),
+            ],
+        );
+        assert_buttons(
+            video,
+            [
+                ("元に戻す", &[Primary], KeyZ, false),
+                ("やり直す", &[Primary, Shift], KeyZ, false),
+                ("保存", &[Primary], KeyS, false),
+                ("コピー", &[Primary], KeyC, false),
+                ("貼り付け", &[Primary], KeyV, false),
+                ("削除", &[], Delete, false),
+                ("先頭へ", &[], Home, false),
+                ("再生/停止", &[], Space, false),
+                ("末尾へ", &[], End, false),
+                ("Shift", &[], ShiftLeft, true),
+                ("Ctrl", &[], ControlLeft, true),
+                ("Alt", &[], AltLeft, true),
+            ],
+        );
+        assert_buttons(
+            daily,
+            [
+                ("元に戻す", &[Primary], KeyZ, false),
+                ("やり直す", &[Primary], KeyY, false),
+                ("切り取り", &[Primary], KeyX, false),
+                ("コピー", &[Primary], KeyC, false),
+                ("貼り付け", &[Primary], KeyV, false),
+                ("画面の切り取り", &[Meta, Shift], KeyS, false),
+                ("前のタブ", &[Ctrl, Shift], Tab, false),
+                ("次のタブ", &[Ctrl], Tab, false),
+                ("アプリ切替", &[Alt], Tab, false),
+                ("デスクトップ", &[Meta], KeyD, false),
+                ("再生/停止", &[], MediaPlayPause, false),
+                ("ミュート", &[], AudioVolumeMute, false),
+            ],
+        );
+
+        let zoom = role("ズーム", Turn::Zoom);
+        let scroll = role("スクロール", Turn::Scroll);
+        let volume = role(
+            "音量",
+            keys(combo(&[], AudioVolumeUp), combo(&[], AudioVolumeDown)),
+        );
+        assert_eq!(
+            drawing.dial,
+            [
+                zoom.clone(),
+                role(
+                    "ブラシサイズ",
+                    keys(combo(&[], BracketRight), combo(&[], BracketLeft)),
+                ),
+                role(
+                    "元に戻す／やり直す",
+                    keys(combo(&[Primary, Shift], KeyZ), combo(&[Primary], KeyZ)),
+                ),
+                scroll.clone(),
+            ]
+        );
+        assert_eq!(
+            video.dial,
+            [
+                role(
+                    "コマ送り",
+                    keys(combo(&[], ArrowRight), combo(&[], ArrowLeft)),
+                ),
+                zoom.clone(),
+                role("横スクロール", Turn::ScrollSideways),
+                volume.clone(),
+            ]
+        );
+        assert_eq!(
+            daily.dial,
+            [
+                volume,
+                scroll,
+                zoom,
+                role(
+                    "元に戻す／やり直す",
+                    keys(combo(&[Primary], KeyY), combo(&[Primary], KeyZ)),
+                ),
+            ]
+        );
+        assert_eq!(Deck::default().sanitized(), Deck::default());
+    }
+
+    #[test]
+    fn the_file_holds_a_role_flat_and_a_free_slot_as_null() {
+        let mut deck = Deck::default();
+        deck.layouts[0].buttons[2] = None;
+        let value = serde_json::to_value(&deck).unwrap();
+        let drawing = &value["layouts"][0];
+        assert_eq!(drawing["name"], json!("お絵かき"));
+        assert_eq!(
+            drawing["buttons"][1],
+            json!({
+                "label": "やり直す",
+                "modifiers": ["primary", "shift"],
+                "key": "KeyZ",
+                "hold": false,
+            })
+        );
+        assert_eq!(drawing["buttons"][2], json!(null));
+        assert_eq!(
+            drawing["dial"][0],
+            json!({"label": "ズーム", "type": "zoom"})
+        );
+        assert_eq!(
+            drawing["dial"][1],
+            json!({
+                "label": "ブラシサイズ",
+                "type": "keys",
+                "right": {"modifiers": [], "key": "BracketRight"},
+                "left": {"modifiers": [], "key": "BracketLeft"},
+            })
+        );
+        assert_eq!(
+            value["layouts"][1]["dial"][2]["type"],
+            json!("scrollSideways")
+        );
+        assert_eq!(Deck::deserialize(value).unwrap(), deck);
+    }
+
+    #[test]
+    fn counts_and_names_are_put_right() {
+        let read = |value: Value| Deck::deserialize(value).unwrap().sanitized();
+        let default = Deck::default();
+        let button = json!({"label": "x", "modifiers": [], "key": "KeyA", "hold": false});
+        let zoom = json!({"label": "z", "type": "zoom"});
+
+        let deck = read(json!({"layouts": [
+            {"name": "  あいうえおかきくけこさ ", "buttons": vec![button.clone(); 20], "dial": []},
+            {"name": "  ", "dial": vec![zoom; 6]},
+        ]}));
+        let [first, second, third] = &deck.layouts;
+        assert_eq!(first.name, "あいうえおかきくけこ");
+        assert_eq!(second.name, "配置2");
+        assert_eq!(third, &default.layouts[2]);
+        assert!(first.buttons.iter().flatten().all(|b| b.label == "x"));
+        assert_eq!(first.buttons.iter().flatten().count(), SLOTS);
+        assert_eq!(first.dial, default.layouts[0].dial);
+        assert_eq!(second.dial, vec![role("z", Turn::Zoom); MAX_ROLES]);
+        assert_eq!(second.buttons, default.layouts[1].buttons);
+
+        let many = read(json!({"layouts": vec![json!({"name": "a"}); 5]}));
+        assert!(many.layouts.iter().all(|layout| layout.name == "a"));
+        for not_a_deck in [json!(null), json!("all"), json!({"layouts": 3})] {
+            assert_eq!(read(not_a_deck), default);
+        }
+    }
+
+    #[test]
+    fn buttons_and_roles_are_never_without_a_name() {
+        let mut deck = Deck::default();
+        let [drawing, video, _] = &mut deck.layouts;
+        drawing.buttons[0].as_mut().unwrap().label = "  ".into();
+        drawing.buttons[1].as_mut().unwrap().label = "あ".repeat(30);
+        for role in drawing.dial.iter_mut().chain(&mut video.dial) {
+            role.label = " ".into();
+        }
+        let deck = deck.sanitized();
+        let [drawing, video, _] = &deck.layouts;
+        assert_eq!(drawing.buttons[0].as_ref().unwrap().label, "KeyZ");
+        assert_eq!(drawing.buttons[1].as_ref().unwrap().label, "あ".repeat(20));
+        let labels = |layout: &DeckLayout| {
+            layout
+                .dial
+                .iter()
+                .map(|role| role.label.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            labels(drawing),
+            ["ズーム", "BracketRight", "KeyZ", "スクロール"]
+        );
+        assert_eq!(labels(video)[2], "横スクロール");
+    }
+}

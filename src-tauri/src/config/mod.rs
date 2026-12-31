@@ -1,3 +1,4 @@
+mod deck;
 mod gestures;
 mod hotkey;
 mod shortcuts;
@@ -13,6 +14,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use deck::{Deck, DeckButton, DeckLayout, Role, Turn, LAYOUTS, MAX_ROLES, SLOTS};
 pub use gestures::{Action, Gestures};
 pub use hotkey::{Hotkey, KeyCombo};
 pub use shortcuts::{default_shortcuts, Shortcut};
@@ -55,6 +57,8 @@ pub enum Mode {
     Pen,
     /// It shows the main screen, to be operated by touching it.
     Monitor,
+    /// It shows a dial and buttons, to be worked with the left hand.
+    Deck,
 }
 
 /// What a second monitor shows.
@@ -94,6 +98,8 @@ pub struct Settings {
     /// What three fingers do.
     pub gestures: Gestures,
     pub shortcuts: Vec<Shortcut>,
+    /// What the left-hand device shows.
+    pub deck: Deck,
     pub preferred_ip: Option<Ipv4Addr>,
     /// Opens the window with the QR code.
     #[serde(deserialize_with = "hotkey::read_open")]
@@ -125,6 +131,7 @@ impl Default for Settings {
             monitor_at: None,
             gestures: Gestures::default(),
             shortcuts: default_shortcuts(TargetOs::current()),
+            deck: Deck::default(),
             preferred_ip: None,
             open_hotkey: Hotkey::open_default(),
             start_offered: false,
@@ -172,6 +179,7 @@ impl Settings {
                 tidy_label(label, *key);
             }
         }
+        self.deck = self.deck.sanitized();
         self.open_hotkey = self.open_hotkey.sanitized();
         self
     }
@@ -184,7 +192,7 @@ impl Settings {
     /// Whether the tablet is to show the screen while it is connected.
     pub fn shows_screen(&self, paused: bool) -> bool {
         match self.mode {
-            Mode::Touchpad => false,
+            Mode::Touchpad | Mode::Deck => false,
             Mode::Pen => self.mirror_screen && !paused,
             // A monitor is not to go blank: a pause stops its input only.
             Mode::Monitor => true,
@@ -223,6 +231,7 @@ impl Settings {
                     label: &s.label,
                 })
                 .collect(),
+            layouts: self.deck.layouts.each_ref().map(ClientLayout::from),
             paused,
             mode: self.mode,
             screen,
@@ -250,9 +259,14 @@ fn parse(json: &[u8]) -> serde_json::Result<Settings> {
 
 /// Trimmed to length, and named after its key if nothing is left.
 fn tidy_label(label: &mut String, key: Key) {
-    let cut: String = label.trim().chars().take(MAX_LABEL_CHARS).collect();
-    *label = match cut.trim_end() {
-        "" => format!("{key:?}"),
+    tidy_text(label, MAX_LABEL_CHARS, || format!("{key:?}"));
+}
+
+/// Trimmed to `max` characters, and `fallback` if nothing is left.
+fn tidy_text(text: &mut String, max: usize, fallback: impl FnOnce() -> String) {
+    let cut: String = text.trim().chars().take(max).collect();
+    *text = match cut.trim_end() {
+        "" => fallback(),
         cut => cut.to_string(),
     };
 }
@@ -274,6 +288,8 @@ struct ClientConfig<'a> {
     /// The ids of the gestures that do something.
     gestures: Vec<u8>,
     shortcuts: Vec<ClientShortcut<'a>>,
+    /// All of them, so that the phone switches without asking.
+    layouts: [ClientLayout<'a>; LAYOUTS],
     paused: bool,
     mode: Mode,
     /// Video of the screen may be shown.
@@ -286,6 +302,35 @@ struct ClientConfig<'a> {
 struct ClientShortcut<'a> {
     id: u16,
     label: &'a str,
+}
+
+/// A layout as the phone shows it: names only, the keys stay on the PC.
+#[derive(Serialize)]
+struct ClientLayout<'a> {
+    name: &'a str,
+    dial: Vec<&'a str>,
+    buttons: [Option<ClientButton<'a>>; SLOTS],
+}
+
+#[derive(Serialize)]
+struct ClientButton<'a> {
+    label: &'a str,
+    hold: bool,
+}
+
+impl<'a> From<&'a DeckLayout> for ClientLayout<'a> {
+    fn from(layout: &'a DeckLayout) -> Self {
+        Self {
+            name: &layout.name,
+            dial: layout.dial.iter().map(|role| role.label.as_str()).collect(),
+            buttons: layout.buttons.each_ref().map(|button| {
+                button.as_ref().map(|button| ClientButton {
+                    label: &button.label,
+                    hold: button.hold,
+                })
+            }),
+        }
+    }
 }
 
 /// Why `load` fell back to the defaults although there was a file.
@@ -431,7 +476,29 @@ mod tests {
                 combo: hotkey(&[Modifier::Alt], Key::F3),
             },
             start_offered: true,
+            deck: changed_deck(),
         }
+    }
+
+    /// Unlike the default one wherever a test breaks or empties something.
+    fn changed_deck() -> Deck {
+        let mut deck = Deck::default();
+        let [first, second, third] = &mut deck.layouts;
+        first.name = "下書き".into();
+        first.dial[0] = Role {
+            label: "横".into(),
+            turn: Turn::ScrollSideways,
+        };
+        first.buttons[0] = None;
+        second.buttons[3] = Some(DeckButton {
+            label: "全選択".into(),
+            modifiers: vec![Modifier::Primary],
+            key: Key::KeyA,
+            hold: true,
+        });
+        second.dial.truncate(2);
+        third.name = "会議".into();
+        deck
     }
 
     fn hotkey(modifiers: &[Modifier], key: Key) -> KeyCombo {
@@ -566,7 +633,7 @@ mod tests {
 
     #[test]
     fn the_screen_is_shown_as_the_mode_asks() {
-        for mode in [Mode::Touchpad, Mode::Pen, Mode::Monitor] {
+        for mode in [Mode::Touchpad, Mode::Pen, Mode::Monitor, Mode::Deck] {
             for bits in 0..4 {
                 let [mirror_screen, paused] = [1, 2].map(|bit| bits & bit != 0);
                 let settings = Settings {
@@ -575,7 +642,7 @@ mod tests {
                     ..Settings::default()
                 };
                 let expected = match mode {
-                    Mode::Touchpad => false,
+                    Mode::Touchpad | Mode::Deck => false,
                     Mode::Pen => mirror_screen && !paused,
                     Mode::Monitor => true,
                 };
@@ -683,6 +750,7 @@ mod tests {
             (Mode::Touchpad, "touchpad"),
             (Mode::Pen, "pen"),
             (Mode::Monitor, "monitor"),
+            (Mode::Deck, "deck"),
         ] {
             let settings = Settings {
                 mode,
@@ -985,6 +1053,80 @@ mod tests {
         assert_eq!(parse(b"{}").unwrap().orientation, Orientation::Auto);
     }
 
+    #[test]
+    fn a_file_from_before_the_deck_takes_the_default_one() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        let mut older = serde_json::to_value(changed()).unwrap();
+        assert!(older.as_object_mut().unwrap().remove("deck").is_some());
+        fs::write(&path, older.to_string()).unwrap();
+        let expected = Settings {
+            deck: Deck::default(),
+            ..changed()
+        };
+        assert_eq!(SettingsStore::load(&path).1, expected);
+        assert_eq!(dir.files(), ["settings.json"]);
+    }
+
+    #[test]
+    fn one_broken_part_costs_only_itself() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        let mut file = serde_json::to_value(changed()).unwrap();
+        file["deck"]["layouts"][1]["buttons"][3] = json!({"key": "NoSuchKey"});
+        file["deck"]["layouts"][0]["dial"][0] = json!({"type": "spin"});
+        fs::write(&path, file.to_string()).unwrap();
+
+        let mut expected = changed();
+        let default = Deck::default();
+        expected.deck.layouts[1].buttons[3] = default.layouts[1].buttons[3].clone();
+        expected.deck.layouts[0].dial[0] = default.layouts[0].dial[0].clone();
+        assert_eq!(expected.deck.layouts[0].buttons[0], None);
+        assert_eq!(SettingsStore::load(&path).1, expected);
+        assert_eq!(dir.files(), ["settings.json"], "the file was set aside");
+    }
+
+    #[test]
+    fn the_phone_is_told_names_and_no_keys() {
+        let mut settings = Settings {
+            mode: Mode::Deck,
+            mirror_screen: true,
+            ..Settings::default()
+        };
+        settings.deck.layouts[1].buttons[4] = None;
+        let text = settings.client_config_json(false, 1.6);
+        assert!(!text.contains("\"modifiers\""), "{text}");
+        assert!(!text.contains("\"key\""), "{text}");
+
+        let sent: Value = serde_json::from_str(&text).unwrap();
+        let button = |label: &str, hold: bool| json!({"label": label, "hold": hold});
+        assert_eq!(
+            sent["layouts"][0],
+            json!({
+                "name": "お絵かき",
+                "dial": ["ズーム", "ブラシサイズ", "元に戻す／やり直す", "スクロール"],
+                "buttons": [
+                    button("元に戻す", false),
+                    button("やり直す", false),
+                    button("保存", false),
+                    button("コピー", false),
+                    button("貼り付け", false),
+                    button("選択解除", false),
+                    button("ブラシ", false),
+                    button("消しゴム", false),
+                    button("Alt", true),
+                    button("Space", true),
+                    button("Shift", true),
+                    button("Ctrl", true),
+                ],
+            })
+        );
+        assert_eq!(sent["layouts"].as_array().map(Vec::len), Some(LAYOUTS));
+        assert_eq!(sent["layouts"][1]["buttons"][4], json!(null));
+        assert_eq!(sent["mode"], json!("deck"));
+        assert_eq!(sent["screen"], json!(false));
+    }
+
     /// What has since been taken away must cost nothing that is still there.
     #[test]
     fn a_file_from_an_earlier_version_keeps_every_setting_there_still_is() {
@@ -1008,7 +1150,9 @@ mod tests {
     #[test]
     fn client_config_has_only_what_the_phone_needs() {
         let text = changed().client_config_json(false, 1.6);
-        let value: Value = serde_json::from_str(&text).unwrap();
+        let mut value: Value = serde_json::from_str(&text).unwrap();
+        // What is in it is checked by `the_phone_is_told_names_and_no_keys`.
+        assert!(value.as_object_mut().unwrap().remove("layouts").is_some());
         assert_eq!(
             value,
             json!({
