@@ -423,6 +423,59 @@ describe('the dialog for the deck', () => {
       dialog().close('save');
       expect(save).toHaveBeenLastCalledWith({ ...space, hold: true });
     });
+
+    /** As the deck asks: modifiers alone will do, and are typed or held. */
+    const asked = { modifiersAlone: true, asksHold: true };
+    const press = (...codes: string[]) => {
+      $('record').click();
+      down(...codes);
+      up(...codes);
+    };
+
+    it('offers held when modifiers alone are recorded', () => {
+      open(asked);
+      press('ControlLeft', 'ShiftLeft');
+      expect(radio('押している間').checked).toBe(true);
+      dialog().close('save');
+      expect(save.mock.lastCall![0]).toMatchObject({ key: 'ShiftLeft', hold: true });
+    });
+
+    it('offers held when a modifier is chosen from the list', () => {
+      open(asked);
+      const preset = $<HTMLSelectElement>('preset');
+      preset.value = [...preset.options].find((o) => o.text === 'Alt')!.value;
+      preset.dispatchEvent(new Event('change'));
+      expect(radio('押している間').checked).toBe(true);
+      dialog().close('save');
+      const alt = { label: 'Alt', modifiers: [], key: 'AltLeft', hold: true };
+      expect(save).toHaveBeenLastCalledWith(alt);
+    });
+
+    it('keeps the choice the user has made in this opening', () => {
+      open(asked);
+      // Already selected, which is a choice all the same.
+      radio('1回押す').click();
+      press('ShiftLeft');
+      expect(radio('1回押す').checked).toBe(true);
+      // The next opening starts over.
+      open(asked);
+      press('ShiftLeft');
+      expect(radio('押している間').checked).toBe(true);
+    });
+
+    it('goes back to what it opened with for an ordinary combination', () => {
+      for (const [initial, opened] of [
+        [null, '1回押す'],
+        [{ ...space, hold: false }, '1回押す'],
+        [{ ...space, hold: true }, '押している間'],
+      ] as const) {
+        open(asked, initial);
+        press('ShiftLeft');
+        expect(radio('押している間').checked).toBe(true);
+        press('KeyA');
+        expect(radio(opened).checked, JSON.stringify(initial)).toBe(true);
+      }
+    });
   });
 
   describe('空にする', () => {

@@ -71,6 +71,9 @@ export function createShortcutEditor(options: EditorOptions) {
   let reject: RecordOptions['reject'];
   let modifiersAlone = false;
   let asksHold = false;
+  /** 動き as the dialog opened, and whether the user has chosen it since. */
+  let openedHeld = false;
+  let chose = false;
   let clear: RecordOptions['clear'];
   let offered: ReturnType<typeof presets> = [];
   /** The modifiers down while recording, in press order. */
@@ -151,6 +154,12 @@ export function createShortcutEditor(options: EditorOptions) {
     if (!keyDown) tell(false);
   }
 
+  /** A modifier typed once does nothing by itself, so it is offered as held. */
+  function suggestHold(next: Combo) {
+    if (!asksHold || chose) return;
+    (openedHeld || MODIFIER_CODE.test(next.key) ? holdChoice : pressChoice).checked = true;
+  }
+
   /** Ends the recording with the combination, unless it will not do. */
   function take(pressed: Combo, keyDown: boolean) {
     const refusal = reject?.(pressed);
@@ -159,6 +168,7 @@ export function createShortcutEditor(options: EditorOptions) {
       return;
     }
     combo = pressed;
+    suggestHold(combo);
     stopRecording(keyDown);
   }
 
@@ -175,7 +185,9 @@ export function createShortcutEditor(options: EditorOptions) {
     asksHold = asked.asksHold ?? false;
     clear = asked.clear;
     $('editor-hold-field').hidden = !asksHold;
-    (initial?.hold ? holdChoice : pressChoice).checked = true;
+    openedHeld = initial?.hold ?? false;
+    chose = false;
+    (openedHeld ? holdChoice : pressChoice).checked = true;
     clearButton.hidden = !clear;
     $('editor-label-field').hidden = noName;
     $('preset-field').hidden = keysOnly;
@@ -280,8 +292,14 @@ export function createShortcutEditor(options: EditorOptions) {
     if (!chosen) return;
     combo = { modifiers: chosen.modifiers, key: chosen.key };
     if (!label.value.trim()) label.value = chosen.label;
+    suggestHold(combo);
     stopRecording();
   });
+
+  // Not `change`, which choosing the one already selected does not send.
+  for (const choice of [pressChoice, holdChoice]) {
+    choice.addEventListener('click', () => (chose = true));
+  }
 
   dialog.addEventListener('close', () => {
     recording = false;

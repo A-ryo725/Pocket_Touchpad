@@ -187,11 +187,9 @@ impl Deck {
                 layout.dial = preset.dial;
             }
             for role in &mut layout.dial {
-                let kind = match &role.turn {
-                    Turn::Keys { right, .. } => {
-                        tidy_label(&mut role.label, right.key);
-                        continue;
-                    }
+                // The names of the settings window, not that of a key.
+                let kind = match role.turn {
+                    Turn::Keys { .. } => "キー",
                     Turn::Scroll => "スクロール",
                     Turn::ScrollSideways => "横スクロール",
                     Turn::Zoom => "ズーム",
@@ -484,10 +482,17 @@ mod tests {
                 .map(|role| role.label.clone())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(
-            labels(drawing),
-            ["ズーム", "BracketRight", "KeyZ", "スクロール"]
-        );
+        assert_eq!(labels(drawing), ["ズーム", "キー", "キー", "スクロール"]);
         assert_eq!(labels(video)[2], "横スクロール");
+    }
+
+    #[test]
+    fn a_role_of_keys_without_a_name_is_not_named_after_a_key() {
+        let mut deck = Deck::default();
+        deck.layouts[0].dial[1].label = String::new();
+        deck.layouts[2].dial[0].label = "\u{3000}".into();
+        let deck = deck.sanitized();
+        assert_eq!(deck.layouts[0].dial[1].label, "キー");
+        assert_eq!(deck.layouts[2].dial[0].label, "キー");
     }
 }
