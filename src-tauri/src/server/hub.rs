@@ -310,8 +310,12 @@ fn paste_in_turn(
             continue;
         }
         let Some(hub) = hub.upgrade() else { return };
-        // Asked again in the same step as the keys are pressed.
-        if hub.update(|state| state.wants_paste(session) && state.engine.paste(session)) {
+        // Asked again in the same step as the keys are pressed. A clipboard
+        // that answered only late is as one that never did: by then the keys
+        // would come out of nowhere.
+        if hub.update(|state| {
+            Instant::now() < deadline && state.wants_paste(session) && state.engine.paste(session)
+        }) {
             pasted_at = Some(Instant::now());
         }
     }
@@ -1334,6 +1338,21 @@ mod tests {
     }
 
     #[test]
+    fn a_text_the_clipboard_takes_too_late_is_not_pasted() {
+        let patience = Duration::from_millis(200);
+        let (hub, board) = pasting_hub(patience, Duration::ZERO);
+        let claim = connect(&hub);
+        let gate = board.hold();
+        press(&hub, &claim, 0);
+        eventually("asked", || board.tried() == 1);
+        thread::sleep(patience * 2);
+        drop(gate);
+        // The next one, which is in time, comes after it.
+        press(&hub, &claim, 1);
+        expect(&board, &[vec![Did::Copy("1".into())], pasted("2")].concat());
+    }
+
+    #[test]
     fn input_goes_on_while_the_clipboard_is_waited_for() {
         let (hub, board) = pasting_hub(PATIENCE, Duration::ZERO);
         let claim = connect(&hub);
@@ -1877,7 +1896,9 @@ mod tests {
     fn tablet(hub: &Arc<Hub>) -> Claim {
         let claim = connect(hub);
         hub.view(claim.session, TABLET);
-        eventually("shown", || picture(&claim) == monitor_shown());
+        // The config is the last to be told.
+        eventually("shown", || sent(&claim)["screen"] == json!(true));
+        assert_eq!(picture(&claim), monitor_shown());
         claim
     }
 
@@ -1917,9 +1938,9 @@ mod tests {
         assert!(recorded(&recorder.calls).is_empty(), "no screen to touch");
 
         release.send(()).unwrap();
-        eventually("shown", || picture(&claim) == monitor_shown());
+        eventually("shown", || sent(&claim)["screen"] == json!(true));
+        assert_eq!(picture(&claim), monitor_shown());
         claim.screen.borrow_and_update();
-        assert_eq!(sent(&claim)["screen"], json!(true));
         assert_eq!(sent(&claim)["screenAspect"], json!(1440.0 / 1080.0));
         assert_eq!(
             aimed_last(&recorder),
@@ -2136,9 +2157,9 @@ mod tests {
         let (hub, recorder, desk) = widening(LONG);
         let claim = tablet(&hub);
         desk.change(|table| table.extra = None);
-        eventually("said", || hub.status().screen_problem.is_some());
+        eventually("told", || sent(&claim)["screen"] == json!(false));
+        assert!(hub.status().screen_problem.is_some());
         assert_eq!(picture(&claim), Showing::Off);
-        assert_eq!(sent(&claim)["screen"], json!(false));
         assert_eq!(aimed_last(&recorder), Some(Heard::Aim(None)));
     }
 
@@ -2357,8 +2378,8 @@ mod tests {
 
         desk.change(|table| table.main = Some(area(0, 0, 1280, 1024)));
         let small = aimed_at(area(0, 0, 1280, 1024), (0, 0));
-        eventually("aimed anew", || aimed_last(&recorder) == small);
-        assert_eq!(sent(&claim)["screenAspect"], json!(1.25));
+        eventually("told", || sent(&claim)["screenAspect"] == json!(1.25));
+        assert_eq!(aimed_last(&recorder), small);
     }
 
     /// As after the driver is installed: nothing else asks again by itself.
