@@ -971,6 +971,8 @@ kbd {
   width: 24px;
   height: 24px;
   object-fit: contain;
+  /* An edge, or a white one is lost on the light window and a black one on the dark. */
+  filter: drop-shadow(0 0 1px #ccc) drop-shadow(0 0 1px #888);
 }
 
 /* The image as it is, and the buttons that change it. */
