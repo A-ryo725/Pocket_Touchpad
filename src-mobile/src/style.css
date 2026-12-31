@@ -117,6 +117,35 @@ video {
   flex-shrink: 0;
 }
 
+/*
+ * The user's image on a button or on the dial. Until it has arrived it is laid
+ * out but not seen, as a lazy image without a box is never fetched.
+ */
+.image {
+  position: absolute;
+  visibility: hidden;
+  width: 1px;
+  height: 1px;
+  object-fit: contain;
+}
+
+/*
+ * A touch on either is a touch on the button or the dial: no drag or long-press
+ * menu of the image, and no lift lost with a name replaced under the finger.
+ */
+.image,
+.name {
+  pointer-events: none;
+}
+
+.pictured > .image {
+  visibility: visible;
+}
+
+.pictured.alone > .name {
+  display: none;
+}
+
 button {
   border: 1px solid #2a2a2a;
   border-radius: 10px;
@@ -130,6 +159,12 @@ button.pressed {
   color: #eee;
 }
 
+/* Where an image that fills a button is placed from. */
+#bar button,
+#deck button {
+  position: relative;
+}
+
 #bar button {
   height: 44px;
   overflow: hidden;
@@ -139,6 +174,39 @@ button.pressed {
   /* Long labels take two lines, broken between Japanese phrases where supported. */
   overflow-wrap: anywhere;
   word-break: auto-phrase;
+}
+
+#bar button.pictured {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 1px;
+}
+
+/* 20px high, and less in a low row. */
+#bar button.pictured > .image {
+  position: static;
+  flex: 0 1 20px;
+  min-height: 0;
+  width: 100%;
+}
+
+#bar button.pictured > .name {
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 11px;
+}
+
+#bar button.alone.pictured > .image {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: calc(100% - 8px);
+  height: min(32px, 100% - 4px);
 }
 
 /*
@@ -237,6 +305,69 @@ button.pressed {
   text-underline-offset: 4px;
 }
 
+#deck button.pictured {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  /* For the name to know how low the button is. */
+  container-type: size;
+}
+
+#deck button.pictured > .image {
+  position: static;
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+}
+
+/* Not where the image is alone, as `display` here would bring the name back. */
+#deck button.pictured:not(.alone) > .name {
+  flex: none;
+  max-width: 100%;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+/* Two lines would leave the image too small to be told by. */
+@container (max-height: 59px) {
+  /* Not a clamp of one, which can centre the line without its "…" and cut that. */
+  #deck button.pictured:not(.alone) > .name {
+    display: block;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+}
+
+/*
+ * The name's box cuts off what is outside it, the underline too. A taller line
+ * makes room for it; padding would show the top of the line that is cut off.
+ */
+#deck button.hold.pictured {
+  line-height: 1.35;
+  text-underline-offset: 2px;
+}
+
+#deck button.alone.pictured > .image {
+  position: absolute;
+  inset: 8px;
+  width: calc(100% - 16px);
+  height: calc(100% - 16px);
+}
+
+/* With no name to underline. */
+#deck button.hold.alone.pictured::after {
+  content: '';
+  position: absolute;
+  left: 30%;
+  right: 30%;
+  bottom: 3px;
+  border-bottom: 1px solid;
+}
+
 #dial {
   grid-area: dial;
   place-self: center;
@@ -273,6 +404,18 @@ button.pressed {
   text-align: center;
   overflow-wrap: anywhere;
   word-break: auto-phrase;
+}
+
+#dial-name.pictured {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+#dial-name.pictured > .image {
+  position: static;
+  width: 100%;
+  height: 13cqw;
 }
 
 /* Spaced here, as `cqw` on #dial itself would be of the deck. */

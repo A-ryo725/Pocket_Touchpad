@@ -1,3 +1,4 @@
+import { paint } from './face';
 import { Button, type ClientConfig, type Mode } from './protocol';
 
 export interface UiActions {
@@ -20,6 +21,8 @@ export function createUi(actions: UiActions) {
   let message = '';
   let paused = false;
   let mode: Mode = 'touchpad';
+  /** The shortcuts the bar was last made of. */
+  let made = '';
 
   function showStatus() {
     status.textContent = message || (paused ? '一時停止中' : '');
@@ -93,19 +96,25 @@ export function createUi(actions: UiActions) {
       zone.hidden = !config.showButtons || mode !== 'touchpad';
       bar.hidden = !config.showShortcutBar || mode !== 'touchpad';
       app.dataset.bar = config.shortcutBarPosition;
-      bar.replaceChildren(
-        ...config.shortcuts.map(({ id, label }) => {
-          const element = document.createElement('button');
-          element.type = 'button';
-          element.textContent = label;
-          element.addEventListener('pointerdown', (event) => {
-            if (paused) return;
-            hold(event, element);
-            actions.shortcut(id);
-          });
-          return element;
-        }),
-      );
+      // Only on a change: the PC says everything again for each setting, and
+      // images made anew would flicker.
+      const next = JSON.stringify(config.shortcuts);
+      if (next !== made) {
+        made = next;
+        bar.replaceChildren(
+          ...config.shortcuts.map((shortcut) => {
+            const element = document.createElement('button');
+            element.type = 'button';
+            paint(element, shortcut);
+            element.addEventListener('pointerdown', (event) => {
+              if (paused) return;
+              hold(event, element);
+              actions.shortcut(shortcut.id);
+            });
+            return element;
+          }),
+        );
+      }
       paused = config.paused;
       if (paused) forget();
       showStatus();

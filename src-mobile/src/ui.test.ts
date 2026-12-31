@@ -1,28 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ButtonArbiter } from './buttons';
+import { FakeElement as Base } from './fake-element';
 import { Button, ButtonState, type ClientConfig, type Mode } from './protocol';
 import { createUi } from './ui';
 
-class FakeElement extends EventTarget {
+class FakeElement extends Base {
   dataset: Record<string, string> = {};
-  hidden = false;
-  textContent = '';
-  children: FakeElement[] = [];
-  properties: Record<string, string> = {};
-  style = { setProperty: (name: string, value: string) => (this.properties[name] = value) };
-  classes = new Set<string>();
-  classList = {
-    add: (name: string) => this.classes.add(name),
-    remove: (name: string) => this.classes.delete(name),
-  };
-  constructor(public buttons: FakeElement[] = []) {
-    super();
+  constructor(
+    tag?: string,
+    public buttons: FakeElement[] = [],
+  ) {
+    super(tag);
   }
   querySelectorAll() {
     return this.buttons;
-  }
-  replaceChildren(...children: FakeElement[]) {
-    this.children = children;
   }
 }
 
@@ -45,7 +36,7 @@ beforeEach(() => {
   left = new FakeElement();
   left.dataset.button = 'left';
   page = new EventTarget();
-  zone = new FakeElement([left]);
+  zone = new FakeElement('div', [left]);
   bar = new FakeElement();
   status = new FakeElement();
   sheet = new FakeElement();
@@ -63,7 +54,7 @@ beforeEach(() => {
   };
   vi.stubGlobal('document', {
     getElementById: (id: string) => known[id] ?? new FakeElement(),
-    createElement: () => new FakeElement(),
+    createElement: (tag: string) => new FakeElement(tag),
   });
   vi.stubGlobal('addEventListener', page.addEventListener.bind(page));
   calls = [];
@@ -279,5 +270,61 @@ describe('as a pen tablet or a second monitor', () => {
   it('says that input is paused, over the screen of a second monitor', () => {
     ui.apply(config('monitor', true));
     expect([status.textContent, sheet.hidden]).toEqual(['一時停止中', false]);
+  });
+});
+
+describe('the shortcut bar', () => {
+  const [ONE, TWO] = ['1'.repeat(32), '2'.repeat(32)];
+  const config = (patch: Partial<ClientConfig> = {}) =>
+    ({
+      showButtons: true,
+      showShortcutBar: true,
+      shortcutBarPosition: 'bottom',
+      shortcuts: [
+        { id: 7, label: 'コピー', image: ONE },
+        { id: 8, label: '貼り付け', image: TWO, hideName: true },
+        { id: 9, label: '戻る' },
+      ],
+      paused: false,
+      mode: 'touchpad',
+      ...patch,
+    }) as ClientConfig;
+  const keys = () => bar.children as FakeElement[];
+
+  it('shows the images, and the name where there is none', () => {
+    ui.apply(config());
+    expect(keys().map((key) => key.picture?.src)).toEqual([
+      `/images/${ONE}`,
+      `/images/${TWO}`,
+      undefined,
+    ]);
+    expect(keys().map((key) => key.textContent)).toEqual(['コピー', '貼り付け', '戻る']);
+    expect(keys().map((key) => key.attributes['aria-label'])).toEqual([
+      undefined,
+      '貼り付け',
+      undefined,
+    ]);
+    expect(keys()[2]!.children).toEqual([]);
+  });
+
+  it('is left as it is when another setting changes, a finger on it too', () => {
+    ui.apply(config());
+    const before = [...keys()];
+    before[0]!.dispatchEvent(pointer('pointerdown', 1));
+    ui.apply(config({ shortcutBarPosition: 'top' }));
+    keys().forEach((key, i) => expect(key).toBe(before[i]));
+    expect(before[0]!.classes.has('pressed')).toBe(true);
+    page.dispatchEvent(pointer('pointerup', 1));
+    expect(before[0]!.classes.has('pressed')).toBe(false);
+    expect(calls).toEqual(['shortcut 7']);
+  });
+
+  it('is made anew when the shortcuts change', () => {
+    ui.apply(config());
+    const before = keys()[0];
+    ui.apply(config({ shortcuts: [{ id: 7, label: 'コピー', image: TWO }] }));
+    expect(keys()).toHaveLength(1);
+    expect(keys()[0]).not.toBe(before);
+    expect(keys()[0]!.picture!.src).toBe(`/images/${TWO}`);
   });
 });

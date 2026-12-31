@@ -1,4 +1,5 @@
 import { Dial, dialTuning } from './dial';
+import { paint } from './face';
 import type { ClientConfig, DeckLayout } from './protocol';
 
 export interface DeckActions {
@@ -105,7 +106,7 @@ export function createDeck(out: DeckActions) {
     if (!known) return document.createElement('div');
     const element = document.createElement('button');
     element.type = 'button';
-    element.textContent = known.label;
+    paint(element, known);
     if (known.hold) element.classList.add('hold');
     element.addEventListener('pointerdown', (event) => {
       if (paused) return;
@@ -135,7 +136,7 @@ export function createDeck(out: DeckActions) {
 
   function showRole(): void {
     const dialRoles = layouts[current]!.dial;
-    roleName.textContent = dialRoles[roles[current]!]!.label;
+    paint(roleName, dialRoles[roles[current]!]!);
     roleDots.replaceChildren(
       ...dialRoles.map((_, index) => {
         const dot = document.createElement('span');

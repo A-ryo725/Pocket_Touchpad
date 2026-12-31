@@ -1,22 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeck } from './deck';
+import { FakeElement as Base } from './fake-element';
 import type { ClientConfig, DeckLayout } from './protocol';
 
-class FakeElement extends EventTarget {
-  hidden = false;
-  textContent = '';
-  children: FakeElement[] = [];
-  properties: Record<string, string> = {};
-  style = { setProperty: (name: string, value: string) => (this.properties[name] = value) };
-  classes = new Set<string>();
-  classList = {
-    add: (name: string) => this.classes.add(name),
-    remove: (name: string) => this.classes.delete(name),
-    toggle: (name: string, on: boolean) => (on ? this.classes.add(name) : this.classes.delete(name)),
-  };
-  replaceChildren(...children: FakeElement[]) {
-    this.children = children;
-  }
+class FakeElement extends Base {
   /** 200px across, centred on (100, 100), as the dial is. */
   getBoundingClientRect() {
     return { left: 0, top: 0, width: 200, height: 200 };
@@ -66,7 +53,7 @@ beforeEach(() => {
   vi.stubGlobal('addEventListener', page.addEventListener.bind(page));
   vi.stubGlobal('document', {
     getElementById: (id: string) => known[id],
-    createElement: () => new FakeElement(),
+    createElement: (tag: string) => new FakeElement(tag),
   });
   time = 1000;
   vi.stubGlobal('performance', { now: () => time });
@@ -413,5 +400,61 @@ describe('over a lost connection', () => {
     ring('pointerdown', 0, 7);
     ring('pointermove', 15, 7);
     expect(calls.at(-1)).toBe('dial 0 0 1');
+  });
+});
+
+describe('images', () => {
+  const [ONE, TWO, THREE] = ['1'.repeat(32), '2'.repeat(32), '3'.repeat(32)];
+  const pictured = () => {
+    const found = layouts();
+    found[0]!.buttons[0] = { label: '元に戻す', hold: false, image: ONE };
+    found[0]!.dial = [
+      { label: 'ズーム', image: TWO },
+      { label: 'ブラシサイズ', image: THREE },
+      { label: 'スクロール' },
+    ];
+    return found;
+  };
+  const dialName = () => known['dial-name']!;
+
+  beforeEach(() => deck.apply(config({ layouts: pictured() })));
+
+  it('are on the button, which keeps its name', () => {
+    expect(shown()[0]!.picture!.src).toBe(`/images/${ONE}`);
+    expect(shown()[0]!.textContent).toBe('元に戻す');
+    expect(shown()[3]!.children).toEqual([]);
+  });
+
+  it('change on the dial with its role', () => {
+    expect(dialName().picture!.src).toBe(`/images/${TWO}`);
+    tapCentre();
+    expect(dialName().picture!.src).toBe(`/images/${THREE}`);
+    tapCentre();
+    expect([dialName().picture, role()]).toEqual([undefined, 'スクロール']);
+    expect(dialName().classes.has('pictured')).toBe(false);
+  });
+
+  it('that arrive late are not shown over another role', () => {
+    const late = dialName().picture!;
+    tapCentre();
+    late.arrive();
+    expect(dialName().classes.has('pictured')).toBe(false);
+    dialName().picture!.arrive();
+    expect(dialName().classes.has('pictured')).toBe(true);
+    // Back to the first, whose image has arrived by now.
+    tapCentre();
+    tapCentre();
+    expect([role(), dialName().classes.has('pictured')]).toEqual(['ズーム', true]);
+  });
+
+  it('that are changed make the buttons anew, once what was held has been let go of', () => {
+    touch(10, 1);
+    const before = shown()[0];
+    const changed = pictured();
+    changed[0]!.buttons[0]!.image = TWO;
+    deck.apply(config({ layouts: changed }));
+    expect(calls).toEqual(['button 0 10 down', 'button 0 10 up']);
+    expect(shown()[0]).not.toBe(before);
+    expect(shown()[0]!.picture!.src).toBe(`/images/${TWO}`);
   });
 });

@@ -1980,6 +1980,142 @@ async function main(browser, binary, host) {
     assert.ok(Math.abs(heights[0] - wanted) <= 1, `${heights[0]}px tall, not ${wanted}`);
     await deck.context.close();
   });
+
+  // The user's images, last: they stay, and are then lost.
+
+  /** Has dev_server do something to the images, and waits until it has. */
+  async function told(of, command) {
+    const from = of.mark();
+    of.tell(command);
+    await of.wait(from, `set ${command}`);
+  }
+  /** Where the buttons, the dial and the bar that are shown are, and how large. */
+  const boxes = ({ page }) =>
+    page.evaluate(() =>
+      [...document.querySelectorAll('#deck-buttons button, #dial, #bar, #bar button')]
+        .filter((element) => element.checkVisibility())
+        .map((element) => element.getBoundingClientRect())
+        .flatMap(({ x, y, width, height }) => [x, y, width, height]),
+    );
+  function assertUnmoved(after, before) {
+    assert.equal(after.length, before.length);
+    after.forEach((got, i) => assert.ok(Math.abs(got - before[i]) <= 1, `${got}, not ${before[i]}`));
+  }
+  /** Waits until `count` images are on the screen, all of them arrived. */
+  const pictures = ({ page }, count) =>
+    page.waitForFunction(
+      (count) => {
+        const shown = [...document.querySelectorAll('.image')].filter((image) =>
+          image.parentElement.checkVisibility(),
+        );
+        return shown.length === count && shown.every((i) => i.checkVisibility() && i.naturalWidth);
+      },
+      count,
+      { timeout: WAIT_MS },
+    );
+  /** The `nth` button of the layout shown, counted from 0. */
+  const slot = (nth) => `#deck-buttons button:visible >> nth=${nth}`;
+  const undo = pressed([primary, 'KeyZ']);
+
+  await deckStep('images show on the layout shown, which alone is fetched', async () => {
+    // The third layout has its images before there is a phone.
+    hand.tell('layout 3');
+    await told(hand, 'images');
+    hand.tell('layout 1');
+    const context = await newContext(browser);
+    const fetched = [];
+    context.on('request', (request) => {
+      const [, image] = request.url().split('/images/');
+      if (image) fetched.push(image);
+    });
+    deck = await openPhone(context, hand.url);
+    await deck.status('');
+    await deck.page.locator(slot(0)).waitFor();
+    const before = await boxes(deck);
+    await told(hand, 'images');
+    // Three buttons and the dial.
+    await pictures(deck, 4);
+    assertUnmoved(await boxes(deck), before);
+    // A touch lands on the button or the dial: what is drawn there may be replaced
+    // under the finger, whose lift would then not be heard.
+    const targets = await deck.page.evaluate(() =>
+      [...document.querySelectorAll('.image, .name')]
+        .filter((element) => getComputedStyle(element).pointerEvents !== 'none')
+        .map((element) => `${element.tagName} ${element.textContent}`),
+    );
+    assert.deepEqual(targets, []);
+
+    const config = JSON.parse(
+      deck.received.findLast((f) => typeof f === 'string' && f.includes('"type":"config"')),
+    );
+    const { buttons, dial } = config.layouts[2];
+    const unseen = [...buttons, ...dial].flatMap((face) => face?.image ?? []);
+    assert.ok(unseen.length > 0);
+    assert.equal(fetched.length, 4);
+    assert.ok(!fetched.some((image) => unseen.includes(image)), 'fetched before it was shown');
+    const shows = (image) =>
+      deck.page.locator(`img[src="/images/${image}"]`).waitFor({ timeout: WAIT_MS });
+    hand.tell('layout 3');
+    await shows(unseen[0]);
+    await pictures(deck, unseen.length);
+    assert.equal(fetched.length, 4 + unseen.length);
+    hand.tell('layout 1');
+    await shows(config.layouts[0].buttons[0].image);
+    await pictures(deck, 4);
+  });
+
+  await deckStep('a button is pressed and held on its image as anywhere', async (from) => {
+    await deck.tap(await deck.center(`${slot(0)} >> img`));
+    await hand.wait(from, `key ${primary} up`);
+    await sleep(100);
+    assert.deepEqual(hand.since(from), undo);
+    // The tenth shows its image alone, and is still called by its name.
+    assert.equal(await deck.page.locator(slot(9)).innerText(), '');
+    assert.equal(await deck.page.getByRole('button', { name: 'Space', exact: true }).count(), 1);
+    const held = hand.mark();
+    const [x, y] = await deck.center(`${slot(9)} >> img`);
+    await deck.start([x, y, 1]);
+    await hand.wait(held, SPACE[0]);
+    await deck.slide([x, y, 1], 5);
+    await sleep(200);
+    assert.deepEqual(hand.since(held), [SPACE[0]]);
+    await deck.end();
+    await hand.wait(held, SPACE[1]);
+    assert.deepEqual(hand.since(held), SPACE);
+    assert.deepEqual(deck.errors, []);
+    await deck.context.close();
+  });
+
+  await step('images show on the bar, which is no larger for them', async () => {
+    const bar = await screenOf({ width: 390, height: 760 });
+    const before = await boxes(bar);
+    await told(server, 'images');
+    await pictures(bar, 2);
+    assertUnmoved(await boxes(bar), before);
+    assert.deepEqual(bar.errors, []);
+    await bar.context.close();
+  });
+
+  await deckStep('where the images are lost the names show, and the buttons work', async () => {
+    await told(hand, 'images lost');
+    await told(server, 'images lost');
+    // Contexts of their own, as a browser keeps the images it has had.
+    const bar = await screenOf({ width: 390, height: 760 });
+    await pictures(bar, 0);
+    assert.equal(await bar.page.locator('#bar button >> nth=1').innerText(), '貼り付け');
+    await bar.context.close();
+    deck = await openPhone(await newContext(browser), hand.url);
+    await deck.status('');
+    await deck.page.locator(slot(0)).waitFor();
+    await pictures(deck, 0);
+    assert.equal(await deck.page.locator(slot(9)).innerText(), 'Space');
+    const tapped = hand.mark();
+    await deck.tap(await deck.center(slot(0)));
+    await hand.wait(tapped, `key ${primary} up`);
+    assert.deepEqual(hand.since(tapped), undo);
+    assert.deepEqual(deck.errors, []);
+    await deck.context.close();
+  });
 }
 
 const binary = buildServer();
