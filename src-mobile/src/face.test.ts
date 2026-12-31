@@ -1,16 +1,29 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { paint } from './face';
+import { paint, retry } from './face';
 import { FakeElement } from './fake-element';
 
 const [ONE, TWO] = ['1'.repeat(32), '2'.repeat(32)];
 
+/** The elements made, which stand for the page. */
+let page: FakeElement[];
+
 beforeEach(() => {
-  vi.stubGlobal('document', { createElement: (tag: string) => new FakeElement(tag) });
+  page = [];
+  vi.stubGlobal('document', {
+    createElement: (tag: string) => new FakeElement(tag),
+    querySelectorAll: (selector: string) =>
+      page.flatMap((element) => element.withClass(selector.slice(1))),
+  });
 });
 
 afterEach(() => vi.unstubAllGlobals());
 
-const element = () => new FakeElement('button');
+const element = () => {
+  const made = new FakeElement('button');
+  page.push(made);
+  return made;
+};
+const fail = (target: FakeElement) => target.picture!.dispatchEvent(new Event('error'));
 const draw = (
   target: FakeElement,
   face: { label: string; image?: string; hideName?: boolean },
@@ -110,5 +123,67 @@ describe('a face with an image', () => {
     draw(target, { label: 'ズーム', image: ONE });
     expect(target.picture).toBeDefined();
     expect(target.picture).not.toBe(failed);
+  });
+});
+
+describe('images that did not arrive', () => {
+  it('are asked for again, on the same elements, one shared by two of them too', () => {
+    const [first, second] = [element(), element()];
+    draw(first, { label: 'コピー', image: ONE, hideName: true });
+    draw(second, { label: '貼り付け', image: ONE });
+    fail(first);
+    fail(second);
+    retry();
+    expect([first.picture!.src, second.picture!.src]).toEqual(Array(2).fill(`/images/${ONE}`));
+    expect([first.textContent, second.textContent]).toEqual(['コピー', '貼り付け']);
+    expect(first.attributes['aria-label']).toBe('コピー');
+    first.picture!.arrive();
+    expect([...first.classes]).toEqual(['alone', 'pictured']);
+  });
+
+  it('are the only ones: what arrived or is on its way is left alone', () => {
+    const [arrived, coming] = [element(), element()];
+    draw(arrived, { label: 'コピー', image: ONE });
+    arrived.picture!.arrive();
+    draw(coming, { label: '貼り付け', image: TWO });
+    const before = [arrived.children, coming.children];
+    retry();
+    expect(arrived.children).toBe(before[0]);
+    expect(coming.children).toBe(before[1]);
+  });
+
+  it('are asked for once, until they fail again', () => {
+    const target = element();
+    draw(target, { label: 'コピー', image: ONE });
+    fail(target);
+    retry();
+    const asked = target.picture;
+    retry();
+    expect(target.picture).toBe(asked);
+    fail(target);
+    retry();
+    expect(target.picture).toBeDefined();
+    expect(target.picture).not.toBe(asked);
+  });
+
+  it('are forgotten where the element has another face by now', () => {
+    const target = element();
+    draw(target, { label: 'ズーム', image: ONE });
+    fail(target);
+    draw(target, { label: '音量', image: TWO });
+    const before = target.children;
+    retry();
+    expect(target.children).toBe(before);
+    expect(target.textContent).toBe('音量');
+  });
+
+  it('do not mark the element they had already left', () => {
+    const target = element();
+    draw(target, { label: 'ズーム', image: ONE });
+    const late = target.picture!;
+    draw(target, { label: '音量' });
+    late.dispatchEvent(new Event('error'));
+    retry();
+    expect([target.textContent, target.children, target.classes.size]).toEqual(['音量', [], 0]);
   });
 });

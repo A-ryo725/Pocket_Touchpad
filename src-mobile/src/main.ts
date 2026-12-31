@@ -1,6 +1,7 @@
 import { ButtonArbiter } from './buttons';
 import { Connection, Sender, checkAuth, clientId } from './connection';
 import { createDeck } from './deck';
+import { retry } from './face';
 import { lostLiftCheck } from './lifts';
 import { createPalmFilter } from './palm';
 import { createPen } from './pen';
@@ -12,6 +13,8 @@ import { createUi } from './ui';
 import { goesFullscreen, viewSize } from './view';
 
 let config: ClientConfig | undefined;
+/** A connection has closed since the last config, and images may have gone with it. */
+let dropped = false;
 
 const token = new URLSearchParams(location.search).get('t') ?? '';
 const id = clientId(sessionStorage, (bytes) => crypto.getRandomValues(bytes));
@@ -46,6 +49,9 @@ const link = new Connection(
       palms.setMode(next.palmRejection);
       ui.apply(next);
       deck.apply(next);
+      // Not with every config: a slider on the PC would ask for a missing file again and again.
+      if (dropped) retry();
+      dropped = false;
       if (!next.screen) screenView.stop();
       lockOrientation();
     },
@@ -63,6 +69,7 @@ const link = new Connection(
       );
     },
     closed() {
+      dropped = true;
       screenView.stop();
       lostLifts.clear();
       lostPenLift.clear();

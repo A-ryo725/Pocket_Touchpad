@@ -2096,6 +2096,50 @@ async function main(browser, binary, host) {
     await bar.context.close();
   });
 
+  await deckStep('an image that did not arrive is asked for again on reconnecting', async () => {
+    const context = await newContext(browser);
+    let asked = 0;
+    context.on('request', (request) => request.url().includes('/images/') && asked++);
+    const cut = (route) => route.abort();
+    await context.route('**/images/*', cut);
+    deck = await openPhone(context, hand.url);
+    await deck.status('');
+    await deck.page.locator(slot(0)).waitFor();
+    await pictures(deck, 0);
+    await context.unroute('**/images/*', cut);
+    // Heard of again without a reconnect, nothing is asked for.
+    hand.tell('pause');
+    await deck.status('一時停止中');
+    hand.tell('resume');
+    await deck.status('');
+    await sleep(100);
+    assert.equal(asked, 4);
+    const button = await deck.page.locator(slot(0)).elementHandle();
+    await deck.setHidden(true);
+    await deck.status('接続中…');
+    await deck.setHidden(false);
+    await pictures(deck, 4);
+    assert.equal(await button.evaluate((e) => e.matches(':scope.pictured') && e.isConnected), true);
+
+    // A long name of a role stays in the centre of the dial, image and dots with it.
+    for (const [width, height] of [
+      [390, 760],
+      [640, 320],
+      [1180, 746],
+    ]) {
+      await deck.page.setViewportSize({ width, height });
+      const [used, centre] = await deck.page.evaluate(() => {
+        document.querySelector('#dial-name > .name').textContent =
+          'ブラシの不透明度をなめらかに調整する役割';
+        const box = (id) => document.getElementById(id).getBoundingClientRect();
+        return [box('dial-dots').bottom - box('dial-name').top, box('dial').width * 0.35];
+      });
+      assert.ok(used <= centre, `${used}px in a centre of ${centre}px at ${width}x${height}`);
+    }
+    assert.deepEqual(deck.errors, []);
+    await deck.context.close();
+  });
+
   await deckStep('where the images are lost the names show, and the buttons work', async () => {
     await told(hand, 'images lost');
     await told(server, 'images lost');

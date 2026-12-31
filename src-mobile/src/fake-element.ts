@@ -63,6 +63,12 @@ export class FakeElement extends EventTarget {
     return this.children.find((child) => child.tag === 'img');
   }
 
+  /** This and what is below it that has the class, as `querySelectorAll` finds. */
+  withClass(name: string): FakeElement[] {
+    const below = this.children.flatMap((child) => child.withClass(name));
+    return this.classes.has(name) ? [this, ...below] : below;
+  }
+
   /** Has the image arrive, as the browser would tell it. */
   arrive() {
     this.complete = true;

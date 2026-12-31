@@ -323,7 +323,8 @@ button.pressed {
 }
 
 /* Not where the image is alone, as `display` here would bring the name back. */
-#deck button.pictured:not(.alone) > .name {
+#deck button.pictured:not(.alone) > .name,
+#dial-name.pictured > .name {
   flex: none;
   max-width: 100%;
   display: -webkit-box;
@@ -412,9 +413,10 @@ button.pressed {
   align-items: center;
 }
 
+/* With two lines of the name it stays in the centre, its corners too. */
 #dial-name.pictured > .image {
   position: static;
-  width: 100%;
+  width: 20cqw;
   height: 13cqw;
 }
 

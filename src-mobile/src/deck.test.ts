@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeck } from './deck';
+import { retry } from './face';
 import { FakeElement as Base } from './fake-element';
 import type { ClientConfig, DeckLayout } from './protocol';
 
@@ -54,6 +55,8 @@ beforeEach(() => {
   vi.stubGlobal('document', {
     getElementById: (id: string) => known[id],
     createElement: (tag: string) => new FakeElement(tag),
+    querySelectorAll: (selector: string) =>
+      Object.values(known).flatMap((element) => element.withClass(selector.slice(1))),
   });
   time = 1000;
   vi.stubGlobal('performance', { now: () => time });
@@ -445,6 +448,31 @@ describe('images', () => {
     tapCentre();
     tapCentre();
     expect([role(), dialName().classes.has('pictured')]).toEqual(['ズーム', true]);
+  });
+
+  const fail = (element: Base) => element.picture!.dispatchEvent(new Event('error'));
+
+  it('that failed are asked for again on the button held, which stays pressed', () => {
+    const button = shown()[0]!;
+    fail(button);
+    // A config of the same layouts asks for nothing by itself.
+    deck.apply(config({ layouts: pictured() }));
+    expect(button.picture).toBeUndefined();
+    touch(0, 1);
+    retry();
+    expect(shown()[0]).toBe(button);
+    expect(button.picture!.src).toBe(`/images/${ONE}`);
+    expect(button.classes.has('pressed')).toBe(true);
+    expect(calls).toEqual(['button 0 0 down']);
+    lift(1);
+    expect(calls).toEqual(['button 0 0 down', 'button 0 0 up']);
+  });
+
+  it('that failed on a role left since do not bring its name back', () => {
+    fail(dialName());
+    tapCentre();
+    retry();
+    expect([role(), dialName().picture!.src]).toEqual(['ブラシサイズ', `/images/${THREE}`]);
   });
 
   it('that are changed make the buttons anew, once what was held has been let go of', () => {
