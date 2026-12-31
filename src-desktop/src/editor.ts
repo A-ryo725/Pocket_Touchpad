@@ -1,5 +1,6 @@
 import type { Os, Settings, Shortcut, TextButton } from './api';
 import { icon } from './icon';
+import { createImageField, thumbnail } from './image';
 import {
   MAX_SHORTCUTS,
   autoLabel,
@@ -15,7 +16,7 @@ import {
 } from './shortcuts';
 
 /** A combination with the name the user gave it. */
-export type Named = Combo & { label: string; hold?: boolean };
+export type Named = Combo & { label: string; hold?: boolean; image?: string };
 
 /** What the dialog asks for, if not a named combination. */
 export interface RecordOptions {
@@ -31,6 +32,8 @@ export interface RecordOptions {
   asksHold?: boolean;
   /** Offers a text to paste in place of the keys. */
   takesText?: boolean;
+  /** Offers an image, for what is a button on the phone. */
+  takesImage?: boolean;
   /** Offers 空にする. */
   clear?(): void;
 }
@@ -93,6 +96,16 @@ export function createShortcutEditor(options: EditorOptions) {
   /** Else it is that of the chosen kind: the button's own, or from the list. */
   let untyped = { keys: '', text: '' };
   let clear: RecordOptions['clear'];
+  /** The image the open dialog would save. */
+  let picked: string | undefined;
+  const picture = createImageField({
+    change(image) {
+      picked = image;
+      picture.show(image);
+    },
+    saving: () => showSave(),
+  });
+  $('editor-image-field').append(picture.element);
   let offered: ReturnType<typeof presets> = [];
   /** The modifiers down while recording, in press order. */
   let down: string[] = [];
@@ -120,6 +133,7 @@ export function createShortcutEditor(options: EditorOptions) {
     const item = document.createElement('li');
     const title = document.createElement('span');
     title.textContent = shortcut.label;
+    if (shortcut.image) title.prepend(thumbnail(shortcut.image));
     const keys = document.createElement('p');
     for (const key of keyNames(shortcut, os)) {
       const cap = document.createElement('kbd');
@@ -165,7 +179,8 @@ export function createShortcutEditor(options: EditorOptions) {
   }
 
   function showSave() {
-    save.disabled = textChoice.checked ? !text.value.trim() : !combo;
+    const missing = textChoice.checked ? !text.value.trim() : !combo;
+    save.disabled = missing || picture.saving();
     label.placeholder = $('editor-label-field').hidden ? '' : autoName();
   }
 
@@ -237,6 +252,10 @@ export function createShortcutEditor(options: EditorOptions) {
     clearButton.hidden = !clear;
     $('editor-label-field').hidden = noName;
     $('preset-field').hidden = keysOnly;
+    $('editor-image-field').hidden = !asked.takesImage;
+    picture.reset();
+    picked = asked.takesImage ? from?.image : undefined;
+    picture.show(picked);
     combo = keys && { modifiers: keys.modifiers, key: keys.key };
     label.value = from?.label ?? '';
     typed = false;
@@ -254,13 +273,15 @@ export function createShortcutEditor(options: EditorOptions) {
     dialog.returnValue = '';
     stopRecording();
     dialog.showModal();
+    // Kept from the last opening, where a low window had it scroll.
+    dialog.querySelector('.content')!.scrollTop = 0;
     (noName ? record : label).focus();
   }
 
   /** Adds a shortcut to the list, or changes one in it. */
   function edit(shortcut: Shortcut | null) {
     const id = shortcut?.id ?? nextId(shortcuts);
-    open<Named>(shortcut ? 'ショートカットを編集' : 'ショートカットを追加', shortcut, (named) => {
+    const save = (named: Named) => {
       const saved: Shortcut = { id, ...named };
       const exists = shortcuts.some((s) => s.id === id);
       options.change({
@@ -268,7 +289,9 @@ export function createShortcutEditor(options: EditorOptions) {
           ? shortcuts.map((s) => (s.id === id ? saved : s))
           : [...shortcuts, saved],
       });
-    });
+    };
+    const title = shortcut ? 'ショートカットを編集' : 'ショートカットを追加';
+    open<Named>(title, shortcut, save, { takesImage: true });
   }
 
   record.addEventListener('click', () => {
@@ -357,6 +380,9 @@ export function createShortcutEditor(options: EditorOptions) {
     stopRecording();
     changeKind();
     text.focus();
+    // To the end, for the note under the field, which a low window would hide.
+    const content = dialog.querySelector('.content')!;
+    content.scrollTop = content.scrollHeight;
   });
   text.addEventListener('input', showSave);
   label.addEventListener('input', () => (typed = true));
@@ -369,17 +395,20 @@ export function createShortcutEditor(options: EditorOptions) {
   dialog.addEventListener('close', () => {
     recording = false;
     down = [];
+    // What is still on its way is not of this button any more.
+    picture.reset();
     // Before what was recorded is saved, or the slot emptied.
     tell(false);
     if (dialog.returnValue === 'clear') return clear?.();
     if (dialog.returnValue !== 'save') return;
     const name = label.value.trim() || autoName();
+    const image = picked ? { image: picked } : {};
     if (textChoice.checked) {
       if (!text.value.trim()) return;
-      return done({ label: name, text: text.value });
+      return done({ label: name, text: text.value, ...image });
     }
     if (!combo) return;
-    const named: Named = { label: name, ...combo };
+    const named: Named = { label: name, ...combo, ...image };
     if (asksHold) named.hold = holdChoice.checked;
     done(named);
   });

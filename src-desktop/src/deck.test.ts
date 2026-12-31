@@ -1,9 +1,12 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as api from './api';
 import type { Deck, DeckButton, DeckLayout, Role, Settings, TextButton } from './api';
 import { createDeckSettings, swap } from './deck';
-import { loadPage } from './dom';
+import { chooseFile, loadPage, standInForDrawing } from './dom';
 import type { Named, RecordOptions } from './editor';
+
+vi.mock('./api', () => ({ addImage: vi.fn(), getImage: vi.fn(async () => new ArrayBuffer(4)) }));
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -779,4 +782,167 @@ it('sends nothing made of the old layouts while a reset is unanswered', async ()
   await Promise.resolve();
   tabs()[1]!.click();
   expect(sent).toHaveLength(1);
+});
+
+describe('the images', () => {
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+  const rows = () => [...$('deck-roles').querySelectorAll('li')];
+  const chooser = (i: number) => rows()[i]!.querySelector<HTMLElement>('.image-field')!;
+  const inRow = (i: number, name: string) =>
+    [...chooser(i).querySelectorAll('button')].find((b) => b.textContent === name)!;
+  const dial = (at = 0) => last().layouts[at]!.dial;
+  const images = (at = 0) => dial(at).map((role) => role.image);
+
+  let adds: ((id: string | null) => void)[];
+  async function choose(row: number) {
+    const before = adds.length;
+    chooseFile(chooser(row));
+    await vi.waitFor(() => expect(adds).toHaveLength(before + 1));
+  }
+  const answerReset = () => answer();
+  async function answerImage(id: string | null = 'ff') {
+    adds.at(-1)!(id);
+    await settle();
+  }
+
+  /** Both roles and the first button of the first layout have one. */
+  const withImages = () => {
+    const deck = deckOf();
+    const [first] = deck.layouts;
+    first!.dial[0]!.image = 'a0';
+    first!.dial[1]!.image = 'a1';
+    first!.buttons[0] = { ...button('b1', 'F1'), image: 'b0' };
+    return deck;
+  };
+
+  beforeEach(() => {
+    standInForDrawing();
+    adds = [];
+    vi.mocked(api.addImage)
+      .mockReset()
+      .mockImplementation(
+        () =>
+          new Promise((resolve, reject) => adds.push((id) => (id ? resolve(id) : reject(null)))),
+      );
+    start(withImages());
+    $('deck-dial-button').click();
+  });
+
+  it('show in the slots that have them, and are not dragged by themselves', () => {
+    const image = slot(0).querySelector('img')!;
+    expect(image.draggable).toBe(false);
+    // Beside the name, which the settings window goes on showing.
+    expect(slot(0).textContent).toContain('b1');
+    expect(slot(1).querySelector('img')).toBeNull();
+    expect(slot(0).getAttribute('aria-label')).toBe('ボタン1：b1、Ctrl + F1');
+    // A press on the image is one on the slot: the style sheet sees to it.
+    expect(image.parentElement).toBe(slot(0));
+  });
+
+  it('are asked for by a slot, and saved with what the dialog gives back', () => {
+    slot(0).click();
+    expect(recorded[0]!.initial).toMatchObject({ image: 'b0' });
+    expect(recorded[0]!.options).toMatchObject({ takesImage: true });
+    recorded[0]!.save({ label: '手', modifiers: [], key: 'Space', hold: true, image: 'b9' });
+    const keys = { label: '手', modifiers: [], key: 'Space', hold: true };
+    expect(last().layouts[0]!.buttons[0]).toEqual({ ...keys, image: 'b9' });
+    slot(0).click();
+    recorded[1]!.save({ label: '手', modifiers: [], key: 'Space', hold: true });
+    expect(last().layouts[0]!.buttons[0]).not.toHaveProperty('image');
+    expect(slot(0).querySelector('img')).toBeNull();
+    slot(2).click();
+    recorded[2]!.save({ label: 'a', text: 'b', image: 'b8' });
+    expect(last().layouts[0]!.buttons[2]).toEqual({ label: 'a', text: 'b', image: 'b8' });
+    expect(slot(2).querySelector('img')).not.toBeNull();
+  });
+
+  it('are not asked for by the keys of the dial', () => {
+    rows()[1]!.querySelector<HTMLButtonElement>('.turns button')!.click();
+    expect(recorded[0]!.options).toEqual({ noName: true });
+  });
+
+  it('go with their button as it is swapped', () => {
+    press(slot(0), 'ArrowRight', { ctrlKey: true });
+    expect(last().layouts[0]!.buttons[1]).toMatchObject({ label: 'b1', image: 'b0' });
+    expect(slot(1).querySelector('img')).not.toBeNull();
+    expect(slot(0).querySelector('img')).toBeNull();
+  });
+
+  it('stay through a change of name, kind and keys of a role, and go with it', () => {
+    const name = rows()[0]!.querySelector('input')!;
+    type(name, '拡大');
+    commit(name);
+    const kind = rows()[0]!.querySelector('select')!;
+    for (const value of ['keys', 'scroll']) {
+      kind.value = value;
+      kind.dispatchEvent(new Event('change', { bubbles: true }));
+      expect(dial()[0]).toMatchObject({ label: '拡大', type: value, image: 'a0' });
+    }
+    rows()[1]!.querySelector<HTMLButtonElement>('.turns button')!.click();
+    recorded[0]!.save({ label: '', modifiers: [], key: 'KeyA' });
+    expect(images()).toEqual(['a0', 'a1']);
+    rows()[0]!.querySelector<HTMLButtonElement>('[aria-label="拡大を下へ"]')!.click();
+    expect(images()).toEqual(['a1', 'a0']);
+  });
+
+  it('of a role are chosen and taken off in its row', async () => {
+    const name = (b: HTMLElement) => b.getAttribute('aria-label');
+    expect(name(inRow(1, '画像を選ぶ'))).toBe('役割2の画像を選ぶ');
+    expect(name(inRow(1, '外す'))).toBe('役割2の画像を外す');
+    await choose(1);
+    expect(sent).toEqual([]);
+    await answerImage();
+    expect(images()).toEqual(['a0', 'ff']);
+    inRow(0, '外す').click();
+    expect(dial()[0]).toEqual({ label: 'ズーム', type: 'zoom' });
+    expect(inRow(0, '外す').hidden).toBe(true);
+    expect(focused()).toBe(inRow(0, '画像を選ぶ'));
+  });
+
+  it('of a role go to it under whatever name it has by then', async () => {
+    await choose(0);
+    const name = rows()[0]!.querySelector('input')!;
+    type(name, '拡大');
+    commit(name);
+    await answerImage();
+    expect(dial()[0]).toEqual({ label: '拡大', type: 'zoom', image: 'ff' });
+  });
+
+  it.each([
+    ['is moved', () => rows()[0]!.querySelector<HTMLButtonElement>('[aria-label="ズームを下へ"]')!.click()],
+    ['another is moved over', () => rows()[1]!.querySelector<HTMLButtonElement>('[aria-label="ブラシを上へ"]')!.click()],
+    ['is removed', () => rows()[0]!.querySelector<HTMLButtonElement>('[aria-label="ズームを削除"]')!.click()],
+    ['is of a layout no longer shown', () => tabs()[1]!.click()],
+    ['is of a layout the PC has turned from', () => settings.show({ ...withImages(), selected: 1 }, 'windows')],
+  ])('that comes late goes nowhere when the role %s', async (_, change) => {
+    await choose(0);
+    change();
+    const before = sent.length;
+    await answerImage();
+    expect(sent).toHaveLength(before);
+    expect(chooser(0).hasAttribute('data-busy')).toBe(false);
+  });
+
+  it('that comes late goes nowhere after a reset', async () => {
+    await choose(0);
+    $('deck-reset').click();
+    $<HTMLDialogElement>('confirm-layout').close('reset');
+    await answerReset();
+    settings.show(deckOf(), 'windows');
+    await answerImage();
+    expect(sent).toEqual([]);
+  });
+
+  it('that cannot be kept leaves the one before, and says so in its row', async () => {
+    await choose(0);
+    await answerImage(null);
+    expect(chooser(0).textContent).toContain('画像を保存できませんでした。');
+    expect(chooser(1).textContent).not.toContain('画像を保存できませんでした。');
+    expect(sent).toEqual([]);
+    expect(chooser(0).querySelector('img')).not.toBeNull();
+    // Not of the role that is shown there next.
+    tabs()[1]!.click();
+    expect(chooser(0).textContent).not.toContain('画像を保存できませんでした。');
+    expect(chooser(0).querySelector('img')).toBeNull();
+  });
 });

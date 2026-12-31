@@ -32,6 +32,7 @@
   --dialog-footer: #f3f3f3;
   --dialog-stroke: rgb(117 117 117 / 40%);
   --scrollbar: rgb(0 0 0 / 44.58%);
+  --shade: rgb(0 0 0 / 16%);
   --focus: rgb(0 0 0 / 89.56%);
   --focus-inner: #fff;
   --success: #0f7b0f;
@@ -75,6 +76,7 @@
     --dialog: #2b2b2b;
     --dialog-footer: #202020;
     --scrollbar: rgb(255 255 255 / 54.42%);
+    --shade: rgb(0 0 0 / 60%);
     --focus: #fff;
     --focus-inner: rgb(0 0 0 / 70%);
     --success: #6ccb5f;
@@ -927,6 +929,12 @@ legend {
     overflow-wrap: anywhere;
   }
 
+  & span:has(.thumb) {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
   & p {
     display: flex;
     flex-wrap: wrap;
@@ -955,6 +963,53 @@ kbd {
   display: flex;
   gap: 8px;
   margin-top: 8px;
+}
+
+/* An image of the user's on a button, small. */
+.thumb {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+}
+
+/* The image as it is, and the buttons that change it. */
+.image-field {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Framed like a free slot while there is none. */
+.image-preview {
+  display: grid;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  place-items: center;
+  border: 1px dashed var(--strong);
+  border-radius: 4px;
+  color: var(--text-2);
+
+  &:has(img) {
+    border: 1px solid var(--divider);
+  }
+
+  & .thumb {
+    width: 32px;
+    height: 32px;
+  }
+}
+
+.image-error {
+  flex-basis: 100%;
+  color: var(--error);
+
+  /* Still there to be heard, and takes no line. */
+  &:empty {
+    position: absolute;
+  }
 }
 
 /* The left-hand device: one layout at a time, lying as on the phone. */
@@ -1120,6 +1175,10 @@ kbd {
 
   & li > div:not(.turns) {
     display: flex;
+  }
+
+  & .image-field {
+    grid-column: 1 / -1;
   }
 
   & .turns {
@@ -1345,8 +1404,18 @@ dialog {
   height: clamp(72px, 100vh - 390px, 112px);
 }
 
+/*
+ * A shadow at an edge while there is more beyond it: in a low window the last
+ * field in sight can look like the last one. The plain layers move with the
+ * content and cover the shadows at its two ends.
+ */
 #editor .content {
   padding-block: 16px;
+  background:
+    linear-gradient(var(--dialog) 50%, transparent) top / 100% 24px no-repeat local,
+    linear-gradient(transparent, var(--dialog) 50%) bottom / 100% 24px no-repeat local,
+    linear-gradient(var(--shade), transparent) top / 100% 12px no-repeat scroll,
+    linear-gradient(transparent, var(--shade)) bottom / 100% 12px no-repeat scroll;
 }
 
 /* Kept open so the dialog does not move when a hint appears. */

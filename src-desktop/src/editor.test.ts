@@ -1,8 +1,11 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as api from './api';
 import type { Shortcut, TextButton } from './api';
-import { loadPage } from './dom';
+import { chooseFile, loadPage, standInForDrawing } from './dom';
 import { createShortcutEditor, type Named, type RecordOptions } from './editor';
+
+vi.mock('./api', () => ({ addImage: vi.fn(), getImage: vi.fn() }));
 
 const list = (...names: string[]): Shortcut[] =>
   names.map((label, i) => ({ id: i + 1, label, modifiers: [], key: 'KeyA' }));
@@ -831,5 +834,225 @@ describe('the dialog for the deck', () => {
       open();
       expect($('editor-label-field').hidden).toBe(false);
     });
+  });
+});
+
+describe('the image of a button', () => {
+  const dialog = () => $<HTMLDialogElement>('editor');
+  const group = () => $('editor-image-field');
+  const saveButton = () => $<HTMLButtonElement>('save');
+  const inField = (name: string) =>
+    [...group().querySelectorAll('button')].find((b) => b.textContent === name)!;
+  const preview = () => group().querySelector('img');
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+  const radio = (name: string) =>
+    [...dialog().querySelectorAll('label')]
+      .find((label) => label.textContent!.trim() === name)!
+      .querySelector('input')!;
+
+  let adds: ((id: string | null) => void)[];
+  /** Picks a file and waits until the PC has been asked to keep it. */
+  async function choose() {
+    const before = adds.length;
+    chooseFile(group());
+    await vi.waitFor(() => expect(adds).toHaveLength(before + 1));
+  }
+  async function chosen(id: string) {
+    await choose();
+    adds.at(-1)!(id);
+    await settle();
+  }
+
+  beforeEach(() => {
+    standInForDrawing();
+    adds = [];
+    vi.mocked(api.addImage)
+      .mockReset()
+      .mockImplementation(
+        () =>
+          new Promise((resolve, reject) => adds.push((id) => (id ? resolve(id) : reject(null)))),
+      );
+    vi.mocked(api.getImage).mockReset().mockResolvedValue(new ArrayBuffer(4));
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  const withImage = (image: string): Shortcut[] => [{ ...list('a')[0]!, image }];
+
+  it('is asked for under the name of a shortcut, and of no other combination', () => {
+    start(list('a'));
+    press('aを編集');
+    expect(group().hidden).toBe(false);
+    expect(group().getAttribute('role')).toBe('group');
+    expect($(group().getAttribute('aria-labelledby')!).textContent).toBe('画像');
+    expect(group().previousElementSibling).toBe($('editor-label-field'));
+    dialog().close();
+    // As the hotkey, the gestures and the dial ask.
+    for (const options of [undefined, { keysOnly: true }, { noName: true }]) {
+      editor.record('ボタン', null, () => {}, options);
+      expect(group().hidden, JSON.stringify(options)).toBe(true);
+      dialog().close();
+    }
+  });
+
+  it('is saved with the shortcut, and not before', async () => {
+    start(list('a'));
+    press('aを編集');
+    await chosen('10');
+    expect(preview()).not.toBeNull();
+    expect(shortcuts).toEqual(list('a'));
+    dialog().close('save');
+    expect(shortcuts).toEqual(withImage('10'));
+  });
+
+  it('is saved with a shortcut that is new', async () => {
+    start(list());
+    $('add').click();
+    await chosen('11');
+    const preset = $<HTMLSelectElement>('preset');
+    preset.value = '0';
+    preset.dispatchEvent(new Event('change'));
+    dialog().close('save');
+    expect(shortcuts).toMatchObject([{ id: 1, image: '11' }]);
+  });
+
+  it('is left as it was by closing without saving', async () => {
+    start(withImage('12'));
+    press('aを編集');
+    await chosen('13');
+    dialog().close();
+    press('aを編集');
+    inField('外す').click();
+    dialog().close();
+    expect(shortcuts).toEqual(withImage('12'));
+    press('aを編集');
+    expect(inField('外す').hidden).toBe(false);
+  });
+
+  it('is left out of what is saved once taken off', () => {
+    start(withImage('14'));
+    press('aを編集');
+    inField('外す').click();
+    expect(preview()).toBeNull();
+    expect(inField('外す').hidden).toBe(true);
+    dialog().close('save');
+    expect(shortcuts[0]).not.toHaveProperty('image');
+  });
+
+  it('holds 保存 while it is being kept, whatever else changes', async () => {
+    start(list('a'));
+    press('aを編集');
+    await choose();
+    expect(saveButton().disabled).toBe(true);
+    const preset = $<HTMLSelectElement>('preset');
+    preset.value = '0';
+    preset.dispatchEvent(new Event('change'));
+    expect(saveButton().disabled).toBe(true);
+    adds[0]!('15');
+    await settle();
+    expect(saveButton().disabled).toBe(false);
+  });
+
+  it('keeps the one before when the new one cannot be kept, and says so', async () => {
+    start(withImage('16'));
+    press('aを編集');
+    await choose();
+    adds[0]!(null);
+    await settle();
+    expect(group().textContent).toContain('画像を保存できませんでした。');
+    expect(saveButton().disabled).toBe(false);
+    dialog().close('save');
+    expect(shortcuts).toEqual(withImage('16'));
+    press('aを編集');
+    expect(group().textContent).not.toContain('画像を保存できませんでした。');
+  });
+
+  it('takes the later of two', async () => {
+    start(list('a'));
+    press('aを編集');
+    await choose();
+    await choose();
+    adds[1]!('18');
+    await settle();
+    adds[0]!('17');
+    await settle();
+    dialog().close('save');
+    expect(shortcuts).toEqual(withImage('18'));
+  });
+
+  it('that is kept after the dialog has closed goes to no other button', async () => {
+    start(list('a', 'b'));
+    press('aを編集');
+    await choose();
+    dialog().close();
+    press('bを編集');
+    expect(saveButton().disabled).toBe(false);
+    adds[0]!('19');
+    await settle();
+    expect(preview()).toBeNull();
+    dialog().close('save');
+    expect(shortcuts).toEqual(list('a', 'b'));
+  });
+
+  it('goes with its shortcut as the list is put in another order, and shows there', async () => {
+    start([...list('a', 'b').slice(0, 1), { ...list('a', 'b')[1]!, image: '1a' }]);
+    const thumbs = () => [...$('shortcut-list').children].map((row) => !!row.querySelector('img'));
+    expect(thumbs()).toEqual([false, true]);
+    press('bを上へ');
+    expect(shortcuts.map((s) => [s.label, s.image])).toEqual([
+      ['b', '1a'],
+      ['a', undefined],
+    ]);
+    expect(thumbs()).toEqual([true, false]);
+    expect($('shortcut-list').children[0]!.querySelector('span')!.textContent).toBe('b');
+  });
+
+  it('stays through a change between keys and a text', async () => {
+    const saved = vi.fn();
+    const asked = { takesText: true, takesImage: true };
+    const copy = { label: 'コピー', modifiers: [], key: 'KeyC', image: '1b' };
+    editor.record<Named | TextButton>('ボタン', copy, saved, asked);
+    radio('文章').click();
+    const field = $<HTMLTextAreaElement>('editor-text');
+    field.value = 'こんにちは';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    dialog().close('save');
+    const text = { label: 'こんにちは', text: 'こんにちは', image: '1b' };
+    expect(saved).toHaveBeenLastCalledWith(text);
+    editor.record<Named | TextButton>('ボタン', text, saved, asked);
+    expect(inField('外す').hidden).toBe(false);
+    radio('キー').click();
+    expect(inField('外す').hidden).toBe(false);
+    $('record').click();
+    $('record').dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyA', bubbles: true }));
+    dialog().close('save');
+    expect(saved).toHaveBeenLastCalledWith({ label: 'A', modifiers: [], key: 'KeyA', image: '1b' });
+  });
+
+  it('leaves the next opening at its top, though a low window made it scroll', () => {
+    start(list('a'));
+    press('aを編集');
+    const content = dialog().querySelector('.content')!;
+    content.scrollTop = 80;
+    dialog().close();
+    press('aを編集');
+    expect(content.scrollTop).toBe(0);
+  });
+
+  it('scrolls to the note under the text when 文章 is chosen, past the image', () => {
+    editor.record('ボタン', null, () => {}, { takesText: true, takesImage: true });
+    const content = dialog().querySelector('.content')!;
+    vi.spyOn(content, 'scrollHeight', 'get').mockReturnValue(500);
+    radio('文章').click();
+    expect(content.scrollTop).toBe(500);
+  });
+
+  it('leaves nothing for the next opening', async () => {
+    start([...list('a'), { ...list('a', 'b')[1]!, image: '1c' }]);
+    press('bを編集');
+    dialog().close();
+    press('aを編集');
+    expect(preview()).toBeNull();
+    dialog().close('save');
+    expect(shortcuts[0]).not.toHaveProperty('image');
   });
 });

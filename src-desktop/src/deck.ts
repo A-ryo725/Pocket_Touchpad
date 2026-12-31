@@ -1,6 +1,7 @@
 import type { Deck, DeckLayout, Os, Role, Settings, TextButton, Turn } from './api';
 import { firstLine, type Named, type RecordOptions } from './editor';
 import { icon } from './icon';
+import { createImageField, thumbnail } from './image';
 import { format, keyNames, type Combo } from './shortcuts';
 
 export interface DeckOptions {
@@ -60,6 +61,11 @@ function turnOf(type: Turn['type']): Turn {
     right: { modifiers: [], key: 'ArrowRight' },
     left: { modifiers: [], key: 'ArrowLeft' },
   };
+}
+
+/** The role with this image, or with none. */
+function withImage({ image: _, ...role }: Role, image?: string): Role {
+  return image ? { ...role, image } : role;
 }
 
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, className = '', text = '') {
@@ -211,11 +217,12 @@ export function createDeckSettings(options: DeckOptions) {
       button,
       (saved) => {
         if ('text' in saved) return setButton(at, saved, to);
-        const { label, modifiers, key, hold = false } = saved;
-        setButton(at, { label, modifiers, key, hold }, to);
+        const { label, modifiers, key, hold = false, image } = saved;
+        setButton(at, { label, modifiers, key, hold, ...(image ? { image } : {}) }, to);
       },
       {
         takesText: true,
+        takesImage: true,
         modifiersAlone: true,
         asksHold: true,
         clear: button ? () => setButton(at, null, to) : undefined,
@@ -277,10 +284,13 @@ export function createDeckSettings(options: DeckOptions) {
     const button = layout().buttons[at];
     const changed = refill(slot, [button, os], () => {
       if (!button) return [icon('add')];
+      const image = button.image ? [thumbnail(button.image)] : [];
       const title = element('span', 'name', button.label);
-      if ('text' in button) return [title, element('small', 'first-line', firstLine(button.text))];
+      if ('text' in button) {
+        return [...image, title, element('small', 'first-line', firstLine(button.text))];
+      }
       const held = button.hold ? [element('small', '', '押している間')] : [];
-      return [title, keys(button, os), ...held];
+      return [...image, title, keys(button, os), ...held];
     });
     if (!changed) return;
     slot.classList.toggle('free', !button);
@@ -323,14 +333,22 @@ export function createDeckSettings(options: DeckOptions) {
       const old = layout().dial[at]!;
       const type = kind.value as Turn['type'];
       const renamed = old.label === KINDS[old.type] ? KINDS[type] : old.label;
-      setRole(at, { label: renamed, ...turnOf(type) });
+      setRole(at, withImage({ label: renamed, ...turnOf(type) }, old.image));
     });
     const combo = element('span', 'combo');
     const chevron = icon('down');
     chevron.classList.add('chevron');
     combo.append(kind, chevron);
 
+    const picture = createImageField({
+      of: `役割${at + 1}の`,
+      change: (image) => setRole(at, withImage(layout().dial[at]!, image)),
+    });
+
     const move = (by: -1 | 1) => {
+      // A file on its way was chosen for the role that leaves the row.
+      picture.reset();
+      roles[at + by]!.picture.reset();
       const dial = [...layout().dial];
       [dial[at], dial[at + by]] = [dial[at + by]!, dial[at]!];
       setDial(dial);
@@ -342,6 +360,8 @@ export function createDeckSettings(options: DeckOptions) {
     const up = quiet('up', () => move(-1));
     const down = quiet('down', () => move(1));
     const remove = quiet('delete', () => {
+      // This row and those under it get other roles.
+      for (const row of roles.slice(at)) row.picture.reset();
       setDial(layout().dial.filter((_, i) => i !== at));
       const row = roles[Math.min(at, layout().dial.length - 1)]!;
       (row.remove.disabled ? row.label : row.remove).focus();
@@ -371,8 +391,9 @@ export function createDeckSettings(options: DeckOptions) {
       return { side, text, button };
     });
 
-    item.append(label, combo, actions, turns);
-    return { item, label, field, kind, up, down, remove, turns, sides };
+    item.append(label, combo, actions, picture.element, turns);
+    // `layoutShown`: the number of the layout whose role the row shows.
+    return { item, label, field, kind, up, down, remove, turns, sides, picture, layoutShown: -1 };
   });
   $('deck-roles').append(...roles.map((role) => role.item));
 
@@ -381,7 +402,11 @@ export function createDeckSettings(options: DeckOptions) {
     const { dial } = layout();
     const role = dial[at];
     row.item.hidden = !role;
+    // A file on its way was chosen for a role that is not shown here any more.
+    if (!role || row.layoutShown !== deck.selected) row.picture.reset();
+    row.layoutShown = deck.selected;
     if (!role) return;
+    row.picture.show(role.image);
     row.field.show(role.label);
     row.kind.value = role.type;
     row.up.disabled = at === 0;
@@ -422,6 +447,7 @@ export function createDeckSettings(options: DeckOptions) {
   });
   confirm.addEventListener('close', () => {
     if (confirm.returnValue !== 'reset') return;
+    for (const row of roles) row.picture.reset();
     resetting = true;
     void options.reset(toReset).finally(() => (resetting = false));
   });

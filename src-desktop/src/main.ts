@@ -206,6 +206,8 @@ const autoHide = watchAutoHide({
     !latest ||
     store.unsaved() ||
     deck.editing() ||
+    // A file being chosen or kept; a role of the dial asks with no dialog open.
+    document.querySelector('[data-busy]') !== null ||
     latest.display.busy ||
     latest.status.paused ||
     latest.launch.temporary ||

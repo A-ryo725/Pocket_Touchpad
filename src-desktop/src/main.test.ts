@@ -305,3 +305,24 @@ it('stays while a name of the deck is being typed', async () => {
   name.value = 'お絵かき';
   expect(asked()).toBe(1);
 });
+
+it('stays while an image is being chosen for a role of the dial', async () => {
+  app.emit(connected());
+  await settle();
+  const asked = () => {
+    const before = app.hidden;
+    app.askToHide();
+    return app.hidden - before;
+  };
+  const row = $('deck-roles').querySelector('li')!;
+  const input = row.querySelector<HTMLInputElement>('input[type="file"]')!;
+  // The chooser of a real window; nothing here is to open.
+  input.click = () => {};
+  expect(asked()).toBe(1);
+  // As a screen reader does it, with no press of a pointer or a key.
+  [...row.querySelectorAll('button')].find((b) => b.textContent === '画像を選ぶ')!.click();
+  expect(document.querySelector('dialog[open]')).toBeNull();
+  expect(asked()).toBe(0);
+  input.dispatchEvent(new Event('cancel'));
+  expect(asked()).toBe(1);
+});

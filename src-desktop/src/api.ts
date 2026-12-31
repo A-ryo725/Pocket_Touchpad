@@ -25,6 +25,8 @@ export interface Shortcut {
   modifiers: Modifier[];
   /** A `KeyboardEvent.code` name. */
   key: string;
+  /** The number of an image the PC keeps. */
+  image?: string;
 }
 
 export type GestureAction =
@@ -46,12 +48,14 @@ export interface KeyButton extends KeyCombo {
   label: string;
   /** Down for as long as it is touched, instead of pressed once. */
   hold: boolean;
+  image?: string;
 }
 
 /** Pastes its text, once. */
 export interface TextButton {
   label: string;
   text: string;
+  image?: string;
 }
 
 /** A button of the left-hand device. */
@@ -64,7 +68,7 @@ export type Turn =
   | { type: 'zoom' }
   | { type: 'keys'; right: KeyCombo; left: KeyCombo };
 
-export type Role = { label: string } & Turn;
+export type Role = { label: string; image?: string } & Turn;
 
 export interface DeckLayout {
   name: string;
@@ -189,6 +193,10 @@ export const answerOffer = (autostart: boolean, startMenu: boolean) =>
 export const installDisplay = () => invoke<AppState>('install_display');
 export const removeDisplay = () => invoke<AppState>('remove_display');
 export const licenses = () => invoke<License[]>('licenses');
+/** Keeps a small PNG or WebP, the whole payload, and answers its number. */
+export const addImage = (image: Uint8Array) => invoke<string>('add_image', image);
+/** A list of numbers where the window cannot use the custom protocol. */
+export const getImage = (id: string) => invoke<ArrayBuffer | number[]>('get_image', { id });
 /** The window has been used, so it is not to close by itself. */
 export const touched = () => invoke<void>('touched');
 /** Nothing stands in the way of the window closing. */
