@@ -14,7 +14,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 /// As large as the settings window makes one, with room to spare.
-const MAX_IMAGE_BYTES: usize = 512 * 1024;
+pub const MAX_IMAGE_BYTES: usize = 512 * 1024;
 const ID_DIGITS: usize = 32;
 
 /// The number of an image, which is also the name of its file. Nothing else can
@@ -141,18 +141,28 @@ impl ImageStore {
         fs::read(self.dir()?.join(id.to_string()))
     }
 
-    /// Removes the images `keep` does not ask for. Files of other names are not
-    /// ours. What cannot be removed now is tried again at the next start.
+    /// Removes the images `keep` does not ask for, and what a write that broke
+    /// off has left. Files of other names are not ours. What cannot be removed
+    /// now is tried again at the next start.
     pub fn clean(&self, keep: impl Fn(&ImageId) -> bool) {
         let Ok(entries) = self.dir().and_then(fs::read_dir) else {
             return;
         };
         for entry in entries.flatten() {
-            let Some(id) = entry.file_name().to_str().and_then(ImageId::parse) else {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
                 continue;
             };
+            let (number, half) = match name.strip_suffix(".tmp") {
+                Some(number) => (number, true),
+                None => (name, false),
+            };
+            let Some(id) = ImageId::parse(number) else {
+                continue;
+            };
+            // Held over the removal: `add` notes a number before it writes.
             let added = self.added.lock().unwrap_or_else(PoisonError::into_inner);
-            if !added.contains(&id) && !keep(&id) {
+            if !added.contains(&id) && (half || !keep(&id)) {
                 let _ = fs::remove_file(entry.path());
             }
         }
@@ -270,8 +280,8 @@ mod tests {
         let [kept, unused] = [PNG, WEBP].map(|bytes| ImageStore::new(&dir.0).add(bytes).unwrap());
         let others = [
             "memo.txt".to_string(),
+            "memo.tmp".to_string(),
             format!("{unused}.png"),
-            format!("{unused}.tmp"),
             HEX.to_uppercase(),
         ];
         for name in &others {
@@ -283,6 +293,28 @@ mod tests {
         expected.push(kept.to_string());
         expected.sort();
         assert_eq!(dir.files(), expected);
+    }
+
+    #[test]
+    fn cleaning_removes_what_a_broken_write_left() {
+        let dir = TempDir::new();
+        let kept = ImageStore::new(&dir.0).add(PNG).unwrap();
+        for name in [format!("{kept}.tmp"), format!("{HEX}.tmp")] {
+            fs::write(dir.0.join(name), "half").unwrap();
+        }
+        ImageStore::new(&dir.0).clean(|id| *id == kept);
+        assert_eq!(dir.files(), [kept.to_string()]);
+    }
+
+    #[test]
+    fn cleaning_leaves_the_file_of_an_add_in_progress() {
+        let dir = TempDir::new();
+        let store = ImageStore::new(&dir.0);
+        let id = store.add(PNG).unwrap();
+        // As it is while it is written.
+        fs::write(dir.0.join(format!("{id}.tmp")), "half").unwrap();
+        store.clean(|_| false);
+        assert_eq!(dir.files(), [id.to_string(), format!("{id}.tmp")]);
     }
 
     /// Cleaning runs beside the window, which may be adding one.

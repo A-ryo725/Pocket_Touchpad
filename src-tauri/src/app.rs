@@ -37,7 +37,7 @@ use self::controller::{Controller, PlatformInstaller};
 use self::hotkey::PluginHotkeys;
 use self::saver::Saver;
 use self::view::{AppState, License};
-use crate::config::{Hotkey, ImageId, ImageStore, Settings, SettingsStore};
+use crate::config::{Hotkey, ImageId, ImageStore, Settings, SettingsStore, MAX_IMAGE_BYTES};
 use crate::display::platform_monitors;
 use crate::input::{platform_backend, InputEngine};
 use crate::network::candidates;
@@ -145,11 +145,15 @@ async fn remove_display(app: AppHandle) -> Result<AppState, String> {
 }
 
 /// The body of `add_image`: the image itself, which arrives as a list of
-/// numbers where the window cannot use the custom protocol.
+/// numbers where the window cannot use the custom protocol. One too long is
+/// turned down before it is copied.
 fn sent_image(body: &InvokeBody) -> Option<Vec<u8>> {
     match body {
-        InvokeBody::Raw(bytes) => Some(bytes.clone()),
-        InvokeBody::Json(list) => Vec::deserialize(list).ok(),
+        InvokeBody::Raw(bytes) => (bytes.len() <= MAX_IMAGE_BYTES).then(|| bytes.clone()),
+        InvokeBody::Json(list) if list.as_array()?.len() <= MAX_IMAGE_BYTES => {
+            Vec::deserialize(list).ok()
+        }
+        InvokeBody::Json(_) => None,
     }
 }
 
@@ -377,7 +381,7 @@ fn failure_message(what: &str, error: &(dyn Error + 'static)) -> Option<String> 
 fn start(app: &tauri::App, launch: Opening) -> Result<(), Box<dyn Error>> {
     let (store, settings, images) = match app.path().app_config_dir() {
         Ok(dir) => {
-            let (store, settings) = SettingsStore::load(dir.join("settings.json"));
+            let (mut store, settings) = SettingsStore::load(dir.join("settings.json"));
             let images = Arc::new(ImageStore::new(dir.join("images")));
             if let Some(cleanup) = store.image_cleanup(&settings) {
                 let images = images.clone();
@@ -865,6 +869,17 @@ mod tests {
         assert_eq!(sent_image(&listed), Some(bytes));
         for other in [serde_json::json!([256]), serde_json::json!({"0": 1})] {
             assert_eq!(sent_image(&InvokeBody::Json(other)), None);
+        }
+    }
+
+    #[test]
+    fn what_is_too_long_for_an_image_is_not_taken() {
+        let most = 512 * 1024;
+        for (length, taken) in [(most, true), (most + 1, false)] {
+            let raw = InvokeBody::Raw(vec![0; length]);
+            assert_eq!(sent_image(&raw).is_some(), taken, "{length}");
+            let listed = InvokeBody::Json(vec![0; length].into());
+            assert_eq!(sent_image(&listed).is_some(), taken, "{length}");
         }
     }
 

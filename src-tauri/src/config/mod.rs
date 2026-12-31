@@ -18,7 +18,7 @@ use serde_json::Value;
 pub use deck::{Deck, DeckButton, DeckLayout, Press, Role, Turn, LAYOUTS, MAX_ROLES, SLOTS};
 pub use gestures::{Action, Gestures};
 pub use hotkey::{Hotkey, KeyCombo};
-pub use images::{mime as image_mime, ImageId, ImageStore};
+pub use images::{mime as image_mime, ImageId, ImageStore, MAX_IMAGE_BYTES};
 pub use shortcuts::{default_shortcuts, Shortcut};
 
 use crate::input::{Key, TargetOs};
@@ -388,6 +388,8 @@ pub struct SettingsStore {
     /// The file on disk has neither been read nor copied to `.bak`.
     needs_backup: bool,
     load_problem: Option<LoadProblem>,
+    /// The file as `load` read it, until `image_cleanup` takes it.
+    read: Option<Vec<u8>>,
 }
 
 impl SettingsStore {
@@ -402,11 +404,14 @@ impl SettingsStore {
         let path = path.into();
         let mut needs_backup = false;
         let mut load_problem = None;
+        let mut read = None;
         let settings = match read_with_retry(&path) {
             Ok(bytes) => {
                 // Some Windows editors add a byte order mark.
                 let json = bytes.strip_prefix(UTF8_BOM).unwrap_or(&bytes);
-                match parse(json) {
+                let parsed = parse(json);
+                read = Some(bytes);
+                match parsed {
                     Ok(settings) => settings.sanitized(),
                     Err(_) => {
                         needs_backup = back_up(&path).is_err();
@@ -428,18 +433,21 @@ impl SettingsStore {
                 path,
                 needs_backup,
                 load_problem,
+                read,
             },
             settings,
         )
     }
 
-    /// What removes the images that `settings`, as loaded, and the `.bak` file
-    /// have no use for. None if the settings could not be read, as their images
-    /// are then not known. It blocks, so it is to be run apart from the start.
+    /// What removes the images that neither `settings`, as loaded, nor the text
+    /// of the files has a use for. None unless a settings file was read, as the
+    /// images in use are then not known. It blocks, so it is to be run apart
+    /// from the start.
     pub fn image_cleanup(
-        &self,
+        &mut self,
         settings: &Settings,
     ) -> Option<impl FnOnce(&ImageStore) + Send + 'static> {
+        let read = self.read.take()?;
         if self.load_problem.is_some() {
             return None;
         }
@@ -451,10 +459,20 @@ impl SettingsStore {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
                 Err(_) => return,
             };
-            // It was set aside as it could not be parsed, so it is searched.
+            // A number written in them stays, though the part that names it was
+            // not taken. Without their zeros, UTF-16 from an editor reads too.
+            let texts: Vec<Vec<u8>> = [read, backup]
+                .into_iter()
+                .flat_map(|text| {
+                    let narrow = text.iter().copied().filter(|&byte| byte != 0).collect();
+                    [text, narrow]
+                })
+                .collect();
             images.clean(|id| {
                 let name = id.to_string();
-                used.contains(id) || backup.windows(name.len()).any(|at| at == name.as_bytes())
+                let written =
+                    |text: &Vec<u8>| text.windows(name.len()).any(|part| part == name.as_bytes());
+                used.contains(id) || texts.iter().any(written)
             });
         })
     }
@@ -1580,7 +1598,7 @@ mod tests {
 
     /// The start of the app: what it loads, and what it then removes.
     fn start(dir: &TempDir) {
-        let (store, settings) = SettingsStore::load(dir.0.join("settings.json"));
+        let (mut store, settings) = SettingsStore::load(dir.0.join("settings.json"));
         if let Some(cleanup) = store.image_cleanup(&settings) {
             cleanup(&ImageStore::new(dir.0.join("images")));
         }
@@ -1632,9 +1650,86 @@ mod tests {
     fn a_start_that_cannot_read_the_backup_removes_no_image() {
         let dir = TempDir::new();
         let [id] = kept_images(&dir);
+        fs::write(dir.0.join("settings.json"), "{}").unwrap();
         fs::create_dir_all(dir.0.join("settings.json.bak")).unwrap();
         start(&dir);
         assert!(there(&dir, id));
+    }
+
+    /// As when the file has been moved away for a while.
+    #[test]
+    fn a_start_without_a_settings_file_removes_no_image() {
+        let dir = TempDir::new();
+        let [first, second] = kept_images(&dir);
+        start(&dir);
+        assert!(there(&dir, first) && there(&dir, second));
+    }
+
+    /// A button as a newer version might write one.
+    fn unknown_button(image: ImageId) -> Value {
+        json!({"label": "x", "open": "app", "image": image})
+    }
+
+    #[test]
+    fn an_image_the_file_names_stays_though_its_part_was_not_taken() {
+        let dir = TempDir::new();
+        let [button, role, shortcut, unused] = kept_images(&dir);
+        let mut file = serde_json::to_value(changed()).unwrap();
+        let layout = &mut file["deck"]["layouts"][0];
+        layout["buttons"][1] = unknown_button(button);
+        // One role and one shortcut more than there is room for.
+        let zoom = json!({"label": "z", "type": "zoom"});
+        let mut roles = vec![zoom.clone(); MAX_ROLES];
+        roles.push(json!({"label": "z", "type": "zoom", "image": role}));
+        layout["dial"] = roles.into();
+        let plain = json!({"id": 1, "label": "x", "modifiers": [], "key": "KeyA"});
+        let mut shortcuts = vec![plain.clone(); MAX_SHORTCUTS];
+        shortcuts.push(plain);
+        shortcuts[MAX_SHORTCUTS]["image"] = json!(shortcut);
+        file["shortcuts"] = shortcuts.into();
+        let path = dir.0.join("settings.json");
+        fs::write(&path, file.to_string()).unwrap();
+        assert_eq!(SettingsStore::load(&path).1.images().count(), 0);
+
+        start(&dir);
+        assert!(there(&dir, button));
+        assert!(there(&dir, role));
+        assert!(there(&dir, shortcut));
+        assert!(!there(&dir, unused));
+    }
+
+    /// A save may have replaced the file by the time it is looked through.
+    #[test]
+    fn what_is_looked_through_is_the_file_as_it_was_read() {
+        let dir = TempDir::new();
+        let [id] = kept_images(&dir);
+        let mut file = serde_json::to_value(changed()).unwrap();
+        file["deck"]["layouts"][0]["buttons"][1] = unknown_button(id);
+        let path = dir.0.join("settings.json");
+        fs::write(&path, file.to_string()).unwrap();
+        let (mut store, settings) = SettingsStore::load(&path);
+        store.save(&settings).unwrap();
+        let cleanup = store.image_cleanup(&settings).unwrap();
+        cleanup(&ImageStore::new(dir.0.join("images")));
+        assert!(there(&dir, id));
+    }
+
+    /// An editor may save it so, which cannot be read and is set aside.
+    #[test]
+    fn an_image_named_in_a_backup_in_utf_16_stays() {
+        for bytes in [u16::to_le_bytes, u16::to_be_bytes] {
+            let dir = TempDir::new();
+            let [named, unused] = kept_images(&dir);
+            fs::write(dir.0.join("settings.json"), "{}").unwrap();
+            let backup: Vec<u8> = format!("\u{feff}{{\"image\": \"{named}\"}}")
+                .encode_utf16()
+                .flat_map(bytes)
+                .collect();
+            fs::write(dir.0.join("settings.json.bak"), backup).unwrap();
+            start(&dir);
+            assert!(there(&dir, named));
+            assert!(!there(&dir, unused));
+        }
     }
 
     #[test]
