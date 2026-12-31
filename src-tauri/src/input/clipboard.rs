@@ -99,4 +99,61 @@ mod tests {
         );
         assert_eq!(wide_text(""), [0]);
     }
+
+    /// What is in the clipboard up to its NUL, or None while another program
+    /// has it open.
+    #[cfg(target_os = "windows")]
+    fn copied() -> Option<Vec<u16>> {
+        use ::windows::Win32::Foundation::HGLOBAL;
+        use ::windows::Win32::System::DataExchange::{
+            CloseClipboard, GetClipboardData, OpenClipboard,
+        };
+        use ::windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+        use ::windows::Win32::System::Ole::CF_UNICODETEXT;
+
+        // SAFETY: closed below on this thread.
+        unsafe { OpenClipboard(None) }.ok()?;
+        // SAFETY: the clipboard is open, so what it holds stays, and no more of
+        // it is read than its block is large.
+        let text = unsafe {
+            let handle = GetClipboardData(CF_UNICODETEXT.0.into()).expect("a text");
+            let memory = HGLOBAL(handle.0);
+            let from = GlobalLock(memory).cast::<u16>();
+            assert!(!from.is_null());
+            let block = std::slice::from_raw_parts(from, GlobalSize(memory) / 2);
+            let end = block.iter().position(|&unit| unit == 0).expect("a NUL");
+            let text = block[..=end].to_vec();
+            let _ = GlobalUnlock(memory);
+            text
+        };
+        // SAFETY: opened above.
+        let _ = unsafe { CloseClipboard() };
+        Some(text)
+    }
+
+    /// The clipboard is the whole machine's, and may be in use for a moment.
+    #[cfg(target_os = "windows")]
+    fn patiently<T>(mut attempt: impl FnMut() -> Option<T>) -> T {
+        for _ in 0..100 {
+            if let Some(done) = attempt() {
+                return done;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the clipboard stayed in use");
+    }
+
+    /// Run by CI only, on its disposable machine.
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore = "replaces what is in the clipboard: CI only"]
+    fn a_text_is_in_the_clipboard_as_programs_expect_it() {
+        assert!(
+            std::env::var_os("POCKETPAD_CI_DISPLAY").is_some(),
+            "this replaces what was copied on the PC it runs on, so it is for CI only"
+        );
+        patiently(|| WindowsClipboard.set_text("一行目\n二行目😀").ok());
+        let expected: Vec<u16> = "一行目\r\n二行目😀\0".encode_utf16().collect();
+        assert_eq!(patiently(copied), expected);
+    }
 }

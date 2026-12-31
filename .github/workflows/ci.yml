@@ -213,6 +213,19 @@ jobs:
           Own-Test 'landing::held_pointers_end_when_their_devices_go'
           Own-Test 'install::tests::a_driver_that_was_there_already_is_left_alone'
           Finish
+      # Not through Own-Test, which only names tests of the display. The same
+      # variable allows it to replace what is in the clipboard.
+      - name: Put a text in the real clipboard
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          . ./.github/display.ps1
+          $name = 'input::clipboard::tests::a_text_is_in_the_clipboard_as_programs_expect_it'
+          $text = & $env:DISPLAY_TEST $name --exact --ignored --nocapture 2>&1 | Out-String
+          Write-Host $text
+          Check $name ($LASTEXITCODE -eq 0 -and $text -match 'result: ok\. 1 passed')
+          Finish
       # ONLY for this disposable machine, where nobody is there to answer the
       # question whether to trust the driver's publisher. NEVER do this on a
       # user's PC, and PocketPad itself never touches certificates: there the
