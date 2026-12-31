@@ -2,6 +2,8 @@ import {
   Button,
   ButtonState,
   encodeButton,
+  encodeDeckButton,
+  encodeDial,
   encodeGesture,
   encodeMove,
   encodePen,
@@ -11,6 +13,7 @@ import {
   encodeTouch,
   encodeView,
   isPing,
+  MAX_STEPS,
   PenPhase,
   parseConfig,
   parseOffer,
@@ -55,6 +58,8 @@ export class Sender implements Output {
   private scrollX = 0;
   private scrollY = 0;
   private zoom = 0;
+  /** Unsent steps of the dial, of one role of one layout. */
+  private turned: { layout: number; role: number; steps: number } | null = null;
   /** The pen's newest unsent motion, and the phase last sent. */
   private penMotion: [x: number, y: number, pressure: number] | null = null;
   private penPhase = PenPhase.Leave;
@@ -108,6 +113,19 @@ export class Sender implements Output {
     this.openSocket()?.send(encodeShortcut(id));
   }
 
+  deckButton(layout: number, slot: number, down: boolean): void {
+    this.flush();
+    this.openSocket()?.send(encodeDeckButton(layout, slot, down));
+  }
+
+  dial(layout: number, role: number, steps: number): void {
+    if (!this.openSocket()) return;
+    if (this.turned && (this.turned.layout !== layout || this.turned.role !== role)) this.flush();
+    this.turned ??= { layout, role, steps: 0 };
+    this.turned.steps += steps;
+    this.schedule();
+  }
+
   /** Motion within a phase may be skipped; a change of phase is always sent. */
   pen(phase: PenPhase, x: number, y: number, pressure: number): void {
     const socket = this.openSocket();
@@ -155,6 +173,7 @@ export class Sender implements Output {
 
   private dropMotion(): void {
     this.moveX = this.moveY = this.scrollX = this.scrollY = this.zoom = 0;
+    this.turned = null;
     this.penMotion = null;
     this.fingerMotion.clear();
   }
@@ -186,6 +205,7 @@ export class Sender implements Output {
     [this.moveX, this.moveY] = this.sendMotion(socket, encodeMove, this.moveX, this.moveY);
     [this.scrollX, this.scrollY] = this.sendMotion(socket, encodeScroll, this.scrollX, this.scrollY);
     this.sendZoom(socket);
+    this.sendDial(socket);
     if (this.penMotion) {
       socket.send(encodePen(this.penPhase, ...this.penMotion));
       this.penMotion = null;
@@ -207,6 +227,20 @@ export class Sender implements Output {
       socket.send(encodePinch(value));
       this.lastSend = this.now();
       whole -= value;
+    }
+  }
+
+  /** Steps that undo each other leave nothing to send. */
+  private sendDial(socket: SocketLike): void {
+    if (!this.turned) return;
+    const { layout, role } = this.turned;
+    let { steps } = this.turned;
+    this.turned = null;
+    while (steps !== 0) {
+      const value = Math.max(-MAX_STEPS, Math.min(MAX_STEPS, steps));
+      socket.send(encodeDial(layout, role, value));
+      this.lastSend = this.now();
+      steps -= value;
     }
   }
 

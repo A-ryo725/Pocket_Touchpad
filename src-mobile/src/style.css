@@ -197,6 +197,147 @@ button.pressed {
   }
 }
 
+/* The left-hand device takes the whole page, also where the bar would stand beside. */
+#app[data-mode='deck'] {
+  display: flex;
+}
+
+/* Upright: the buttons above, the dial below them, near the thumb. */
+#deck {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template: 'tabs' 40px 'buttons' minmax(0, 1fr) 'dial' auto / minmax(0, 1fr);
+  gap: 8px;
+  container-type: size;
+}
+
+#deck-tabs {
+  grid-area: tabs;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+#deck-tabs button.selected {
+  border-color: #666;
+  background: #262626;
+  color: #eee;
+}
+
+/* The same three columns however the device is held, so that places are learnt. */
+#deck-buttons {
+  grid-area: buttons;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-rows: minmax(0, 1fr);
+  gap: 8px;
+  font-size: max(14px, 2.4cqmin);
+}
+
+#deck button {
+  overflow: hidden;
+  padding: 0 4px;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+  word-break: auto-phrase;
+}
+
+#deck-tabs button {
+  font-size: 13px;
+}
+
+#deck button.hold {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+#dial {
+  grid-area: dial;
+  place-self: center;
+  position: relative;
+  width: min(100cqw, 46cqh);
+  aspect-ratio: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #2a2a2a;
+  border-radius: 50%;
+  background: #0c0c0c;
+  container-type: size;
+}
+
+/* The centre that is tapped: `dialTuning.centre` of the radius. */
+#dial::before {
+  content: '';
+  position: absolute;
+  inset: 32.5%;
+  border: 1px solid #2a2a2a;
+  border-radius: 50%;
+  background: #161616;
+}
+
+#dial-name {
+  position: relative;
+  width: 33cqw;
+  color: #eee;
+  font-size: max(13px, 5cqw);
+  line-height: 1.2;
+  text-align: center;
+  overflow-wrap: anywhere;
+  word-break: auto-phrase;
+}
+
+/* Spaced here, as `cqw` on #dial itself would be of the deck. */
+#dial-dots {
+  position: relative;
+  display: flex;
+  gap: 2cqw;
+  margin-top: 2cqw;
+}
+
+#dial-dots span {
+  width: max(5px, 2cqw);
+  height: max(5px, 2cqw);
+  border-radius: 50%;
+  background: #444;
+}
+
+#dial-dots span.on {
+  background: #eee;
+}
+
+/* A dot on the ring, which goes round with the steps. */
+#dial-mark {
+  position: absolute;
+  inset: 0;
+  transform: rotate(var(--turn, 0deg));
+}
+
+#dial-mark::before {
+  content: '';
+  position: absolute;
+  top: 6%;
+  left: 47%;
+  width: 6%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: #999;
+}
+
+/* On its side: the dial on the left, under the left thumb. */
+@media (orientation: landscape) {
+  #deck {
+    grid-template: 'tabs tabs' 40px 'dial buttons' minmax(0, 1fr) / auto minmax(0, 1fr);
+    column-gap: 12px;
+  }
+
+  #dial {
+    width: min(50cqw, 100cqh - 48px);
+  }
+}
+
 #status {
   position: fixed;
   inset: 0;
@@ -208,8 +349,9 @@ button.pressed {
   pointer-events: none;
 }
 
-/* The screen stays up behind what there is to say, which needs its own ground. */
-#app[data-mode='monitor'] + #status:not(:empty) {
+/* The screen or the buttons stay up behind what there is to say, which needs its own ground. */
+#app[data-mode='monitor'] + #status:not(:empty),
+#app[data-mode='deck'] + #status:not(:empty) {
   width: fit-content;
   height: fit-content;
   margin: auto;

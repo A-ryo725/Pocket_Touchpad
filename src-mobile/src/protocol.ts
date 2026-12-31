@@ -144,7 +144,16 @@ export interface Shortcut {
 export type PalmRejection = 'auto' | 'on' | 'off';
 
 /** What the PC has the phone or tablet be. */
-export type Mode = 'touchpad' | 'pen' | 'monitor';
+export type Mode = 'touchpad' | 'pen' | 'monitor' | 'deck';
+
+/** A layout of the left-hand device, as shown; its keys stay on the PC. */
+export interface DeckLayout {
+  name: string;
+  /** What the dial can do, one role at a time. */
+  dial: string[];
+  /** Twelve, three to a row; null where there is none. */
+  buttons: ({ label: string; hold: boolean } | null)[];
+}
 
 export interface ClientConfig {
   showButtons: boolean;
@@ -159,11 +168,14 @@ export interface ClientConfig {
   /** The three finger gestures the PC has something to do for. */
   gestures: Gesture[];
   shortcuts: Shortcut[];
+  /** The three layouts of the left-hand device. */
+  layouts: DeckLayout[];
   /** The PC drops all input, so the phone sends none. */
   paused: boolean;
   /**
    * As a pen tablet only a pen works, and it works like one. As a second
-   * monitor the screen fills the frame. In neither do fingers move the cursor.
+   * monitor the screen fills the frame, and as a left-hand device buttons and a
+   * dial do. In none of them do fingers move the cursor.
    */
   mode: Mode;
   /** Video of the PC's screen may be shown in the frame. */
@@ -171,6 +183,18 @@ export interface ClientConfig {
   /** Width / height of the screen the pen draws on. */
   screenAspect: number;
 }
+
+const isLayout = (layout: any) =>
+  typeof layout?.name === 'string' &&
+  Array.isArray(layout.dial) &&
+  layout.dial.length >= 1 &&
+  layout.dial.length <= 4 &&
+  layout.dial.every((role: any) => typeof role === 'string') &&
+  Array.isArray(layout.buttons) &&
+  layout.buttons.length === 12 &&
+  layout.buttons.every(
+    (b: any) => b === null || (typeof b?.label === 'string' && typeof b.hold === 'boolean'),
+  );
 
 export function parseConfig(text: string): ClientConfig | null {
   let raw: any;
@@ -196,7 +220,7 @@ export function parseConfig(text: string): ClientConfig | null {
     ['top', 'bottom'].includes(config.shortcutBarPosition) &&
     ['auto', 'portrait', 'landscape'].includes(config.orientation) &&
     ['auto', 'on', 'off'].includes(config.palmRejection) &&
-    ['touchpad', 'pen', 'monitor'].includes(config.mode) &&
+    ['touchpad', 'pen', 'monitor', 'deck'].includes(config.mode) &&
     Number.isFinite(config.screenAspect) &&
     config.screenAspect > 0 &&
     Array.isArray(config.gestures) &&
@@ -204,7 +228,10 @@ export function parseConfig(text: string): ClientConfig | null {
     Array.isArray(config.shortcuts) &&
     config.shortcuts.every(
       (s: any) => typeof s?.id === 'number' && typeof s.label === 'string',
-    );
+    ) &&
+    Array.isArray(config.layouts) &&
+    config.layouts.length === 3 &&
+    config.layouts.every(isLayout);
   return valid ? config : null;
 }
 

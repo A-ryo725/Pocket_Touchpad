@@ -36,6 +36,7 @@ let status: FakeElement;
 let sheet: FakeElement;
 let sheetName: FakeElement;
 let app: FakeElement;
+let pad: FakeElement;
 let page: EventTarget;
 let calls: string[];
 let ui: ReturnType<typeof createUi>;
@@ -50,8 +51,10 @@ beforeEach(() => {
   sheet = new FakeElement();
   sheetName = new FakeElement();
   app = new FakeElement();
+  pad = new FakeElement();
   const known: Record<string, FakeElement> = {
     app,
+    pad,
     zone,
     bar,
     status,
@@ -235,6 +238,14 @@ describe('as a pen tablet or a second monitor', () => {
     ui.apply(config('touchpad'));
     expect([zone.hidden, sheet.hidden, bar.hidden]).toEqual([false, true, false]);
     expect(app.dataset.mode).toBe('touchpad');
+  });
+
+  it('has neither the pad, the click buttons nor the bar as a left-hand device', () => {
+    ui.apply(config('deck'));
+    expect([pad.hidden, zone.hidden, bar.hidden]).toEqual([true, true, true]);
+    expect(app.dataset.mode).toBe('deck');
+    ui.apply(config('touchpad'));
+    expect([pad.hidden, zone.hidden, bar.hidden]).toEqual([false, false, false]);
   });
 
   it('has no shortcut bar, whatever the setting says, and lets go of a button held on it', () => {

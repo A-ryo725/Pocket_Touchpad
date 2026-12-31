@@ -34,6 +34,8 @@ class FakeSocket implements SocketLike {
   }
 }
 
+const layouts = Array(3).fill({ name: 'a', dial: ['ズーム'], buttons: Array(12).fill(null) });
+
 const ping = () => new Uint8Array([0x05, 1, 2, 3, 4]).buffer;
 
 /** Decodes move and scroll frames back to their i16 payload. */
@@ -300,6 +302,101 @@ describe('Sender', () => {
     expect(socket.sent).toEqual([]);
   });
 
+  /** Layout, role and steps of every frame of the dial. */
+  const dialFrames = () =>
+    socket.sent.map((f) => {
+      expect(f).toHaveLength(5);
+      expect(f[0]).toBe(0x0c);
+      return [f[1], f[2], new DataView(new Uint8Array(f).buffer).getInt16(3, true)];
+    });
+
+  it('sums the steps of the dial into one frame each 8ms', () => {
+    sender.dial(0, 1, 1);
+    expect(dialFrames()).toEqual([[0, 1, 1]]);
+    time += 3;
+    sender.dial(0, 1, 1);
+    sender.dial(0, 1, 2);
+    expect(socket.sent).toHaveLength(1);
+    expect(frames).toHaveLength(1);
+    nextFrame();
+    expect(dialFrames()).toEqual([
+      [0, 1, 1],
+      [0, 1, 3],
+    ]);
+  });
+
+  it('sends the steps of one layout and role before taking those of another', () => {
+    sender.dial(0, 0, 1);
+    sender.dial(0, 0, 2);
+    sender.dial(0, 1, -1);
+    sender.dial(1, 1, -2);
+    expect(dialFrames()).toEqual([
+      [0, 0, 1],
+      [0, 0, 2],
+      [0, 1, -1],
+    ]);
+    nextFrame();
+    expect(dialFrames().at(-1)).toEqual([1, 1, -2]);
+  });
+
+  it('splits more steps than a frame takes, either way', () => {
+    sender.dial(2, 3, 40);
+    time += 8;
+    sender.dial(2, 3, -70);
+    expect(dialFrames().map(([, , steps]) => steps)).toEqual([32, 8, -32, -32, -6]);
+  });
+
+  it('sends nothing for steps that undo each other', () => {
+    sender.dial(0, 0, 1);
+    sender.dial(0, 0, 1);
+    sender.dial(0, 0, -1);
+    time += 8;
+    nextFrame();
+    expect(dialFrames()).toEqual([[0, 0, 1]]);
+  });
+
+  it('sends a button of the deck at once, after the steps that wait', () => {
+    sender.dial(1, 0, 1);
+    sender.dial(1, 0, 1);
+    sender.deckButton(1, 9, true);
+    sender.deckButton(1, 9, false);
+    expect(socket.sent).toEqual([
+      [0x0c, 1, 0, 1, 0],
+      [0x0c, 1, 0, 1, 0],
+      [0x0b, 1, 9, 1],
+      [0x0b, 1, 9, 0],
+    ]);
+  });
+
+  it('drops steps but never a button while the socket is backed up', () => {
+    socket.bufferedAmount = 257;
+    sender.dial(0, 0, 3);
+    sender.deckButton(0, 2, true);
+    socket.bufferedAmount = 0;
+    time += 8;
+    nextFrame();
+    expect(socket.sent).toEqual([[0x0b, 0, 2, 1]]);
+  });
+
+  it('forgets the steps that wait when cleared, and keeps none for a connection to come', () => {
+    sender.dial(0, 0, 1);
+    sender.dial(0, 0, 1);
+    sender.clear();
+    time += 8;
+    nextFrame();
+    expect(socket.sent).toHaveLength(1);
+    current = null;
+    sender.dial(0, 0, 1);
+    sender.deckButton(0, 0, true);
+    current = socket;
+    time += 8;
+    sender.dial(0, 0, 2);
+    expect(dialFrames()).toEqual([
+      [0, 0, 1],
+      [0, 0, 2],
+    ]);
+  });
+
   const Up = TouchPhase.Up;
   const Down = TouchPhase.Down;
   const Move = TouchPhase.Move;
@@ -505,6 +602,7 @@ describe('Connection', () => {
         mode: 'touchpad',
         screen: false,
         screenAspect: 1.6,
+        layouts,
       }),
     );
     expect(configs).toHaveLength(1);
@@ -529,6 +627,7 @@ describe('Connection', () => {
       mode: 'monitor',
       screen: false,
       screenAspect: 1.6,
+      layouts,
     });
     const view = '{"type":"view","width":1024,"height":768}';
     last().open();

@@ -1,12 +1,12 @@
 //! Runs the server with a backend that prints instead of injecting input.
 //!
-//! cargo run --example dev_server -- [--show-buttons] [--show-bar] [--bar-top] [--ignore-palms] [--pen] [--monitor] [--extend] [--screen FILE] [--port N] [--host IP]
+//! cargo run --example dev_server -- [--show-buttons] [--show-bar] [--bar-top] [--ignore-palms] [--pen] [--monitor] [--extend] [--deck] [--screen FILE] [--port N] [--host IP]
 //!
 //! The first line of output is `URL http://...`, then one line per injected call.
 //! Typing `pause` or `resume` does what pausing in the app does,
 //! `screen on` or `screen off` what the switch for showing the screen does, and
-//! `mode pen` or `mode monitor` what the choice of use does. A `screen`
-//! command is followed by the line `set screen ...` once it is in.
+//! `mode pen`, `mode monitor` or `mode deck` what the choice of use does. A
+//! `screen` command is followed by the line `set screen ...` once it is in.
 //!
 //! `--monitor` is the second monitor that shows the same as the main screen, and
 //! `--extend` the one that widens the desktop: of a pretend PC with a 1920x1080
@@ -218,6 +218,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--bar-top" => settings.shortcut_bar_position = BarPosition::Top,
             "--ignore-palms" => settings.palm_rejection = PalmRejection::Auto,
             "--pen" => settings.mode = Mode::Pen,
+            "--deck" => settings.mode = Mode::Deck,
             "--monitor" => {
                 settings.mode = Mode::Monitor;
                 settings.monitor_kind = MonitorKind::Mirror;
@@ -272,12 +273,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     // A phone whose config this leaves as it was hears nothing.
                     line(format_args!("set {command}"));
                 }
-                "mode pen" | "mode monitor" => {
+                "mode pen" | "mode monitor" | "mode deck" => {
                     let mut settings = control.settings();
-                    settings.mode = if command.ends_with("pen") {
-                        Mode::Pen
-                    } else {
-                        Mode::Monitor
+                    settings.mode = match command.as_str() {
+                        "mode pen" => Mode::Pen,
+                        "mode monitor" => Mode::Monitor,
+                        _ => Mode::Deck,
                     };
                     control.update_settings(settings);
                 }

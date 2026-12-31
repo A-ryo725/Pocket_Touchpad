@@ -131,6 +131,15 @@ describe('parseConfig', () => {
     mode: 'touchpad',
     screen: false,
     screenAspect: 1.6,
+    layouts: [
+      {
+        name: 'お絵かき',
+        dial: ['ズーム', 'ブラシサイズ', '元に戻す／やり直す', 'スクロール'],
+        buttons: [{ label: 'Shift', hold: true }, null, ...Array(10).fill(null)],
+      },
+      { name: '動画編集', dial: ['コマ送り'], buttons: Array(12).fill(null) },
+      { name: '普段使い', dial: ['音量'], buttons: Array(12).fill({ label: 'x', hold: false }) },
+    ],
   };
   const frame = (patch: object = {}) => JSON.stringify({ type: 'config', ...config, ...patch });
 
@@ -140,7 +149,7 @@ describe('parseConfig', () => {
     for (const palmRejection of ['on', 'off']) {
       expect(parseConfig(frame({ palmRejection }))).toEqual({ ...config, palmRejection });
     }
-    for (const mode of ['pen', 'monitor']) {
+    for (const mode of ['pen', 'monitor', 'deck']) {
       expect(parseConfig(frame({ mode }))).toEqual({ ...config, mode });
     }
   });
@@ -169,6 +178,31 @@ describe('parseConfig', () => {
     expect(parseConfig(frame({ gestures: ['1'] }))).toBeNull();
     expect(parseConfig(frame({ orientation: 'sideways' }))).toBeNull();
     expect(parseConfig(frame({ shortcutBarPosition: 'left' }))).toBeNull();
+  });
+
+  it('returns null unless there are 3 layouts of 12 buttons and 1 to 4 roles', () => {
+    const [first, second, third] = config.layouts;
+    const withFirst = (patch: object) =>
+      parseConfig(frame({ layouts: [{ ...first, ...patch }, second, third] }));
+    expect(withFirst({})).not.toBeNull();
+    for (const layouts of [undefined, {}, [first, second], [first, second, third, first]]) {
+      expect(parseConfig(frame({ layouts }))).toBeNull();
+    }
+    expect(parseConfig(frame({ layouts: [first, second, null] }))).toBeNull();
+    for (const patch of [
+      { name: 3 },
+      { dial: [] },
+      { dial: ['a', 'b', 'c', 'd', 'e'] },
+      { dial: [1] },
+      { dial: 'ab' },
+      { buttons: Array(11).fill(null) },
+      { buttons: Array(13).fill(null) },
+      { buttons: [{ label: 'x' }, ...Array(11).fill(null)] },
+      { buttons: [{ hold: true }, ...Array(11).fill(null)] },
+      { buttons: [false, ...Array(11).fill(null)] },
+    ]) {
+      expect(withFirst(patch), JSON.stringify(patch)).toBeNull();
+    }
   });
 });
 

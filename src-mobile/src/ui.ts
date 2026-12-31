@@ -10,6 +10,7 @@ export function createUi(actions: UiActions) {
   const app = document.getElementById('app')!;
   const bar = document.getElementById('bar')!;
   const zone = document.getElementById('zone')!;
+  const pad = document.getElementById('pad')!;
   const sheet = document.getElementById('sheet')!;
   const sheetName = document.getElementById('sheet-name')!;
   const status = document.getElementById('status')!;
@@ -83,6 +84,8 @@ export function createUi(actions: UiActions) {
       if (config.mode !== mode) forget();
       mode = config.mode;
       app.dataset.mode = mode;
+      // A left-hand device has its own buttons in place of all of these.
+      pad.hidden = mode === 'deck';
       sheet.hidden = mode === 'touchpad';
       sheetName.textContent = mode === 'monitor' ? 'サブモニター' : 'ペンタブ';
       sheet.style.setProperty('--aspect', String(config.screenAspect));

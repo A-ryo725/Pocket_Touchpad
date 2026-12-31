@@ -1,5 +1,6 @@
 import { ButtonArbiter } from './buttons';
 import { Connection, Sender, checkAuth, clientId } from './connection';
+import { createDeck } from './deck';
 import { lostLiftCheck } from './lifts';
 import { createPalmFilter } from './palm';
 import { createPen } from './pen';
@@ -36,6 +37,7 @@ const link = new Connection(
         sender.penAway();
         touch.cancelAll();
         arbiter.releaseAll();
+        deck.letGo();
         pen.reset();
       }
       if (switched) machine.reset();
@@ -43,6 +45,7 @@ const link = new Connection(
       machine.setOptions(next);
       palms.setMode(next.palmRejection);
       ui.apply(next);
+      deck.apply(next);
       if (!next.screen) screenView.stop();
       lockOrientation();
     },
@@ -69,6 +72,7 @@ const link = new Connection(
       sender.clear();
       arbiter.clear();
       ui.reset();
+      deck.reset();
     },
   },
   () => document.visibilityState === 'hidden',
@@ -105,6 +109,14 @@ const ui = createUi({
   release: (button) => arbiter.set('zone', button, ButtonState.Up),
 });
 
+const deck = createDeck(
+  {
+    button: (layout, slot, down) => sender.deckButton(layout, slot, down),
+    dial: (layout, role, steps) => sender.dial(layout, role, steps),
+  },
+  localStorage,
+);
+
 // A timer rather than animation frames: a pending button Up must still go out
 // when the page has just been hidden.
 let ticking = false;
@@ -122,6 +134,7 @@ function pump() {
 const palms = createPalmFilter((pointerId) => {
   machine.cancel(pointerId, performance.now());
   ui.lift(pointerId);
+  deck.lift(pointerId);
   touch.cancel(pointerId);
   pump();
 }, screen);
@@ -196,7 +209,7 @@ pad.addEventListener('pointerleave', (e) => {
 });
 
 const lostLifts = lostLiftCheck(
-  [() => machine.snapshot(), () => ui.snapshot(), touch.snapshot],
+  [() => machine.snapshot(), () => ui.snapshot(), () => deck.snapshot(), touch.snapshot],
   defaultTuning.lostLiftMs,
 );
 // Apart, as a pen may lift while the hand rests, and the hand while the pen draws.

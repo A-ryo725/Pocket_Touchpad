@@ -1621,6 +1621,279 @@ async function main(browser, binary, host) {
     },
     plain,
   );
+
+  const hand = await startServer(binary, host, ['--deck', '--ignore-palms']);
+  const TABS = ['お絵かき', '動画編集', '普段使い'];
+  const DRAWING = [
+    '元に戻す',
+    'やり直す',
+    '保存',
+    'コピー',
+    '貼り付け',
+    '選択解除',
+    'ブラシ',
+    '消しゴム',
+    'Alt',
+    'Space',
+    'Shift',
+    'Ctrl',
+  ];
+  let deck;
+
+  const deckStep = (name, run) => step(name, run, hand);
+  /** A finger on the button of the layout shown that is named `label`. */
+  const on = async (label, id) => {
+    const [x, y] = await deck.center(`#deck-buttons button:text-is("${label}"):visible`);
+    return [x, y, id];
+  };
+  const tabAt = async (index, id = 8) => {
+    const [x, y] = await deck.center(`#deck-tabs button >> nth=${index}`);
+    return [x, y, id];
+  };
+  const selectedTab = () => deck.page.locator('#deck-tabs button.selected').textContent();
+  const roleName = () => deck.page.locator('#dial-name').textContent();
+  /** A finger going round on the ring of the dial, clockwise from the top. */
+  async function turnDial(degrees) {
+    const box = await deck.page.locator('#dial').boundingBox();
+    const at = (angle) => {
+      const rad = ((angle - 90) * Math.PI) / 180;
+      const radius = box.width * 0.35;
+      const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+      return [x + radius * Math.cos(rad), y + radius * Math.sin(rad), 7];
+    };
+    await deck.start(at(0));
+    for (let i = 1; i <= 12; i++) await deck.move(at((degrees / 12) * i));
+    await deck.end();
+  }
+
+  await deckStep('as a left-hand device the only controls are the tabs and buttons', async () => {
+    deck = await openPhone(await newContext(browser), hand.url);
+    await deck.status('');
+    await deck.page.locator('#deck').waitFor();
+    assert.deepEqual(await deck.controls(), [...TABS, ...DRAWING]);
+    assert.equal(await selectedTab(), TABS[0]);
+    assert.equal(await roleName(), 'ズーム');
+  });
+
+  /** The tabs, the dial and twelve buttons are on the screen, apart, and readable. */
+  async function assertDeckFits({ page }, { width, height }) {
+    for (let layout = 0; layout < 3; layout++) {
+      await page.locator(`#deck-tabs button >> nth=${layout}`).dispatchEvent('pointerdown');
+      const found = await page.evaluate(() => {
+        const box = (element) => element.getBoundingClientRect().toJSON();
+        const tabs = [...document.querySelectorAll('#deck-tabs button')];
+        const keys = [...document.querySelectorAll('#deck-buttons button')].filter((e) =>
+          e.checkVisibility(),
+        );
+        const dial = document.getElementById('dial');
+        const root = document.documentElement;
+        return {
+          tabs: tabs.map(box),
+          dial: box(dial),
+          keys: keys.map(box),
+          cut: [...tabs, ...keys, document.getElementById('dial-name')]
+            .filter((e) => e.scrollHeight > e.clientHeight || e.scrollWidth > e.clientWidth)
+            .map((e) => e.textContent),
+          scrolls: root.scrollWidth > innerWidth || root.scrollHeight > innerHeight,
+        };
+      });
+      const { tabs, dial, keys, cut, scrolls } = found;
+      assert.equal(scrolls, false, 'the page scrolls');
+      assert.deepEqual(cut, [], 'labels cut off');
+      assert.deepEqual([tabs.length, keys.length], [3, 12]);
+      assert.equal(new Set(keys.map((key) => Math.round(key.top))).size, 4, 'not four rows');
+      assert.ok(tabs.every((tab) => tab.height >= 36), 'a low tab');
+      assert.ok(keys.every((key) => key.height >= 44), `a low button ${keys[0].height}`);
+      assert.ok(Math.abs(dial.width - dial.height) < 1, `dial ${dial.width}x${dial.height}`);
+      const parts = [...tabs, dial, ...keys];
+      for (const [i, a] of parts.entries()) {
+        const inside =
+          a.left >= 12 && a.right <= width - 11.5 && a.top >= 16 && a.bottom <= height - 19.5;
+        assert.ok(inside, `outside the margins: ${JSON.stringify(a)}`);
+        for (const b of parts.slice(i + 1)) {
+          const apart =
+            a.right <= b.left + 0.5 ||
+            b.right <= a.left + 0.5 ||
+            a.bottom <= b.top + 0.5 ||
+            b.bottom <= a.top + 0.5;
+          assert.ok(apart, `overlapping: ${JSON.stringify([a, b])}`);
+        }
+      }
+    }
+    await page.locator('#deck-tabs button >> nth=0').dispatchEvent('pointerdown');
+  }
+
+  for (const [name, size] of [
+    ['a phone held upright', { width: 390, height: 760 }],
+    ['a phone on its side', { width: 760, height: 390 }],
+    ['an iPad on its side', { width: 1180, height: 746 }],
+  ]) {
+    await deckStep(`the left-hand device fits ${name}`, async () => {
+      await deck.page.setViewportSize(size);
+      await assertDeckFits(deck, size);
+    });
+  }
+  await deck.page.setViewportSize({ width: 390, height: 760 });
+
+  await deckStep('Shift held on the deck goes with a button tapped beside it', async (from) => {
+    const shift = await on('Shift', 1);
+    const undo = await on('元に戻す', 2);
+    await deck.start(shift);
+    await hand.wait(from, 'key ShiftLeft down');
+    await deck.start(shift, undo);
+    await deck.end(undo);
+    await hand.wait(from, `key ${primary} up`);
+    await deck.end();
+    await hand.wait(from, 'key ShiftLeft up');
+    assert.deepEqual(hand.since(from), [
+      'key ShiftLeft down',
+      ...pressed([primary, 'KeyZ']),
+      'key ShiftLeft up',
+    ]);
+  });
+
+  await deckStep('the dial zooms, and after a tap in its centre sizes the brush', async (from) => {
+    await turnDial(93);
+    await until(() => hand.since(from).length >= 6 || undefined, 'six notches of zoom');
+    await sleep(100);
+    assert.deepEqual(hand.since(from), Array(6).fill('zoom 120'));
+
+    await deck.tap(await deck.center('#dial'));
+    assert.equal(await roleName(), 'ブラシサイズ');
+    const sized = hand.mark();
+    await turnDial(33);
+    await until(() => hand.since(sized).length >= 4 || undefined, 'two presses');
+    await sleep(100);
+    assert.deepEqual(hand.since(sized), Array(2).fill(pressed(['BracketRight'])).flat());
+  });
+
+  await deckStep('a pen presses a button of the deck as a finger does', async (from) => {
+    const pen = penOf(deck);
+    const at = await on('元に戻す', 1);
+    await pen('mousePressed', at, 0.5);
+    await pen('mouseReleased', at);
+    await hand.wait(from, `key ${primary} up`);
+    assert.deepEqual(hand.since(from), pressed([primary, 'KeyZ']));
+  });
+
+  await deckStep('a tab lets go of the Shift held on the layout left', async (from) => {
+    const shift = await on('Shift', 1);
+    const second = await tabAt(1);
+    await deck.start(shift);
+    await hand.wait(from, 'key ShiftLeft down');
+    await deck.start(shift, second);
+    await deck.end(second);
+    await hand.wait(from, 'key ShiftLeft up', 'the release on switching', RELEASE_AT_ONCE_MS);
+    assert.equal(await selectedTab(), TABS[1]);
+    await deck.end();
+    await sleep(100);
+    assert.deepEqual(hand.since(from), ['key ShiftLeft down', 'key ShiftLeft up']);
+    await deck.tap(await tabAt(0));
+  });
+
+  const SPACE = ['key Space down', 'key Space up'];
+  /** Space held with a finger, which `lose` must have let go of while it is still down. */
+  async function holdSpace(from, lose) {
+    await deck.start(await on('Space', 1));
+    await hand.wait(from, SPACE[0]);
+    await lose();
+    await hand.wait(from, SPACE[1], 'the release of Space', RELEASE_AT_ONCE_MS);
+  }
+
+  await deckStep('a pause lets go of Space, and leaves only the tabs', async (from) => {
+    await holdSpace(from, () => hand.tell('pause'));
+    await deck.status('一時停止中');
+    await deck.end();
+    await deck.tap(await on('Space', 1));
+    await turnDial(93);
+    await deck.tap(await tabAt(1));
+    assert.equal(await selectedTab(), TABS[1]);
+    await deck.tap(await tabAt(0));
+    hand.tell('resume');
+    await deck.status('');
+    assert.deepEqual(hand.since(from), SPACE);
+  });
+
+  await deckStep(
+    'Space pressed before the phone hears of a pause or another use is let go once it does',
+    async () => {
+      for (const [away, back] of [
+        ['pause', 'resume'],
+        ['mode pen', 'mode deck'],
+      ]) {
+        const from = hand.mark();
+        await deck.holdBack();
+        await deck.tellUnheard(hand, away);
+        await deck.tellUnheard(hand, back);
+        await deck.start(await on('Space', 1));
+        await hand.wait(from, SPACE[0]);
+        // The finger is still down, so only the news can let go.
+        await sleep(300);
+        assert.deepEqual(hand.since(from), [SPACE[0]]);
+        await deck.letThrough();
+        await hand.wait(from, SPACE[1], `the release on hearing of ${away}`);
+        await deck.end();
+        await sleep(100);
+        assert.deepEqual(hand.since(from), SPACE);
+      }
+    },
+  );
+
+  await deckStep('on a tablet a contact that grows into a palm lets go of its button', async (from) => {
+    await deck.context.close();
+    deck = await openPhone(await newContext(browser, { width: 820, height: 1180 }), hand.url);
+    await deck.status('');
+    await deck.page.locator('#deck').waitFor();
+    const [x, y] = await on('Space', 1);
+    await deck.start([x, y, 1, 10]);
+    await hand.wait(from, SPACE[0]);
+    await deck.move([x + 1, y, 1, 75]);
+    await hand.wait(from, SPACE[1], 'the release of a palm', RELEASE_AT_ONCE_MS);
+    await deck.end();
+    assert.deepEqual(hand.since(from), SPACE);
+  });
+
+  await deckStep('a lost pointerup on the deck is cleaned up', async (from) => {
+    await deck.loseNextLift();
+    await holdSpace(from, () => deck.end());
+    assert.deepEqual(hand.since(from), SPACE);
+  });
+
+  await deckStep('another use lets go of Space', async (from) => {
+    await holdSpace(from, () => hand.tell('mode pen'));
+    await deck.page.locator('#sheet').waitFor();
+    assert.equal(await deck.page.locator('#deck').isVisible(), false);
+    await deck.end();
+    hand.tell('mode deck');
+    await deck.page.locator('#deck').waitFor();
+    assert.deepEqual(hand.since(from), SPACE);
+  });
+
+  await deckStep('the layout chosen is still there after a reload', async () => {
+    await deck.tap(await tabAt(1));
+    await deck.page.reload();
+    await deck.status('');
+    await deck.page.locator('#deck').waitFor();
+    assert.equal(await selectedTab(), TABS[1]);
+    assert.equal(await roleName(), 'コマ送り');
+    await deck.tap(await tabAt(0));
+  });
+
+  await deckStep('hiding the page lets go of Space', async (from) => {
+    await holdSpace(from, () => deck.setHidden(true));
+    await deck.end();
+    await deck.setHidden(false);
+    await deck.status('');
+    await deck.page.locator('#deck').waitFor();
+    assert.deepEqual(hand.since(from), SPACE);
+  });
+
+  await deckStep('closing the page lets go of Space', async (from) => {
+    assert.deepEqual(deck.errors, []);
+    await holdSpace(from, () => deck.page.close());
+    assert.deepEqual(hand.since(from), SPACE);
+    await deck.context.close();
+  });
 }
 
 const binary = buildServer();
