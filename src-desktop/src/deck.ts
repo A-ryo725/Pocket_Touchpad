@@ -1,4 +1,4 @@
-import type { Deck, DeckLayout, Os, Role, Settings, TextButton, Turn } from './api';
+import type { Deck, DeckButton, DeckLayout, Join, Os, Role, Settings, TextButton, Turn } from './api';
 import { firstLine, type Named, type RecordOptions } from './editor';
 import { icon } from './icon';
 import { createImageField, thumbnail } from './image';
@@ -37,21 +37,74 @@ const KINDS: Record<Turn['type'], string> = {
   zoom: 'ズーム',
   keys: 'キー',
 };
-const ARROWS: Record<string, number> = {
-  ArrowLeft: -1,
-  ArrowRight: 1,
-  ArrowUp: -COLUMNS,
-  ArrowDown: COLUMNS,
-};
+const STEP: Record<Join, number> = { right: 1, below: COLUMNS };
 const SIDES = [
   ['right', '右'],
   ['left', '左'],
 ] as const;
 
-export function swap(layout: DeckLayout, a: number, b: number): DeckLayout {
-  const buttons = [...layout.buttons];
-  [buttons[a], buttons[b]] = [layout.buttons[b], layout.buttons[a]];
-  return { ...layout, buttons };
+function cells(at: number, join?: Join): number[] | null {
+  if (!join) return [at];
+  const other = at + STEP[join];
+  if (at < 0 || other >= SLOTS || (join === 'right' && other % COLUMNS === 0)) return null;
+  return [at, other];
+}
+
+/** The slot whose button covers `cell`, or `cell` itself. */
+export function originOf(buttons: (DeckButton | null)[], cell: number): number {
+  const origin = buttons.findIndex((b, at) => b?.join && at + STEP[b.join] === cell);
+  return origin < 0 ? cell : origin;
+}
+
+export function canJoin(buttons: (DeckButton | null)[], at: number) {
+  const ok = (dir: Join) => {
+    const place = cells(at, dir);
+    if (!place) return false;
+    const other = place[1]!;
+    if (buttons[at]?.join === dir) return true;
+    return !buttons[other]?.join && originOf(buttons, other) === other;
+  };
+  return { right: ok('right'), below: ok('below') };
+}
+
+export interface Moved {
+  buttons: (DeckButton | null)[];
+  at: number;
+  moved: Record<number, number>;
+}
+
+export function move(buttons: (DeckButton | null)[], from: number, to: number): Moved | null {
+  if (from === to) return null;
+  const join = buttons[from]?.join;
+  const other = buttons[to]?.join;
+  if (other && other !== join) {
+    if (join) return null; // joined the other way round
+    const back = move(buttons, to, from); // the joined one goes to the small one's place
+    return back && { ...back, at: back.moved[from]! };
+  }
+  const own = cells(from, join);
+  if (!own) return null;
+  for (const origin of other || !join ? [to] : [to, to - STEP[join]]) {
+    const place = cells(origin, join);
+    if (!place || origin === from) continue;
+    const pushed = place.filter((c) => !own.includes(c));
+    const freed = own.filter((c) => !place.includes(c));
+    if (!other && join && pushed.some((c) => buttons[c]?.join || originOf(buttons, c) !== c)) {
+      continue;
+    }
+    const next = [...buttons];
+    const moved: Record<number, number> = {};
+    freed.forEach((c, i) => {
+      const src = pushed[i]!;
+      next[c] = buttons[src]!;
+      moved[src] = c;
+    });
+    place.forEach((c, i) => {
+      next[c] = buttons[own[i]!]!;
+    });
+    return { buttons: next, at: origin, moved };
+  }
+  return null;
 }
 
 function turnOf(type: Turn['type']): Turn {
@@ -198,9 +251,10 @@ export function createDeckSettings(options: DeckOptions) {
     );
 
   function mark(over: number) {
+    const canDrop = !!drag?.moved && over >= 0 && move(layout().buttons, drag.from, over) !== null;
     slots.forEach((slot, at) => {
       slot.classList.toggle('dragged', !!drag?.moved && at === drag.from);
-      slot.classList.toggle('over', !!drag?.moved && at === over && at !== drag.from);
+      slot.classList.toggle('over', canDrop && at === over);
     });
   }
 
@@ -211,19 +265,32 @@ export function createDeckSettings(options: DeckOptions) {
 
   function edit(at: number) {
     const to = deck.selected;
-    const button = layout().buttons[at];
+    const buttons = layout().buttons;
+    const button = buttons[at];
     options.record<Named | TextButton>(
       button ? `ボタン${at + 1}を編集` : `ボタン${at + 1}に登録`,
       button,
       (saved) => {
         if ('text' in saved) return setButton(at, saved, to);
-        const { label, modifiers, key, hold = false, image } = saved;
+        const { label, modifiers, key, hold = false, image, join } = saved;
         // In the PC's order, or its answer would draw the slot anew.
-        setButton(at, { label, ...(image ? { image } : {}), modifiers, key, hold }, to);
+        setButton(
+          at,
+          {
+            label,
+            ...(image ? { image } : {}),
+            ...(join ? { join } : {}),
+            modifiers,
+            key,
+            hold,
+          },
+          to,
+        );
       },
       {
         takesText: true,
         takesImage: true,
+        canJoin: canJoin(buttons, at),
         modifiersAlone: true,
         asksHold: true,
         clear: button ? () => setButton(at, null, to) : undefined,
@@ -241,15 +308,30 @@ export function createDeckSettings(options: DeckOptions) {
       if (!(dragged && event.detail)) edit(at);
     });
     slot.addEventListener('keydown', (event) => {
-      const step = ARROWS[event.key];
-      if (!step || !event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return;
+      if (!event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return;
+      const buttons = layout().buttons;
+      const button = buttons[at];
+      let cell: number;
+      if (event.key === 'ArrowLeft') {
+        if (at % COLUMNS === 0) return;
+        cell = at - 1;
+      } else if (event.key === 'ArrowRight') {
+        cell = at + (button?.join === 'right' ? 2 : 1);
+        if (Math.floor(cell / COLUMNS) !== Math.floor(at / COLUMNS)) return;
+      } else if (event.key === 'ArrowUp') {
+        cell = at - COLUMNS;
+        if (cell < 0) return;
+      } else if (event.key === 'ArrowDown') {
+        cell = at + (button?.join === 'below' ? COLUMNS * 2 : COLUMNS);
+        if (cell >= SLOTS) return;
+      } else {
+        return;
+      }
       event.preventDefault();
-      const to = at + step;
-      const sideways = Math.abs(step) === 1;
-      if (to < 0 || to >= SLOTS) return;
-      if (sideways && Math.floor(to / COLUMNS) !== Math.floor(at / COLUMNS)) return;
-      save(swap(layout(), at, to));
-      slots[to]!.focus();
+      const moved = move(buttons, at, originOf(buttons, cell));
+      if (!moved) return;
+      save({ ...layout(), buttons: moved.buttons });
+      slots[moved.at]!.focus();
     });
     // Pointer events: in a Tauri window on Windows, HTML drag and drop does not
     // arrive.
@@ -268,12 +350,14 @@ export function createDeckSettings(options: DeckOptions) {
     });
     slot.addEventListener('pointerup', (event) => {
       if (drag?.pointer !== event.pointerId) return;
-      const { from, moved } = drag;
+      const { from, moved: isDrag } = drag;
       endDrag();
-      if (!moved) return;
+      if (!isDrag) return;
       dragged = true;
       const to = slotUnder(event);
-      if (to >= 0 && to !== from) save(swap(layout(), from, to));
+      if (to < 0) return;
+      const moved = move(layout().buttons, from, to);
+      if (moved) save({ ...layout(), buttons: moved.buttons });
     });
     // Cancelled, or taken away; after `pointerup` there is nothing left to end.
     for (const type of ['pointercancel', 'lostpointercapture']) slot.addEventListener(type, endDrag);
@@ -282,7 +366,16 @@ export function createDeckSettings(options: DeckOptions) {
   grid.append(...slots);
 
   function fill(slot: HTMLButtonElement, at: number) {
-    const button = layout().buttons[at];
+    const buttons = layout().buttons;
+    const button = buttons[at];
+    const covered = originOf(buttons, at) !== at;
+    slot.hidden = covered;
+    const row = Math.floor(at / COLUMNS) + 1;
+    const col = (at % COLUMNS) + 1;
+    const rowSpan = !covered && button?.join === 'below' ? 2 : 1;
+    const colSpan = !covered && button?.join === 'right' ? 2 : 1;
+    slot.style.gridArea = `${row} / ${col} / ${row + rowSpan} / ${col + colSpan}`;
+    if (covered) return;
     const changed = refill(slot, [button, os], () => {
       if (!button) return [icon('add')];
       const image = button.image ? [thumbnail(button.image)] : [];

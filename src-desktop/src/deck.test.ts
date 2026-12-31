@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from './api';
 import type { Deck, DeckButton, DeckLayout, Role, Settings, TextButton } from './api';
-import { createDeckSettings, swap } from './deck';
+import { canJoin, createDeckSettings, move, originOf } from './deck';
 import { chooseFile, loadPage, standInForDrawing } from './dom';
 import type { Named, RecordOptions } from './editor';
 
@@ -314,9 +314,14 @@ it('keeps both of two quick edits', () => {
 });
 
 describe('swapping', () => {
+  const moved = (target: DeckLayout, a: number, b: number): DeckLayout => ({
+    ...target,
+    buttons: move(target.buttons, a, b)!.buttons,
+  });
+
   it('exchanges two slots, a free one too, and nothing else', () => {
     const before = layout('a');
-    const after = swap(before, 0, 2);
+    const after = moved(before, 0, 2);
     expect(after.buttons[0]).toBeNull();
     expect(after.buttons[2]).toEqual(before.buttons[0]);
     expect(after.buttons.slice(3)).toEqual(before.buttons.slice(3));
@@ -334,7 +339,7 @@ describe('swapping', () => {
     for (const [from, key, to] of rows) {
       start();
       slot(from).focus();
-      const expected = swap(layout('お絵かき'), from, to);
+      const expected = moved(layout('お絵かき'), from, to);
       expect(press(slot(from), key, { ctrlKey: true }).defaultPrevented, key).toBe(true);
       expect(last().layouts[0], `${from} ${key}`).toEqual(expected);
       expect(focused(), `${from} ${key}`).toBe(slot(to));
@@ -375,7 +380,7 @@ describe('swapping', () => {
 
     it('exchanges the slot with the one it is let go over, and opens nothing', () => {
       drag(0, slot(2));
-      expect(last().layouts[0]).toEqual(swap(layout('お絵かき'), 0, 2));
+      expect(last().layouts[0]).toEqual(moved(layout('お絵かき'), 0, 2));
       expect(recorded).toEqual([]);
     });
 
@@ -967,3 +972,191 @@ describe('the images', () => {
     expect(chooser(0).querySelector('img')).toBeNull();
   });
 });
+
+describe('joined buttons', () => {
+  const joined = (label: string, key: string, join: 'right' | 'below'): DeckButton => ({
+    label,
+    join,
+    modifiers: [],
+    key,
+    hold: false,
+  });
+
+  function isValid(buttons: (DeckButton | null)[]): boolean {
+    const used = new Set<number>();
+    for (let at = 0; at < 12; at++) {
+      const b = buttons[at];
+      if (!b?.join) continue;
+      const other = at + (b.join === 'right' ? 1 : 3);
+      if (other >= 12 || (b.join === 'right' && other % 3 === 0)) return false;
+      if (buttons[other]?.join) return false;
+      if (used.has(at) || used.has(other)) return false;
+      used.add(at);
+      used.add(other);
+    }
+    return true;
+  }
+
+  it('handles edge fallback, collision fallback, swaps, delegation, and opposite-direction refusal', () => {
+    const base = layout('t').buttons;
+    // Right-joined at 0 moved to right edge (2) falls back to origin 1, pushing 2 -> 0.
+    const edge = [...base];
+    edge[0] = joined('W', 'F1', 'right');
+    const edgeMoved = move(edge, 0, 2)!;
+    expect(edgeMoved.at).toBe(1);
+    expect(edgeMoved.buttons[1]?.label).toBe('W');
+    expect(edgeMoved.buttons[2]?.label).toBe('b2'); // hidden partner moved with W
+    expect(edgeMoved.buttons[0]).toBeNull(); // slot 2 was null
+
+    // Below-joined at 0 moved to bottom row (9) falls back to origin 6.
+    const tall = [...base];
+    tall[0] = joined('T', 'F1', 'below');
+    const tallMoved = move(tall, 0, 9)!;
+    expect(tallMoved.at).toBe(6);
+    expect([tallMoved.buttons[6]?.label, tallMoved.buttons[9]?.label]).toEqual(['T', 'b4']);
+
+    // Same-orientation swap exchanges both buttons and their hidden partners.
+    const same = [...base];
+    same[0] = joined('A', 'F1', 'right');
+    same[3] = joined('B', 'F4', 'right');
+    const swapped = move(same, 0, 3)!;
+    expect(swapped.at).toBe(3);
+    expect([swapped.buttons[3]?.label, swapped.buttons[4]?.label]).toEqual(['A', 'b2']);
+    expect([swapped.buttons[0]?.label, swapped.buttons[1]?.label]).toEqual(['B', 'b5']);
+
+    // Opposite orientation returns null.
+    const opp = [...base];
+    opp[0] = joined('A', 'F1', 'right');
+    opp[3] = joined('B', 'F4', 'below');
+    expect(move(opp, 0, 3)).toBeNull();
+    expect(move(opp, 3, 0)).toBeNull();
+
+    // Small button onto joined button moves the joined button to the small one's place.
+    const small = move(same, 6, 0)!;
+    expect(small.buttons[6]?.label).toBe('A');
+    expect(small.buttons[7]?.label).toBe('b2');
+    expect(small.buttons[small.at]?.label).toBe('b7');
+
+    // Collision fallback: W(0, right) moved to 3 when B(4, right) occupies 4..5 cannot fit.
+    const blocked = [...base];
+    blocked[0] = joined('W', 'F1', 'right');
+    blocked[4] = joined('B', 'F5', 'right');
+    expect(move(blocked, 0, 3)).toBeNull();
+  });
+
+  it('keeps invariants across 1000 seeded random layouts and moves', () => {
+    let seed = 0x9e3779b9;
+    const rand = (n: number) => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed % n;
+    };
+    const pairs = (list: (DeckButton | null)[]) => {
+      const map = new Map<string, string>();
+      for (let at = 0; at < 12; at++) {
+        const b = list[at];
+        if (b?.join) {
+          map.set(b.label, list[at + (b.join === 'right' ? 1 : 3)]?.label ?? 'null');
+        }
+      }
+      return map;
+    };
+    for (let trial = 0; trial < 1000; trial++) {
+      const buttons: (DeckButton | null)[] = Array.from({ length: 12 }, (_, i) =>
+        rand(5) === 0 ? null : button(`k${i}`, `F${i + 1}`),
+      );
+      const count = rand(4);
+      for (let k = 0; k < count; k++) {
+        const at = rand(12);
+        if (!buttons[at] || originOf(buttons, at) !== at || buttons[at]?.join) continue;
+        const ok = canJoin(buttons, at);
+        const dir = rand(2) === 0 ? 'right' : 'below';
+        if (ok[dir]) buttons[at] = { ...buttons[at]!, join: dir };
+      }
+      expect(isValid(buttons)).toBe(true);
+      const origins = buttons.map((_, i) => i).filter((i) => originOf(buttons, i) === i);
+      const from = origins[rand(origins.length)]!;
+      const to = origins[rand(origins.length)]!;
+      const result = move(buttons, from, to);
+      if (!result) continue;
+      expect(isValid(result.buttons)).toBe(true);
+      expect(originOf(result.buttons, result.at)).toBe(result.at);
+      // No button lost or duplicated.
+      const beforeLabels = buttons.map((b) => b?.label ?? null).sort();
+      const afterLabels = result.buttons.map((b) => b?.label ?? null).sort();
+      expect(afterLabels).toEqual(beforeLabels);
+      // Every hidden partner stayed paired with its origin.
+      expect(pairs(result.buttons)).toEqual(pairs(buttons));
+    }
+  });
+
+  it('computes canJoin respecting edges, occupied/covered partners, and current direction', () => {
+    const buttons = layout('c').buttons;
+    buttons[0] = joined('A', 'F1', 'right');
+    buttons[4] = joined('B', 'F5', 'below');
+    expect(canJoin(buttons, 0)).toEqual({ right: true, below: true });
+    expect(canJoin(buttons, 2)).toEqual({ right: false, below: true });
+    expect(canJoin(buttons, 3)).toEqual({ right: false, below: true }); // right is joined B
+    expect(canJoin(buttons, 6)).toEqual({ right: false, below: true }); // right is covered by B
+    expect(canJoin(buttons, 9)).toEqual({ right: true, below: false });
+    expect(canJoin(buttons, 11)).toEqual({ right: false, below: false });
+  });
+
+  it('sets gridArea, hides covered slots, blocks unplaceable drag, moves with Ctrl+arrows, and reveals hidden on clear', () => {
+    const deck = deckOf();
+    deck.layouts[0]!.buttons[0] = joined('A', 'F1', 'right');
+    deck.layouts[0]!.buttons[3] = joined('B', 'F4', 'below');
+    start(deck);
+
+    expect(slot(0).style.gridArea).toBe('1 / 1 / 2 / 3');
+    expect(slot(0).hidden).toBe(false);
+    expect(slot(1).hidden).toBe(true);
+    expect(slot(3).style.gridArea).toBe('2 / 1 / 4 / 2');
+    expect(slot(6).hidden).toBe(true);
+
+    // Opposite orientation drag shows no .over and makes no change.
+    under(slot(3));
+    pointer(slot(0), 'pointerdown', 10, 10);
+    pointer(slot(0), 'pointermove', 100, 10);
+    expect($('deck-slots').querySelector('.over')).toBeNull();
+    pointer(slot(0), 'pointerup', 100, 10);
+    expect(sent).toEqual([]);
+
+    // Ctrl+ArrowRight on right-joined slot 0 jumps past its own cell (+2 -> 2).
+    slot(0).focus();
+    press(slot(0), 'ArrowRight', { ctrlKey: true });
+    expect(last().layouts[0]!.buttons[1]?.label).toBe('A');
+    expect(focused()).toBe(slot(1));
+
+    // Ctrl+ArrowDown on below-joined slot 3 jumps to 3 + 6 = 9.
+    slot(3).focus();
+    press(slot(3), 'ArrowDown', { ctrlKey: true });
+    expect(last().layouts[0]!.buttons[6]?.label).toBe('B');
+    expect(focused()).toBe(slot(6));
+
+    // Clearing slot 6 reveals hidden partner b7 at slot 9.
+    slot(6).click();
+    recorded[0]!.options!.clear!();
+    expect(last().layouts[0]!.buttons[6]).toBeNull();
+    expect(slot(9).hidden).toBe(false);
+    expect(slot(9).textContent).toContain('b7');
+  });
+
+  it('writes key buttons with join in exact PC field order so refill does not redraw', () => {
+    start();
+    slot(0).click();
+    recorded[0]!.save({
+      label: '手',
+      hold: true,
+      modifiers: [],
+      key: 'Space',
+      join: 'right',
+      image: 'b9',
+    });
+    const saved = last().layouts[0]!.buttons[0]!;
+    expect(Object.keys(saved)).toEqual(['label', 'image', 'join', 'modifiers', 'key', 'hold']);
+    const drawn = [...slot(0).childNodes];
+    settings.show(structuredClone(last()), 'windows');
+    drawn.forEach((node, i) => expect(slot(0).childNodes[i]).toBe(node));
+  });
+});
+

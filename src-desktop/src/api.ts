@@ -44,11 +44,14 @@ export interface KeyCombo {
   key: string;
 }
 
+export type Join = 'right' | 'below';
+
 export interface KeyButton extends KeyCombo {
   label: string;
   /** Down for as long as it is touched, instead of pressed once. */
   hold: boolean;
   image?: string;
+  join?: Join;
 }
 
 /** Pastes its text, once. */
@@ -56,6 +59,7 @@ export interface TextButton {
   label: string;
   text: string;
   image?: string;
+  join?: Join;
 }
 
 /** A button of the left-hand device. */

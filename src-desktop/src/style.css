@@ -419,7 +419,7 @@ input[type='radio'] {
   background: var(--switch-off);
   transition: border-width 83ms;
 
-  &:hover {
+  &:hover:enabled {
     background: var(--subtle-hover);
   }
 
@@ -1436,16 +1436,25 @@ dialog {
   }
 }
 
-/* Typed or held, side by side. */
+/* Typed or held, or join direction, side by side. */
 .choices {
   display: flex;
-  gap: 24px;
+  flex-wrap: wrap;
+  gap: 4px 20px;
 
   & label {
     display: flex;
     align-items: center;
     gap: 8px;
     min-height: 32px;
+
+    &:has(input:disabled) {
+      color: var(--text-disabled);
+
+      & input {
+        opacity: 0.5;
+      }
+    }
   }
 }
 

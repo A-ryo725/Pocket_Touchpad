@@ -1058,3 +1058,104 @@ describe('the image of a button', () => {
     expect(shortcuts[0]).not.toHaveProperty('image');
   });
 });
+
+describe('joining a button with its neighbor', () => {
+  const dialog = () => $<HTMLDialogElement>('editor');
+  const group = () => $('editor-join-field');
+  const joinRadio = (id: string) => $<HTMLInputElement>(id);
+  const kindRadio = (name: string) =>
+    [...dialog().querySelectorAll('label')]
+      .find((label) => label.textContent!.trim() === name)!
+      .querySelector('input')!;
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+  beforeEach(() => {
+    standInForDrawing();
+    vi.mocked(api.addImage).mockReset().mockResolvedValue('j1');
+    vi.mocked(api.getImage).mockReset().mockResolvedValue(new ArrayBuffer(4));
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('is placed between image and kind and shown only when canJoin is passed', () => {
+    editor.record('ボタン', null, () => {}, {
+      takesText: true,
+      takesImage: true,
+      canJoin: { right: true, below: false },
+    });
+    expect(group().hidden).toBe(false);
+    expect(group().previousElementSibling).toBe($('editor-image-field'));
+    expect(group().nextElementSibling).toBe($('editor-kind-field'));
+    expect(joinRadio('editor-join-none').disabled).toBe(false);
+    expect(joinRadio('editor-join-right').disabled).toBe(false);
+    expect(joinRadio('editor-join-below').disabled).toBe(true);
+    expect(joinRadio('editor-join-none').checked).toBe(true);
+    dialog().close();
+
+    for (const options of [undefined, { keysOnly: true }, { noName: true }, { takesImage: true }]) {
+      editor.record('キー', { label: 'a', modifiers: [], key: 'KeyA', join: 'right' }, () => {}, options);
+      expect(group().hidden, JSON.stringify(options)).toBe(true);
+      dialog().close();
+    }
+  });
+
+  it('preserves join across kind and image changes and saves TextButton in PC key order', async () => {
+    const saved = vi.fn();
+    editor.record<Named | TextButton>(
+      'ボタン',
+      { label: 'コピー', modifiers: [], key: 'KeyC', hold: false, join: 'right' },
+      saved,
+      {
+        takesText: true,
+        takesImage: true,
+        asksHold: true,
+        canJoin: { right: true, below: true },
+      },
+    );
+    expect(joinRadio('editor-join-right').checked).toBe(true);
+    joinRadio('editor-join-below').click();
+    kindRadio('文章').click();
+    const field = $<HTMLTextAreaElement>('editor-text');
+    field.value = 'こんにちは';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    chooseFile($('editor-image-field'));
+    await settle();
+    expect(joinRadio('editor-join-below').checked).toBe(true);
+    dialog().close('save');
+    expect(saved).toHaveBeenLastCalledWith({
+      label: 'こんにちは',
+      image: 'j1',
+      join: 'below',
+      text: 'こんにちは',
+    });
+    expect(Object.keys(saved.mock.lastCall![0])).toEqual(['label', 'image', 'join', 'text']);
+
+    editor.record<Named | TextButton>(
+      'ボタン',
+      { label: 'こんにちは', image: 'j1', join: 'below', text: 'こんにちは' },
+      saved,
+      {
+        takesText: true,
+        takesImage: true,
+        asksHold: true,
+        canJoin: { right: true, below: true },
+      },
+    );
+    const remove = [...$('editor-image-field').querySelectorAll('button')].find(
+      (b) => b.textContent === '外す',
+    )!;
+    remove.click();
+    kindRadio('キー').click();
+    $('record').click();
+    $('record').dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyA', bubbles: true }));
+    expect(joinRadio('editor-join-below').checked).toBe(true);
+    dialog().close('save');
+    expect(saved).toHaveBeenLastCalledWith({
+      label: 'A',
+      modifiers: [],
+      key: 'KeyA',
+      join: 'below',
+      hold: false,
+    });
+  });
+});
+

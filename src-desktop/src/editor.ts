@@ -1,4 +1,4 @@
-import type { Os, Settings, Shortcut, TextButton } from './api';
+import type { Join, Os, Settings, Shortcut, TextButton } from './api';
 import { icon } from './icon';
 import { createImageField, thumbnail } from './image';
 import {
@@ -16,7 +16,7 @@ import {
 } from './shortcuts';
 
 /** A combination with the name the user gave it. */
-export type Named = Combo & { label: string; hold?: boolean; image?: string };
+export type Named = Combo & { label: string; hold?: boolean; image?: string; join?: Join };
 
 /** What the dialog asks for, if not a named combination. */
 export interface RecordOptions {
@@ -34,6 +34,8 @@ export interface RecordOptions {
   takesText?: boolean;
   /** Offers an image, for what is a button on the phone. */
   takesImage?: boolean;
+  /** Offers joining with the right or bottom neighbor, disabling unavailable sides. */
+  canJoin?: { right: boolean; below: boolean };
   /** Offers 空にする. */
   clear?(): void;
 }
@@ -76,6 +78,9 @@ export function createShortcutEditor(options: EditorOptions) {
   const text = $<HTMLTextAreaElement>('editor-text');
   const pressChoice = $<HTMLInputElement>('editor-press');
   const holdChoice = $<HTMLInputElement>('editor-hold');
+  const joinNone = $<HTMLInputElement>('editor-join-none');
+  const joinRight = $<HTMLInputElement>('editor-join-right');
+  const joinBelow = $<HTMLInputElement>('editor-join-below');
   const clearButton = $<HTMLButtonElement>('clear');
   const confirmReset = $<HTMLDialogElement>('confirm-reset');
 
@@ -256,6 +261,12 @@ export function createShortcutEditor(options: EditorOptions) {
     picture.reset();
     picked = asked.takesImage ? from?.image : undefined;
     picture.show(picked);
+    $('editor-join-field').hidden = !asked.canJoin;
+    joinRight.disabled = !asked.canJoin?.right;
+    joinBelow.disabled = !asked.canJoin?.below;
+    if (asked.canJoin?.right && from?.join === 'right') joinRight.checked = true;
+    else if (asked.canJoin?.below && from?.join === 'below') joinBelow.checked = true;
+    else joinNone.checked = true;
     combo = keys && { modifiers: keys.modifiers, key: keys.key };
     label.value = from?.label ?? '';
     typed = false;
@@ -403,13 +414,20 @@ export function createShortcutEditor(options: EditorOptions) {
     if (dialog.returnValue !== 'save') return;
     const name = label.value.trim() || autoName();
     const image = picked ? { image: picked } : {};
+    const join = $('editor-join-field').hidden
+      ? {}
+      : joinRight.checked
+        ? { join: 'right' as const }
+        : joinBelow.checked
+          ? { join: 'below' as const }
+          : {};
     if (textChoice.checked) {
       if (!text.value.trim()) return;
       // In the PC's order, or its answer would draw the slot anew.
-      return done({ label: name, ...image, text: text.value });
+      return done({ label: name, ...image, ...join, text: text.value });
     }
     if (!combo) return;
-    const named: Named = { label: name, ...combo, ...image };
+    const named: Named = { label: name, ...combo, ...image, ...join };
     if (asksHold) named.hold = holdChoice.checked;
     done(named);
   });
