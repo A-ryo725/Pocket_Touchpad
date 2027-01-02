@@ -81,7 +81,8 @@ fn open_in_turn(
         let opened = catch_unwind(AssertUnwindSafe(|| launcher.open(&app)));
         lately.push((app.clone(), Instant::now() + timing.gap));
         if !matches!(opened, Ok(Ok(()) | Err(Failure::Refused))) {
-            failed(&app);
+            // Nor must telling of it.
+            let _ = catch_unwind(AssertUnwindSafe(|| failed(&app)));
         }
     }
 }
@@ -95,6 +96,9 @@ mod tests {
     /// Longer than anything here takes.
     const LONG: Duration = Duration::from_secs(600);
     const GAP: Duration = Duration::from_millis(200);
+    /// For what would go wrong if a loaded machine stalled the test for as long
+    /// as this.
+    const MARGIN: Duration = Duration::from_secs(1);
 
     #[derive(Clone, Default)]
     struct Fake {
@@ -115,7 +119,7 @@ mod tests {
                 "refused" => Err(Failure::Refused),
                 "panics" => panic!("a launcher that breaks"),
                 "slow" => {
-                    thread::sleep(GAP * 2);
+                    thread::sleep(MARGIN * 2);
                     Ok(())
                 }
                 _ => Ok(()),
@@ -213,7 +217,7 @@ mod tests {
 
     #[test]
     fn a_press_is_judged_by_when_it_was_made_not_by_when_its_turn_came() {
-        let (opener, fake) = start(GAP, LONG);
+        let (opener, fake) = start(MARGIN, LONG);
         // The last is pressed at once, and gets its turn long after.
         open(&opener, &["a", "slow", "a", "b"]);
         assert_eq!(fake.until("b"), ["a", "slow", "b"]);
@@ -235,13 +239,12 @@ mod tests {
 
     #[test]
     fn what_has_waited_too_long_is_not_opened() {
-        let patience = Duration::from_millis(200);
-        let (opener, fake) = start(GAP, patience);
+        let (opener, fake) = start(GAP, MARGIN);
         let gate = fake.gate.lock().unwrap();
         open(&opener, &["a"]);
         fake.until("a");
         open(&opener, &["b"]);
-        thread::sleep(patience * 2);
+        thread::sleep(MARGIN * 2);
         drop(gate);
         open(&opener, &["c"]);
         assert_eq!(fake.until("c"), ["a", "c"]);
@@ -261,5 +264,20 @@ mod tests {
         open(&opener, &["panics", "a"]);
         assert_eq!(fake.until("a"), ["panics", "a"]);
         assert_eq!(*fake.failed.lock().unwrap(), ["panics"]);
+    }
+
+    #[test]
+    fn a_panic_while_telling_of_a_failure_does_not_keep_the_next_app_from_opening() {
+        let fake = Fake::default();
+        let opener = Opener::with_timing(
+            Box::new(fake.clone()),
+            |_| panic!("a notice that breaks"),
+            Timing {
+                gap: GAP,
+                patience: LONG,
+            },
+        );
+        open(&opener, &["fails", "a"]);
+        assert_eq!(fake.until("a"), ["fails", "a"]);
     }
 }

@@ -93,7 +93,10 @@ fn is_program(path: &str) -> bool {
         server && parts.next().is_some_and(|s| !s.is_empty()) && parts.next().is_some()
     });
     let lower = path.to_ascii_lowercase();
-    (on_a_drive || on_a_server) && (lower.ends_with(".exe") || lower.ends_with(".lnk"))
+    // Windows takes `/` for `\`, which would slip past the look at the parts.
+    (on_a_drive || on_a_server)
+        && !path.contains('/')
+        && (lower.ends_with(".exe") || lower.ends_with(".lnk"))
 }
 
 /// Why an app was not opened.
@@ -183,6 +186,8 @@ mod tests {
             r"\\.\pipe\a.exe",
             r"\\server\a.exe",
             r"\\\share\a.exe",
+            r"\\?/C:\x\a.exe",
+            r"\\./pipe\x\a.exe",
             r"C:\a.bat",
             r"C:\a.exe.txt",
             r"C:\a",
