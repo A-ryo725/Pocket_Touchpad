@@ -30,6 +30,54 @@ fn read_join<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Join>,
     Ok(serde_json::from_value(given).ok())
 }
 
+/// Which layout a button or the dial's center switches to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayoutTarget {
+    /// The next layout in order (0 -> 1 -> 2 -> 0).
+    Next,
+    /// A specific layout by index (0..LAYOUTS).
+    Index(u8),
+}
+
+impl LayoutTarget {
+    pub fn valid_from(self, current: usize) -> bool {
+        match self {
+            Self::Next => true,
+            Self::Index(at) => usize::from(at) < LAYOUTS && usize::from(at) != current,
+        }
+    }
+
+    pub fn resolve(self, current: u8) -> u8 {
+        match self {
+            Self::Next => (current + 1) % LAYOUTS as u8,
+            Self::Index(at) => at,
+        }
+    }
+}
+
+impl Serialize for LayoutTarget {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match *self {
+            Self::Next => serializer.serialize_str("next"),
+            Self::Index(at) => serializer.serialize_u8(at),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for LayoutTarget {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match Value::deserialize(deserializer)? {
+            Value::String(s) if s == "next" => Ok(Self::Next),
+            Value::Number(n) => n
+                .as_u64()
+                .and_then(|v| u8::try_from(v).ok())
+                .map(Self::Index)
+                .ok_or_else(|| serde::de::Error::custom("invalid layout target")),
+            _ => Err(serde::de::Error::custom("invalid layout target")),
+        }
+    }
+}
+
 /// The layouts of the left-hand device, of which the PC chooses one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Deck {
@@ -39,12 +87,16 @@ pub struct Deck {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DeckLayout {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub background: Option<ImageId>,
     /// What the dial can do, one role at a time.
     pub dial: Vec<Role>,
+    /// What tapping the center of the dial switches to; `None` cycles dial roles.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dial_center: Option<LayoutTarget>,
     /// Row by row; the place in the list is the place on the screen.
     pub buttons: [Option<DeckButton>; SLOTS],
 }
@@ -68,7 +120,7 @@ pub struct DeckButton {
     pub press: Press,
 }
 
-/// What a button does. The file tells the three apart by their fields, and takes
+/// What a button does. The file tells the four apart by their fields, and takes
 /// one with the fields of several for the first of them here.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -83,6 +135,8 @@ pub enum Press {
         /// Shared, so that pressing the button copies nothing.
         text: Arc<str>,
     },
+    /// Switches the active deck layout once; never sent to the phone.
+    SwitchLayout { layout: LayoutTarget },
     Keys {
         modifiers: Vec<Modifier>,
         key: Key,
@@ -168,6 +222,7 @@ impl Default for Deck {
                 ),
                 scroll.clone(),
             ],
+            dial_center: None,
             buttons: [
                 button("元に戻す", &[Primary], KeyZ),
                 button("やり直す", &[Primary, Shift], KeyZ),
@@ -192,6 +247,7 @@ impl Default for Deck {
                 role("横スクロール", Turn::ScrollSideways),
                 volume.clone(),
             ],
+            dial_center: None,
             buttons: [
                 button("元に戻す", &[Primary], KeyZ),
                 button("やり直す", &[Primary, Shift], KeyZ),
@@ -220,6 +276,7 @@ impl Default for Deck {
                     combo(&[Primary], KeyZ),
                 ),
             ],
+            dial_center: None,
             buttons: [
                 button("元に戻す", &[Primary], KeyZ),
                 button("やり直す", &[Primary], KeyY),
@@ -246,8 +303,11 @@ impl Deck {
     /// Brings values from a file or the UI within what there is room for.
     pub(super) fn sanitized(mut self) -> Self {
         let presets = Self::default().layouts;
-        for ((number, layout), preset) in (1..).zip(&mut self.layouts).zip(presets) {
+        for (number, layout) in (1..).zip(&mut self.layouts) {
             tidy_text(&mut layout.name, MAX_NAME_CHARS, || format!("配置{number}"));
+        }
+        let names: [String; LAYOUTS] = std::array::from_fn(|i| self.layouts[i].name.clone());
+        for ((index, layout), preset) in self.layouts.iter_mut().enumerate().zip(presets) {
             layout.dial.truncate(MAX_ROLES);
             // A dial that does nothing could not be turned to anything else.
             if layout.dial.is_empty() {
@@ -263,8 +323,14 @@ impl Deck {
                 };
                 tidy_text(&mut role.label, MAX_LABEL_CHARS, || kind.to_string());
             }
+            if layout
+                .dial_center
+                .is_some_and(|target| !target.valid_from(index))
+            {
+                layout.dial_center = None;
+            }
             for slot in &mut layout.buttons {
-                if slot.as_mut().is_some_and(|button| !button.tidy()) {
+                if slot.as_mut().is_some_and(|button| !button.tidy(index, &names)) {
                     *slot = None;
                 }
             }
@@ -307,7 +373,7 @@ fn partner(at: usize, join: Join) -> Option<usize> {
 
 impl DeckButton {
     /// False if there is nothing left for it to do.
-    fn tidy(&mut self) -> bool {
+    fn tidy(&mut self, layout_index: usize, names: &[String; LAYOUTS]) -> bool {
         match &mut self.press {
             Press::App { app } => {
                 let app = Arc::make_mut(app);
@@ -320,6 +386,16 @@ impl DeckButton {
                     let cut: String = app.name.chars().take(MAX_LABEL_CHARS).collect();
                     cut.trim_end().to_string()
                 });
+            }
+            Press::SwitchLayout { layout } => {
+                if !layout.valid_from(layout_index) {
+                    return false;
+                }
+                let fallback = match *layout {
+                    LayoutTarget::Next => "次の配置".to_string(),
+                    LayoutTarget::Index(at) => names[usize::from(at)].clone(),
+                };
+                tidy_text(&mut self.label, MAX_LABEL_CHARS, || fallback);
             }
             Press::Keys { key, .. } => tidy_label(&mut self.label, *key),
             Press::Text { text } => {
@@ -392,6 +468,9 @@ impl DeckLayout {
                         .or_else(|| self.dial.get(at).cloned())
                 })
                 .collect();
+        }
+        if let Some(center) = given.get("dialCenter") {
+            self.dial_center = LayoutTarget::deserialize(center).ok();
         }
         for (slot, button) in self.buttons.iter_mut().enumerate() {
             let given = given.get("buttons").and_then(|buttons| buttons.get(slot));
@@ -1015,5 +1094,85 @@ mod tests {
             ..app_button("x", iconed)
         };
         assert_eq!(put_right(with_image.clone()), Some(with_image));
+    }
+
+    fn switch_button(label: &str, layout: LayoutTarget) -> DeckButton {
+        DeckButton {
+            label: label.into(),
+            image: None,
+            join: None,
+            press: Press::SwitchLayout { layout },
+        }
+    }
+
+    #[test]
+    fn a_switch_layout_button_serializes_and_deserializes_cleanly() {
+        let next = r#"{"label":"次へ","layout":"next"}"#.to_string();
+        let indexed = format!(
+            r#"{{"label":"編集","image":"{}","join":"right","layout":1}}"#,
+            "a".repeat(32)
+        );
+        for file in [next, indexed] {
+            let button: DeckButton = serde_json::from_str(&file).unwrap();
+            assert!(matches!(button.press, Press::SwitchLayout { .. }), "{file}");
+            assert_eq!(serde_json::to_string(&button).unwrap(), file);
+            assert_eq!(put_right(button.clone()), Some(button), "{file}");
+        }
+        // Unknown string target fails button deserialization, keeping the default slot on Deck::deserialize.
+        let mut value = serde_json::to_value(Deck::default()).unwrap();
+        value["layouts"][0]["buttons"][0] = json!({"label": "bad", "layout": "sideways"});
+        let deck = Deck::deserialize(value).unwrap().sanitized();
+        assert_eq!(deck.layouts[0].buttons[0], Deck::default().layouts[0].buttons[0]);
+    }
+
+    #[test]
+    fn a_switch_layout_button_fills_empty_label_and_drops_invalid_targets() {
+        let mut deck = Deck::default();
+        deck.layouts[1].name = "  編集用  ".into();
+        deck.layouts[0].buttons[0] = Some(switch_button("", LayoutTarget::Next));
+        deck.layouts[0].buttons[1] = Some(switch_button(" ", LayoutTarget::Index(1)));
+        deck.layouts[0].buttons[2] = Some(DeckButton {
+            join: Some(Join::Below),
+            ..switch_button("self", LayoutTarget::Index(0))
+        });
+        deck.layouts[0].buttons[3] = Some(switch_button("oob", LayoutTarget::Index(3)));
+        let cleaned = deck.sanitized();
+        let layout = &cleaned.layouts[0];
+        assert_eq!(
+            layout.buttons[0],
+            Some(switch_button("次の配置", LayoutTarget::Next))
+        );
+        assert_eq!(
+            layout.buttons[1],
+            Some(switch_button("編集用", LayoutTarget::Index(1)))
+        );
+        assert_eq!(layout.buttons[2], None);
+        assert!(!layout.is_hidden(5));
+        assert_eq!(layout.buttons[3], None);
+    }
+
+    #[test]
+    fn dial_center_round_trips_and_clears_invalid_targets() {
+        let mut deck = Deck::default();
+        assert!(serde_json::to_value(&deck.layouts[0])
+            .unwrap()
+            .get("dialCenter")
+            .is_none());
+        deck.layouts[0].dial_center = Some(LayoutTarget::Next);
+        deck.layouts[1].dial_center = Some(LayoutTarget::Index(2));
+        let json = serde_json::to_value(&deck).unwrap();
+        assert_eq!(json["layouts"][0]["dialCenter"], json!("next"));
+        assert_eq!(json["layouts"][1]["dialCenter"], json!(2));
+        let loaded = Deck::deserialize(json).unwrap().sanitized();
+        assert_eq!(loaded.layouts[0].dial_center, Some(LayoutTarget::Next));
+        assert_eq!(loaded.layouts[1].dial_center, Some(LayoutTarget::Index(2)));
+        assert_eq!(loaded.layouts[2].dial_center, None);
+
+        for bad in [json!(0), json!(3), json!("invalid"), json!(null)] {
+            let mut value = serde_json::to_value(Deck::default()).unwrap();
+            value["layouts"][0]["dialCenter"] = bad.clone();
+            let cleaned = Deck::deserialize(value).unwrap().sanitized();
+            assert_eq!(cleaned.layouts[0].dial_center, None, "{bad}");
+        }
     }
 }

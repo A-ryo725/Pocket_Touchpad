@@ -79,8 +79,18 @@ export interface AppButton {
   app: App;
 }
 
+export type LayoutTarget = 'next' | number;
+
+/** Switches the active layout of the left-hand device, once. */
+export interface LayoutButton {
+  label: string;
+  image?: string;
+  join?: Join;
+  layout: LayoutTarget;
+}
+
 /** A button of the left-hand device. */
-export type DeckButton = KeyButton | TextButton | AppButton;
+export type DeckButton = KeyButton | TextButton | AppButton | LayoutButton;
 
 /** What one step of the dial does. */
 export type Turn =
@@ -95,6 +105,7 @@ export interface DeckLayout {
   name: string;
   background?: string;
   dial: Role[];
+  dialCenter?: LayoutTarget;
   /** 12, row by row; null where there is no button. */
   buttons: (DeckButton | null)[];
 }
@@ -235,3 +246,5 @@ export const autoHide = () => invoke<void>('auto_hide');
 export const onAutoHide = (handler: () => void) => listen('auto-hide', () => handler());
 export const onState = (handler: (state: AppState) => void) =>
   listen<AppState>('state', (event) => handler(event.payload));
+export const onDeckLayout = (handler: (selected: number) => void) =>
+  listen<number>('deck-layout', (event) => handler(event.payload));

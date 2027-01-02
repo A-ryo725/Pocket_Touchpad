@@ -498,6 +498,17 @@ impl Controller {
         self.hub.set_monitors(monitors);
     }
 
+    /// Saves the new layout and tells `tell` whenever the phone switches it.
+    pub fn on_layout_switched(&self, tell: impl Fn(u8) + Send + Sync + 'static) {
+        let (hub, saver) = (Arc::downgrade(&self.hub), self.saver.clone());
+        self.hub.on_layout_switched(move |selected| {
+            if let Some(hub) = hub.upgrade() {
+                saver.schedule(|| hub.settings());
+            }
+            tell(selected);
+        });
+    }
+
     /// Releases all input and writes what is still unsaved.
     pub fn shutdown(&self) {
         self.hub.shutdown();
@@ -1785,5 +1796,32 @@ mod tests {
         assert_eq!(after_shortcuts.pen_background, id('2'));
         assert_eq!(after_shortcuts.deck.layouts[1].background, id('4'));
         app.shutdown();
+    }
+
+    #[test]
+    fn phone_layout_switch_persists_selected_layout_and_notifies() {
+        let dir = TempDir::new();
+        let app = controller(&dir);
+        let mut settings = app.hub.settings();
+        settings.mode = Mode::Deck;
+        settings.deck.layouts[0].dial_center = Some(crate::config::LayoutTarget::Index(2));
+        app.update_settings(settings);
+        let (tx, rx) = channel();
+        app.on_layout_switched(move |selected| {
+            let _ = tx.send(selected);
+        });
+        let phone = app.hub.pretend_tablet(Size {
+            width: 800,
+            height: 600,
+        });
+        let _ = app
+            .hub
+            .pretend_event(crate::protocol::ClientEvent::DialCenter { layout: 0 });
+        assert_eq!(rx.recv_timeout(Duration::from_secs(1)).ok(), Some(2));
+        drop(phone);
+        app.shutdown();
+
+        let (_, reloaded) = SettingsStore::load(dir.0.join("settings.json"));
+        assert_eq!(reloaded.deck.selected, 2);
     }
 }

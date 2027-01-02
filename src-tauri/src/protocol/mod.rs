@@ -123,6 +123,10 @@ pub enum ClientEvent {
         role: u8,
         steps: i16,
     },
+    /// The centre of the dial was tapped to switch layouts.
+    DialCenter {
+        layout: u8,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,6 +149,7 @@ const PEN: u8 = 0x08;
 const TOUCH: u8 = 0x0A;
 const DECK_BUTTON: u8 = 0x0B;
 const DIAL: u8 = 0x0C;
+const DIAL_CENTER: u8 = 0x0D;
 /// The most steps one frame of the dial turns, either way.
 pub const MAX_STEPS: i16 = 32;
 const MAX_PRESSURE: u16 = 1024;
@@ -261,6 +266,13 @@ pub fn decode(frame: &[u8]) -> Result<ClientEvent, DecodeError> {
                 steps,
             })
         }
+        DIAL_CENTER => {
+            let [layout] = exact(payload)?;
+            if usize::from(layout) >= LAYOUTS {
+                return Err(DecodeError::Value);
+            }
+            Ok(ClientEvent::DialCenter { layout })
+        }
         _ => Err(DecodeError::UnknownType),
     }
 }
@@ -304,6 +316,7 @@ pub fn encode(ev: &ClientEvent) -> ([u8; MAX_FRAME], usize) {
             let [lo, hi] = steps.to_le_bytes();
             (DIAL, [layout, role, lo, hi], 5)
         }
+        ClientEvent::DialCenter { layout } => (DIAL_CENTER, [layout, 0, 0, 0], 2),
     };
     let [a, b, c, d] = payload;
     ([kind, a, b, c, d, 0, 0, 0], len)
@@ -393,6 +406,9 @@ mod tests {
                 steps,
             });
         }
+        for layout in 0..LAYOUTS as u8 {
+            all.push(ClientEvent::DialCenter { layout });
+        }
         all
     }
 
@@ -406,7 +422,7 @@ mod tests {
 
     #[test]
     fn exact_bytes_are_little_endian() {
-        let cases: [(&[u8], ClientEvent); 14] = [
+        let cases: [(&[u8], ClientEvent); 15] = [
             (&[4, 0, 0xb5, 0x02], ClientEvent::Pinch { value: 693 }),
             (&[4, 0, 0x00, 0x80], ClientEvent::Pinch { value: i16::MIN }),
             (
@@ -488,6 +504,7 @@ mod tests {
                     steps: -32,
                 },
             ),
+            (&[0x0d, 2], ClientEvent::DialCenter { layout: 2 }),
         ];
         for (bytes, ev) in cases {
             assert_eq!(decode(bytes), Ok(ev));
@@ -556,6 +573,7 @@ mod tests {
             &[0x0c, 0, 0, 33, 0],
             &[0x0c, 0, 0, 0xdf, 0xff],
             &[0x0c, 0, 0, 0, 0x80],
+            &[0x0d, 3],
         ] {
             assert_eq!(decode(bad), Err(DecodeError::Value), "{bad:?}");
         }

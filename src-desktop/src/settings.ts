@@ -95,6 +95,17 @@ export function createStore(options: StoreOptions) {
       enqueue(command);
       return queue;
     },
+    /** The phone chose another deck layout: adopt it unless an edit is in flight. */
+    selectLayout(selected: number): void {
+      if (!current || !confirmed || outstanding > 0) return;
+      if (current.settings.deck.selected === selected) return;
+      confirmed = { ...confirmed, deck: { ...confirmed.deck, selected } };
+      current = {
+        ...current,
+        settings: { ...current.settings, deck: { ...current.settings.deck, selected } },
+      };
+      show();
+    },
   };
 }
 

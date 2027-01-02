@@ -45,10 +45,9 @@ let shownAtCall: string[];
 
 beforeEach(() => {
   known = Object.fromEntries(
-    ['deck', 'deck-buttons', 'dial', 'dial-name', 'dial-dots', 'dial-mark'].map((id) => [
-      id,
-      new FakeElement(),
-    ]),
+    ['deck', 'deck-buttons', 'dial', 'dial-name', 'dial-dots', 'dial-switch', 'dial-mark'].map(
+      (id) => [id, new FakeElement()],
+    ),
   );
   page = new EventTarget();
   vi.stubGlobal('addEventListener', page.addEventListener.bind(page));
@@ -74,6 +73,7 @@ const newDeck = () =>
       shownAtCall.push(shown()[0]!.textContent);
     },
     dial: (layout, role, steps) => calls.push(`dial ${layout} ${role} ${steps}`),
+    dialCenter: (layout) => calls.push(`dialCenter ${layout}`),
   });
 
 afterEach(() => vi.unstubAllGlobals());
@@ -538,6 +538,49 @@ describe('joined buttons', () => {
     expect(calls).toEqual(['button 0 0 down', 'button 0 0 up']);
     expect(shown()[0]).not.toBe(before);
     expect(shown()[0]!.properties['grid-area']).toBe('1 / 1 / 2 / 3');
+  });
+});
+
+describe('dial centre layout switching', () => {
+  it('shows dial-switch instead of dots and sends dialCenter on tap when dialSwitch is set', () => {
+    expect(known['dial-dots']!.hidden).toBe(false);
+    expect(known['dial-switch']!.hidden).toBe(true);
+
+    const switching = layouts();
+    switching[0]!.dialSwitch = '動画編集';
+    deck.apply(config({ layouts: switching }));
+    expect(known['dial-dots']!.hidden).toBe(true);
+    expect(known['dial-switch']!.hidden).toBe(false);
+    expect(known['dial-switch']!.textContent).toBe('⇄ 動画編集');
+    expect(role()).toBe('ズーム');
+
+    // Tapping the centre notifies PC instead of cycling role.
+    tapCentre();
+    expect(calls).toEqual(['dialCenter 0']);
+    expect(role()).toBe('ズーム');
+
+    // Dragging from centre out to ring still turns without sending dialCenter.
+    calls = [];
+    dialEvent('pointerdown', 61, 100, 100);
+    ring('pointermove', 0, 61);
+    ring('pointermove', 30, 61);
+    ring('pointerup', 30, 61);
+    expect(calls).toEqual(['dial 0 0 2']);
+  });
+
+  it('updates dial-switch and releases held buttons when dialSwitch changes', () => {
+    touch(10, 1);
+    const updated = layouts();
+    updated[0]!.dialSwitch = '次の配置';
+    deck.apply(config({ layouts: updated }));
+    expect(calls).toEqual(['button 0 10 down', 'button 0 10 up']);
+    expect(known['dial-switch']!.textContent).toBe('⇄ 次の配置');
+
+    const cleared = layouts();
+    deck.apply(config({ layouts: cleared }));
+    expect(known['dial-dots']!.hidden).toBe(false);
+    expect(known['dial-switch']!.hidden).toBe(true);
+    expect(known['dial-switch']!.textContent).toBe('');
   });
 });
 

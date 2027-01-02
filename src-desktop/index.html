@@ -400,6 +400,14 @@
               <div id="deck-slots" role="group" aria-label="ボタン"></div>
             </div>
             <div id="deck-dial" class="card standalone" role="group" aria-labelledby="deck-dial-title" hidden>
+              <div id="deck-dial-center" class="field">
+                <label for="deck-dial-center-action">中央をタップしたとき</label>
+                <span class="combo">
+                  <select id="deck-dial-center-action"></select>
+                  <svg class="icon chevron" aria-hidden="true"><use href="#i-down" /></svg>
+                </span>
+                <small id="deck-dial-center-note" hidden>配置を切り替えると、ダイヤルを回す役割は1番目のままになります。</small>
+              </div>
               <h3 id="deck-dial-title">ダイヤルの役割</h3>
               <ul id="deck-roles"></ul>
               <button type="button" id="deck-role-add"><svg class="icon" aria-hidden="true"><use href="#i-add" /></svg>追加</button>
@@ -486,6 +494,7 @@
               <label><input type="radio" name="editor-kind" id="editor-kind-keys" />キー</label>
               <label><input type="radio" name="editor-kind" id="editor-kind-text" />文章</label>
               <label><input type="radio" name="editor-kind" id="editor-kind-app" />アプリ</label>
+              <label><input type="radio" name="editor-kind" id="editor-kind-layout" />配置の切り替え</label>
             </span>
           </div>
           <div class="part" id="editor-keys">
@@ -525,6 +534,15 @@
                 <button type="button" id="editor-app-choose" aria-haspopup="dialog">アプリを選ぶ</button>
               </div>
             </div>
+          </div>
+          <div class="part" id="editor-layout-part">
+            <label class="field">
+              切り替え先
+              <span class="combo">
+                <select id="editor-layout-target"></select>
+                <svg class="icon chevron" aria-hidden="true"><use href="#i-down" /></svg>
+              </span>
+            </label>
           </div>
         </div>
         <div class="actions">

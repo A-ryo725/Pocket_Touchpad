@@ -1736,3 +1736,108 @@ describe('the app of a button', () => {
     }
   });
 });
+
+describe('layout switch button kind', () => {
+  const targets = [
+    { value: 'next' as const, name: '次の配置（順番に切り替え）' },
+    { value: 1, name: '動画編集' },
+    { value: 2, name: '普段使い' },
+  ];
+  const radio = (name: string) =>
+    [...$('editor-kind-field').querySelectorAll('label')].find((l) => l.textContent === name)!
+      .querySelector('input')!;
+  const saveBtn = () => $<HTMLButtonElement>('save');
+  const nameInput = () => $<HTMLInputElement>('editor-label');
+  const targetSelect = () => $<HTMLSelectElement>('editor-layout-target');
+  const dlg = () => $<HTMLDialogElement>('editor');
+
+  it('is hidden when layoutTargets is not offered', () => {
+    start([]);
+    $('add').click();
+    expect(radio('配置の切り替え').closest('label')!.hidden).toBe(true);
+    expect($('editor-layout-part').hidden).toBe(true);
+  });
+
+  it('saves layout buttons with auto-name, custom name, image, and join, and reopens cleanly', () => {
+    let saved: unknown;
+    editor.record(
+      'ボタン1に登録',
+      null,
+      (value) => (saved = value),
+      {
+        takesText: true,
+        takesApp: true,
+        takesImage: true,
+        canJoin: { right: true, below: true },
+        layoutTargets: targets,
+      },
+    );
+    expect(radio('配置の切り替え').closest('label')!.hidden).toBe(false);
+    radio('配置の切り替え').click();
+    expect($('editor-layout-part').hidden).toBe(false);
+    expect(saveBtn().disabled).toBe(false);
+    expect(nameInput().placeholder).toBe('次の配置');
+
+    targetSelect().value = '1';
+    targetSelect().dispatchEvent(new Event('change'));
+    expect(nameInput().placeholder).toBe('動画編集');
+
+    $<HTMLInputElement>('editor-join-right').checked = true;
+    dlg().close('save');
+    expect(saved).toEqual({ label: '動画編集', join: 'right', layout: 1 });
+
+    // Reopen existing LayoutButton and switch target -> auto-name updates when matching previous target.
+    editor.record(
+      'ボタン1を編集',
+      { label: '動画編集', image: 'img1', join: 'right', layout: 1 },
+      (value) => (saved = value),
+      {
+        takesText: true,
+        takesApp: true,
+        takesImage: true,
+        canJoin: { right: true, below: true },
+        layoutTargets: targets,
+      },
+    );
+    expect(radio('配置の切り替え').checked).toBe(true);
+    expect(targetSelect().value).toBe('1');
+    targetSelect().value = '2';
+    targetSelect().dispatchEvent(new Event('change'));
+    expect(nameInput().value).toBe('');
+    expect(nameInput().placeholder).toBe('普段使い');
+    dlg().close('save');
+    expect(saved).toEqual({ label: '普段使い', image: 'img1', join: 'right', layout: 2 });
+  });
+
+  it('preserves custom name across target change and inputs across all four kinds', () => {
+    let saved: unknown;
+    editor.record(
+      'ボタン2に登録',
+      null,
+      (value) => (saved = value),
+      {
+        takesText: true,
+        takesApp: true,
+        layoutTargets: targets,
+      },
+    );
+    radio('文章').click();
+    const textInput = $<HTMLTextAreaElement>('editor-text');
+    textInput.value = 'こんにちは';
+    textInput.dispatchEvent(new Event('input'));
+
+    radio('配置の切り替え').click();
+    nameInput().value = 'カスタム';
+    nameInput().dispatchEvent(new Event('input'));
+    targetSelect().value = '2';
+    targetSelect().dispatchEvent(new Event('change'));
+    expect(nameInput().value).toBe('カスタム');
+
+    radio('文章').click();
+    expect(textInput.value).toBe('こんにちは');
+    radio('配置の切り替え').click();
+    expect(targetSelect().value).toBe('2');
+    dlg().close('save');
+    expect(saved).toEqual({ label: 'カスタム', layout: 2 });
+  });
+});

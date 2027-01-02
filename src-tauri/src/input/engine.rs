@@ -6,7 +6,9 @@ use super::{
     PenSample, TargetOs, TouchPhase, TouchSample, MAX_TOUCHES,
 };
 use crate::apps::App;
-use crate::config::{Action, Deck, Gestures, Mode, Press, Settings, Shortcut, Turn, SLOTS};
+use crate::config::{
+    Action, Deck, Gestures, LayoutTarget, Mode, Press, Settings, Shortcut, Turn, LAYOUTS, SLOTS,
+};
 use crate::protocol::{ButtonState, ClientEvent, Gesture};
 
 /// Feel of the pointer and scroll. Speeds are finger CSS px per ms.
@@ -451,6 +453,8 @@ pub struct InputEngine {
     paste: Option<Arc<str>>,
     /// The app the latest event asked to have opened.
     open: Option<Arc<App>>,
+    /// The layout the latest event asked to switch to.
+    switch_layout: Option<u8>,
     /// As the backend was last told.
     aim: Option<Aim>,
     tip: Tip,
@@ -481,6 +485,7 @@ impl InputEngine {
             mode: Mode::default(),
             paste: None,
             open: None,
+            switch_layout: None,
             aim: None,
             tip: Tip::Up,
             motion: Motion::default(),
@@ -579,6 +584,7 @@ impl InputEngine {
         self.device.said = Said::default();
         self.paste = None;
         self.open = None;
+        self.switch_layout = None;
         self.retry_pending();
         if self.session != Some(session) {
             return None;
@@ -606,7 +612,9 @@ impl InputEngine {
                     && self.tip != Tip::HeldOver
             }
             ClientEvent::Touch(_) => self.mode == Mode::Monitor && self.aim.is_some(),
-            ClientEvent::DeckButton { .. } | ClientEvent::Dial { .. } => self.mode == Mode::Deck,
+            ClientEvent::DeckButton { .. }
+            | ClientEvent::Dial { .. }
+            | ClientEvent::DialCenter { .. } => self.mode == Mode::Deck,
             ClientEvent::Shortcut { .. } | ClientEvent::Pong { .. } => true,
             _ => self.mode == Mode::Touchpad,
         };
@@ -635,6 +643,7 @@ impl InputEngine {
                 role,
                 steps,
             } => self.turn_dial(layout, role, steps),
+            ClientEvent::DialCenter { layout } => self.dial_center(layout),
         }
         None
     }
@@ -655,6 +664,11 @@ impl InputEngine {
     /// caller has it opened, which may take long.
     pub fn take_open(&mut self) -> Option<Arc<App>> {
         self.open.take()
+    }
+
+    /// The layout the latest event given to `handle` switched to.
+    pub fn take_switch_layout(&mut self) -> Option<u8> {
+        self.switch_layout.take()
     }
 
     /// Presses the paste keys once, if `session` is still the current one and
@@ -765,6 +779,19 @@ impl InputEngine {
         }
     }
 
+    fn switch_layout(&mut self, target: LayoutTarget, layout: u8) {
+        if !target.valid_from(usize::from(layout)) {
+            return;
+        }
+        let next = target.resolve(layout);
+        if next != self.deck.selected && usize::from(next) < LAYOUTS {
+            self.deck.selected = next;
+            // Every key held on the old layout must be let go immediately.
+            self.device.release_keys();
+            self.switch_layout = Some(next);
+        }
+    }
+
     fn deck_button(&mut self, layout: u8, slot: u8, down: bool) {
         let by = holder(layout, slot);
         if !down {
@@ -783,6 +810,7 @@ impl InputEngine {
         match button.map(|button| &button.press) {
             Some(Press::App { app }) => self.open = Some(app.clone()),
             Some(Press::Text { text }) => self.paste = Some(text.clone()),
+            Some(Press::SwitchLayout { layout: target }) => self.switch_layout(*target, layout),
             Some(Press::Keys {
                 modifiers,
                 key,
@@ -792,6 +820,20 @@ impl InputEngine {
                 self.device.chord(modifiers, *key);
             }
             None => {}
+        }
+    }
+
+    fn dial_center(&mut self, layout: u8) {
+        if layout != self.deck.selected {
+            return;
+        }
+        let target = self
+            .deck
+            .layouts
+            .get(usize::from(layout))
+            .and_then(|layout| layout.dial_center);
+        if let Some(target) = target {
+            self.switch_layout(target, layout);
         }
     }
 
@@ -3217,5 +3259,76 @@ mod tests {
         assert_eq!(rig.rec.take(), [CTRL_UP]);
         assert_eq!(up(&mut rig, 2), []);
         assert_eq!(down(&mut rig, 2), []);
+    }
+
+    #[test]
+    fn switching_layouts_releases_held_keys_and_respects_mode_and_selection() {
+        let switch = |target| {
+            Some(DeckButton {
+                label: "sw".into(),
+                image: None,
+                join: None,
+                press: Press::SwitchLayout { layout: target },
+            })
+        };
+        let mut settings = mode_settings(Mode::Deck);
+        settings.deck.layouts[0].buttons[8] = switch(LayoutTarget::Index(2));
+        settings.deck.layouts[2].buttons[0] = switch(LayoutTarget::Next);
+        settings.deck.layouts[0].buttons[1] = Some(DeckButton {
+            join: Some(crate::config::Join::Right),
+            ..settings.deck.layouts[0].buttons[1].take().unwrap()
+        });
+        // Hidden behind slot 1's Right join.
+        settings.deck.layouts[0].buttons[2] = switch(LayoutTarget::Index(1));
+        settings.deck.layouts[0].dial_center = Some(LayoutTarget::Index(1));
+        settings.deck.layouts[1].dial_center = None;
+        settings.deck.layouts[2].dial_center = Some(LayoutTarget::Next);
+
+        let mut rig = Rig::new(settings.clone());
+        // Hold Ctrl on layout 0, then switch to layout 2 by button.
+        settings.deck.layouts[0].buttons[3] = Some(DeckButton {
+            label: "hold".into(),
+            image: None,
+            join: None,
+            press: Press::Keys {
+                modifiers: vec![Modifier::Ctrl],
+                key: Key::ControlLeft,
+                hold: true,
+            },
+        });
+        rig.engine.apply_settings(&settings);
+        assert_eq!(down(&mut rig, 3), [CTRL_DOWN]);
+        // Hidden slot 2 is ignored.
+        assert_eq!(down(&mut rig, 2), []);
+        assert_eq!(rig.engine.take_switch_layout(), None);
+        // Unselected layout press is ignored.
+        rig.send(deck_button(2, 0, true));
+        assert_eq!(rig.engine.take_switch_layout(), None);
+        // Active layout button switches to 2 and releases Ctrl.
+        assert_eq!(down(&mut rig, 8), [CTRL_UP]);
+        assert_eq!(rig.engine.take_switch_layout(), Some(2));
+        assert_eq!(rig.engine.take_switch_layout(), None);
+        // Next from 2 wraps to 0.
+        rig.send(deck_button(2, 0, true));
+        assert_eq!(rig.engine.take_switch_layout(), Some(0));
+        // DialCenter on layout 0 switches to 1 (and releases held keys).
+        assert_eq!(down(&mut rig, 3), [CTRL_DOWN]);
+        rig.send(ClientEvent::DialCenter { layout: 2 }); // stale
+        assert_eq!(rig.engine.take_switch_layout(), None);
+        rig.send(ClientEvent::DialCenter { layout: 0 });
+        assert_eq!(rig.rec.take(), [CTRL_UP]);
+        assert_eq!(rig.engine.take_switch_layout(), Some(1));
+        // DialCenter on layout 1 (where dial_center is None) does nothing.
+        rig.send(ClientEvent::DialCenter { layout: 1 });
+        assert_eq!(rig.engine.take_switch_layout(), None);
+
+        // Non-deck modes ignore DialCenter.
+        for mode in [Mode::Touchpad, Mode::Pen, Mode::Monitor] {
+            let mut other = mode_settings(mode);
+            other.deck.layouts[0].dial_center = Some(LayoutTarget::Next);
+            let mut r = Rig::new(other);
+            r.send(ClientEvent::DialCenter { layout: 0 });
+            assert_eq!(r.engine.take_switch_layout(), None, "{mode:?}");
+        }
     }
 }

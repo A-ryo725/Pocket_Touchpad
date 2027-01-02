@@ -256,6 +256,9 @@ document.addEventListener('keydown', (event) => {
 async function start() {
   await api.onAutoHide(autoHide.ask);
   await api.onState(store.receive);
+  await api.onDeckLayout((selected) => {
+    if (!deck.editing()) store.selectLayout(selected);
+  });
   // As a command, so that its settings are taken.
   store.run(api.getState);
   // Without them the window works all the same.

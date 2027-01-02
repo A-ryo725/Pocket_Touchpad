@@ -477,6 +477,16 @@ fn start(app: &tauri::App, launch: Opening) -> Result<(), Box<dyn Error>> {
     app.manage(shared.clone());
     // Before serving, so the first tablet finds it.
     shared.controller.set_monitors(platform_monitors());
+    let handle = app.handle().clone();
+    let notify = Arc::downgrade(&shared);
+    shared.controller.on_layout_switched(move |selected| {
+        if handle.get_webview_window(WINDOW).is_some() {
+            let _ = handle.emit("deck-layout", selected);
+        }
+        if let Some(shared) = notify.upgrade() {
+            shared.changed.notify_one();
+        }
+    });
     let pause_item = build_tray(app)?;
     // After `manage`, which the hotkey's handler reads.
     shared
