@@ -2497,28 +2497,28 @@ mod tests {
     fn a_config_written_while_things_changed_is_not_sent() {
         let (hub, _, _desk) = widening(LONG);
         let claim = tablet(&hub);
-        let bar = |shown| Settings {
-            show_shortcut_bar: shown,
+        let buttons = |shown| Settings {
+            show_buttons: shown,
             ..wider()
         };
         // With nothing in between, it is.
-        let untold = hub.change_settings(bar(true));
-        assert_eq!(sent(&claim)["showShortcutBar"], json!(false));
+        let untold = hub.change_settings(buttons(true));
+        assert_eq!(sent(&claim)["showButtons"], json!(false));
         hub.tell_settings(untold);
-        assert_eq!(sent(&claim)["showShortcutBar"], json!(true));
+        assert_eq!(sent(&claim)["showButtons"], json!(true));
 
         // What came in between has told the phone, settings and all.
-        let untold = hub.change_settings(bar(false));
+        let untold = hub.change_settings(buttons(false));
         hub.set_paused(true);
         hub.tell_settings(untold);
         assert_eq!(sent(&claim)["paused"], json!(true));
-        assert_eq!(sent(&claim)["showShortcutBar"], json!(false));
+        assert_eq!(sent(&claim)["showButtons"], json!(false));
 
-        let untold = hub.change_settings(bar(true));
+        let untold = hub.change_settings(buttons(true));
         hub.monitor_news(News::Failed("gone".into()));
         hub.tell_settings(untold);
         assert_eq!(sent(&claim)["screen"], json!(false));
-        assert_eq!(sent(&claim)["showShortcutBar"], json!(true));
+        assert_eq!(sent(&claim)["showButtons"], json!(true));
     }
 
     #[test]

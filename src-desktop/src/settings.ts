@@ -166,8 +166,12 @@ export function showSettings(form: HTMLFormElement, settings: Settings): void {
     if (control.dataset.setting === 'mirrorScreen') control.disabled = settings.mode !== 'pen';
     showAmount(control);
   }
+  const penOptions = document.getElementById('pen-options');
+  if (penOptions) penOptions.hidden = settings.mode !== 'pen';
   const penBg = document.getElementById('pen-background');
   if (penBg) penBg.hidden = settings.mode !== 'pen' || settings.mirrorScreen;
+  const tapRow = document.getElementById('gesture-tap-row');
+  if (tapRow) tapRow.classList.toggle('muted', !settings.tapClick);
 }
 
 export function showScreenProblem(problem: string | null): void {

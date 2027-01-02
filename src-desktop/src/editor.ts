@@ -220,10 +220,10 @@ export function createShortcutEditor(options: EditorOptions) {
   function showCombo() {
     record.classList.toggle('recording', recording);
     record.textContent = recording
-      ? 'キーを押してください（Escで中止）'
+      ? 'キーを入力…（Escで中止）'
       : combo
         ? format(combo, os)
-        : 'クリックしてキーを押す';
+        : 'クリックして入力';
     showSave();
   }
 
@@ -513,8 +513,8 @@ export function createShortcutEditor(options: EditorOptions) {
     hint.textContent = !modifierOnly
       ? 'このキーは使えません'
       : together && modifierCombo(together)
-        ? '離すと決まります。続けて別のキーも押せます'
-        : '続けて、もう1つのキーを押してください';
+        ? '離すと確定（続けて組み合わせ可）'
+        : '続けて別のキーを押してください';
   });
   // A released Space clicks the button, which would start recording again.
   record.addEventListener('keyup', (event) => {

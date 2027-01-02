@@ -285,7 +285,7 @@ export interface LinkEvents {
 
 const CONNECTING = '接続中…';
 const BUSY = '別の端末が接続中です';
-const RESCAN = 'QRコードを読み取り直してください';
+const RESCAN = 'QRを再スキャンしてください';
 
 export class Connection {
   private current: SocketLike | null = null;

@@ -153,7 +153,7 @@ describe('the tabs of the layouts', () => {
 
   it('say that they choose what the phone shows', () => {
     expect($('deck-tabs').getAttribute('aria-label')).toBe('スマホに出す配置');
-    expect($('deck-tabs').nextElementSibling!.textContent).toBe('選んだ配置が、スマホに出ます。');
+    expect(document.getElementById('deck-shown')).toBeNull();
   });
 
   it('choose what is edited and what the phone shows', () => {
@@ -1227,9 +1227,9 @@ describe('layout background', () => {
     expect(sent).toHaveLength(before);
   });
 
-  it('mentions background in the layout reset confirmation dialog', () => {
+  it('mentions full layout reset in the confirmation dialog', () => {
     expect($('confirm-layout').textContent).toContain(
-      '名前、背景、ボタン、ダイヤルが最初の状態になり、変更した内容は失われます。',
+      'この配置の設定はすべて初期状態に戻ります。',
     );
   });
 });

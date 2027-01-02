@@ -8,12 +8,98 @@
   --safe-right: env(safe-area-inset-right);
   --safe-bottom: env(safe-area-inset-bottom);
   --safe-left: env(safe-area-inset-left);
-  /* Tactile elevation in viewport coordinates, so shadows always sit under the bottom edge as the screen rotates. */
-  --lift: 4px;
-  --lift-press: 3px;
-  --surface-light: linear-gradient(180deg, rgb(255 255 255 / 13%), rgb(255 255 255 / 6%));
-  --surface-pressed: linear-gradient(180deg, rgb(0 0 0 / 18%), rgb(255 255 255 / 4%));
+  --bg: #000;
+  --sf: rgb(18, 19, 22);
+  --sp: #1c242c;
+  --sl: linear-gradient(180deg, rgb(255 255 255 / 5%), rgb(255 255 255 / 0%));
+  --spl: linear-gradient(180deg, rgb(0 0 0 / 20%), rgb(255 255 255 / 2%));
+  --bd: rgb(255 255 255 / 9%);
+  --bdt: rgb(255 255 255 / 14%);
+  --bdb: rgb(0 0 0 / 55%);
+  --bdp: rgb(126 163 191 / 48%);
+  --bvt: rgb(255 255 255 / 6%);
+  --bvb: rgb(0 0 0 / 35%);
+  --le: #0b0c0e;
+  --shn: rgb(0 0 0 / 70%);
+  --shf: rgb(0 0 0 / 55%);
+  --shpr: rgb(0 0 0 / 45%);
+  --tx: #d4d3ce;
+  --txs: #ecebe6;
+  --txp: #f3f2ee;
+  --txm: #8b8c91;
+  --ac: #7ea3bf;
+  --acg: rgb(126 163 191 / 48%);
+  --ach: rgb(126 163 191 / 62%);
+  --pc: rgb(255 255 255 / 13%);
+  --pr: rgb(126 163 191 / 38%);
+  --shb: rgb(255 255 255 / 14%);
+  --zd: rgb(255 255 255 / 7%);
+  --zh: rgb(255 255 255 / 5%);
+  --di: rgb(0 0 0 / 45%);
+  --dn: rgb(255 255 255 / 20%);
+  --dc: radial-gradient(circle at 50% 35%, #1e2025, #14161a 72%);
+  --dcr: rgb(255 255 255 / 10%);
+  --dct: rgb(255 255 255 / 16%);
+  --dcb: rgb(0 0 0 / 55%);
+  --dd: rgb(255 255 255 / 22%);
+  --pb: rgba(18, 19, 22, 0.88);
+  --pbd: rgb(255 255 255 / 10%);
+  --pt: #f3f2ee;
+  --sw: #d9a85b;
+  --se: #d97c74;
+  --ir1: rgb(255 255 255 / 42%);
+  --ir2: rgb(255 255 255 / 65%);
+  /* Tactile elevation in viewport coordinates, kept aligned on rotation. */
+  --lift: 3px;
+  --lift-press: 2px;
+
   color-scheme: dark;
+}
+
+:root[data-theme='light'] {
+  --bg: #efeee9;
+  --sf: rgb(255, 255, 255);
+  --sp: #e2e8ee;
+  --sl: linear-gradient(180deg, rgb(255 255 255 / 90%), rgb(28 29 31 / 2%));
+  --spl: linear-gradient(180deg, rgb(28 29 31 / 5%), rgb(255 255 255 / 0%));
+  --bd: rgb(28 29 31 / 10%);
+  --bdt: rgb(255 255 255 / 95%);
+  --bdb: rgb(28 29 31 / 16%);
+  --bdp: rgb(61 90 115 / 45%);
+  --bvt: rgb(255 255 255 / 90%);
+  --bvb: rgb(28 29 31 / 5%);
+  --le: #d2d0c8;
+  --shn: rgb(28 29 31 / 14%);
+  --shf: rgb(28 29 31 / 8%);
+  --shpr: rgb(28 29 31 / 10%);
+  --tx: #2a2c30;
+  --txs: #1c1d1f;
+  --txp: #1d3042;
+  --txm: #686a70;
+  --ac: #3d5a73;
+  --acg: rgb(61 90 115 / 26%);
+  --ach: rgb(61 90 115 / 68%);
+  --pc: rgb(28 29 31 / 18%);
+  --pr: rgb(61 90 115 / 42%);
+  --shb: rgb(28 29 31 / 20%);
+  --zd: rgb(28 29 31 / 9%);
+  --zh: rgb(255 255 255 / 70%);
+  --di: rgb(28 29 31 / 7%);
+  --dn: rgb(28 29 31 / 22%);
+  --dc: radial-gradient(circle at 50% 35%, #ffffff, #f2f1ec 75%);
+  --dcr: rgb(28 29 31 / 10%);
+  --dct: rgb(255 255 255 / 95%);
+  --dcb: rgb(28 29 31 / 16%);
+  --dd: rgb(28 29 31 / 18%);
+  --pb: rgba(255, 255, 255, 0.9);
+  --pbd: rgb(28 29 31 / 10%);
+  --pt: #1c1d1f;
+  --sw: #9e6b1d;
+  --se: #a6463f;
+  --ir1: rgb(28 29 31 / 18%);
+  --ir2: rgb(255 255 255 / 70%);
+
+  color-scheme: light;
 }
 
 * {
@@ -36,8 +122,8 @@ html,
 body {
   height: 100%;
   overflow: hidden;
-  background: #000;
-  color: #777;
+  background: var(--bg);
+  color: var(--txm);
   font: 14px system-ui, sans-serif;
 }
 
@@ -64,16 +150,13 @@ body {
 }
 
 #background.shown ~ #app #sheet {
-  border-color: rgb(255 255 255 / 75%);
+  border-color: rgba(255, 255, 255, 0.75);
   box-shadow: 0 0 0 1px rgb(0 0 0 / 60%);
 }
 
 #background.shown ~ #app #sheet-name {
-  display: inline-block;
-  padding: 4px 12px;
-  border-radius: 8px;
-  background: rgb(0 0 0 / 80%);
-  color: #fff;
+  background: var(--pb);
+  color: var(--pt);
 }
 
 /* The padding is the dead zone: only the children listen for touches. */
@@ -88,11 +171,52 @@ body {
 }
 
 #pad {
+  position: relative;
   flex: 1;
   min-height: 30%;
   display: grid;
   place-items: center;
+  border-radius: 14px;
   container-type: size;
+}
+
+/* Subtle glass corner marks when the touchpad sits on the plain canvas. */
+#background:not(.shown) ~ #app[data-mode='touchpad'] #pad {
+  background:
+    linear-gradient(var(--pc) 0 0) top 10px left 10px / 14px 1px no-repeat,
+    linear-gradient(var(--pc) 0 0) top 10px left 10px / 1px 14px no-repeat,
+    linear-gradient(var(--pc) 0 0) top 10px right 10px / 14px 1px no-repeat,
+    linear-gradient(var(--pc) 0 0) top 10px right 10px / 1px 14px no-repeat,
+    linear-gradient(var(--pc) 0 0) bottom 10px left 10px / 14px 1px no-repeat,
+    linear-gradient(var(--pc) 0 0) bottom 10px left 10px / 1px 14px no-repeat,
+    linear-gradient(var(--pc) 0 0) bottom 10px right 10px / 14px 1px no-repeat,
+    linear-gradient(var(--pc) 0 0) bottom 10px right 10px / 1px 14px no-repeat;
+}
+
+@keyframes pad-ready {
+  0% {
+    opacity: 0;
+  }
+  25% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+#pad::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--pr);
+  border-radius: inherit;
+  opacity: 0;
+  pointer-events: none;
+}
+
+#app[data-mode='touchpad'] #pad.ready::after {
+  animation: pad-ready 900ms ease-out;
 }
 
 /* Stands for the PC's screen: as large as fits, in its shape. */
@@ -102,10 +226,19 @@ body {
   aspect-ratio: var(--aspect);
   padding: 12px;
   overflow: hidden;
-  border: 1px solid #2a2a2a;
-  color: #666;
+  border: 1px solid var(--shb);
+  border-radius: 8px;
+  color: var(--txm);
   text-align: center;
   pointer-events: none;
+}
+
+#sheet-name {
+  display: inline-block;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  letter-spacing: 0.03em;
 }
 
 /* Over the border too, as the PC's screen is the whole frame to the pen. */
@@ -127,6 +260,7 @@ video {
 
 #app[data-mode='monitor'] #sheet {
   border: 0;
+  border-radius: 0;
 }
 
 #app[data-mode='monitor'] video {
@@ -145,15 +279,23 @@ video {
   order: 1;
 }
 
+/* Unified hardware click bar split by a subtle hairline. */
 #zone {
   order: 2;
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 6px;
+  gap: 0;
   height: 18%;
   min-height: 56px;
   max-height: 110px;
   flex-shrink: 0;
+  border: 1px solid var(--bd);
+  border-radius: 14px;
+  background: var(--sf);
+  box-shadow:
+    inset 0 1px 0 var(--zh),
+    0 1px 3px var(--shf);
+  overflow: hidden;
 }
 
 /*
@@ -166,14 +308,11 @@ video {
   width: 1px;
   height: 1px;
   object-fit: contain;
-  /* An edge, or a black one is lost on the black page. */
-  filter: drop-shadow(0 0 1px #ccc) drop-shadow(0 0 1px #888);
+  filter:
+    drop-shadow(0 0 1.5px var(--ir1))
+    drop-shadow(0 0 0.5px var(--ir2));
 }
 
-/*
- * A touch on either is a touch on the button or the dial: no drag or long-press
- * menu of the image, and no lift lost with a name replaced under the finger.
- */
 .image,
 .name {
   pointer-events: none;
@@ -193,37 +332,67 @@ button.pictured > .name {
 }
 
 button {
-  border: 1px solid #323232;
-  border-top-color: #484848;
-  border-bottom-color: #141414;
-  border-radius: 10px;
-  background-color: #0c0c0c;
-  background-image: var(--surface-light);
-  color: #b0b0b0;
-  font: inherit;
+  border: 1px solid var(--bd);
+  border-top-color: var(--bdt);
+  border-bottom-color: var(--bdb);
+  border-radius: 12px;
+  background-color: var(--sf);
+  background-image: var(--sl);
   box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 16%),
-    inset 0 -1px 0 rgb(0 0 0 / 45%),
-    0 var(--lift) 0 #191919,
-    0 calc(var(--lift) + 2px) 6px -1px rgb(0 0 0 / 80%),
-    0 calc(var(--lift) + 7px) 14px -2px rgb(0 0 0 / 70%);
+    inset 0 1px 0 var(--bvt),
+    inset 0 -1px 0 var(--bvb),
+    0 var(--lift) 0 var(--le),
+    0 calc(var(--lift) + 2px) 6px -1px var(--shn),
+    0 calc(var(--lift) + 6px) 12px -2px var(--shf);
+  color: var(--tx);
+  font: inherit;
+  transition:
+    background-color 120ms ease-out,
+    border-color 120ms ease-out,
+    color 120ms ease-out,
+    transform 120ms ease-out,
+    box-shadow 120ms ease-out;
 }
 
+/* Zero-latency visual feedback on press. */
 button.pressed {
-  border-color: #3a3a3a;
-  border-top-color: #202020;
-  border-bottom-color: #424242;
-  background-color: #2c2c2c;
-  background-image: var(--surface-pressed);
-  color: #fff;
+  border-color: var(--bdp);
+  background-color: var(--sp);
+  background-image: var(--spl);
+  color: var(--txp);
   transform: translateY(var(--lift-press));
   box-shadow:
-    inset 0 2px 4px rgb(0 0 0 / 45%),
-    0 calc(var(--lift) - var(--lift-press)) 0 #141414,
-    0 2px 4px -1px rgb(0 0 0 / 75%);
+    inset 0 2px 4px var(--shpr),
+    0 calc(var(--lift) - var(--lift-press)) 0 var(--le),
+    0 2px 4px -1px var(--shn);
+  transition: none;
 }
 
-/* Where an image that fills a button is placed from. */
+#zone button {
+  border: 0;
+  border-radius: 0;
+  background-color: transparent;
+  background-image: none;
+  box-shadow: none;
+  color: var(--txm);
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+}
+
+#zone button + button {
+  border-left: 1px solid var(--zd);
+}
+
+#zone button.pressed {
+  border-left-color: var(--zd);
+  background-color: var(--sp);
+  background-image: none;
+  box-shadow: none;
+  color: var(--txs);
+  transform: none;
+}
+
 #bar button,
 #deck button {
   position: relative;
@@ -235,9 +404,8 @@ button.pressed {
   height: 44px;
   overflow: hidden;
   padding: 0 4px;
-  font-size: 13px;
+  font-size: 12px;
   line-height: 1.2;
-  /* Long labels take two lines, broken between Japanese phrases where supported. */
   overflow-wrap: anywhere;
   word-break: auto-phrase;
 }
@@ -255,7 +423,6 @@ button.pressed {
  * its side is high enough and keeps the rows.
  */
 @media (orientation: landscape) and (max-height: 500px) {
-  /* The margins sit on the parts, so a hidden one leaves no gap behind. */
   #app {
     display: grid;
     grid-template: 'bar pad' minmax(0, 1fr) 'bar zone' auto / auto minmax(0, 1fr);
@@ -277,7 +444,6 @@ button.pressed {
     margin-top: 8px;
   }
 
-  /* Two columns hold 14 shortcuts; the most there can be, 24, take three. */
   #bar {
     grid-area: bar;
     grid-template-columns: repeat(auto-fill, minmax(80px, 1fr));
@@ -328,37 +494,46 @@ button.pressed {
   grid-auto-rows: minmax(0, 1fr);
   gap: 16px;
   font-size: max(14px, 2.4cqmin);
-  /* Kept free so that the buttons are no taller than with narrower gaps. */
   margin-top: calc(24px - var(--rows) * 4px);
 }
 
 #deck button {
   overflow: hidden;
   padding: 0 4px;
+  border-radius: 14px;
+  background-color: var(--sf);
   line-height: 1.2;
   overflow-wrap: anywhere;
   word-break: auto-phrase;
 }
 
-#deck button.hold {
-  text-decoration: underline;
-  text-underline-offset: 4px;
+#deck button.pressed {
+  background-color: var(--sp);
+}
+
+/* Unified bottom LED bar indicator for hold buttons (text and pictured). */
+#deck button.hold::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: 5px;
+  width: 22px;
+  height: 2.5px;
+  border-radius: 999px;
+  background: var(--ach);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+#deck button.hold.pressed::after {
+  background: var(--ac);
+  box-shadow: 0 0 8px var(--acg);
 }
 
 #deck button.pictured > .image {
   inset: 8px;
   width: calc(100% - 16px);
   height: calc(100% - 16px);
-}
-
-/* With no name to underline. */
-#deck button.hold.pictured::after {
-  content: '';
-  position: absolute;
-  left: 30%;
-  right: 30%;
-  bottom: 3px;
-  border-bottom: 1px solid;
 }
 
 #dial {
@@ -373,42 +548,58 @@ button.pressed {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  border: 1px solid #323232;
-  border-top-color: #484848;
-  border-bottom-color: #141414;
+  border: 1px solid var(--bd);
+  border-top-color: var(--bdt);
+  border-bottom-color: var(--bdb);
   border-radius: 50%;
-  background-color: #0c0c0c;
-  background-image: var(--surface-light);
+  background-color: var(--sf);
+  background-image: var(--sl);
   box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 16%),
-    inset 0 -1px 0 rgb(0 0 0 / 45%),
-    0 var(--lift) 0 #191919,
-    0 calc(var(--lift) + 3px) 8px -1px rgb(0 0 0 / 80%),
-    0 calc(var(--lift) + 9px) 18px -2px rgb(0 0 0 / 70%);
+    inset 0 1px 0 var(--bvt),
+    inset 0 0 24px var(--di),
+    0 var(--lift) 0 var(--le),
+    0 calc(var(--lift) + 3px) 8px -1px var(--shn),
+    0 calc(var(--lift) + 8px) 16px -2px var(--shf);
   container-type: size;
 }
 
-/* The centre that is tapped: `dialTuning.centre` of the radius. */
+/* 24-notch ring matching the 15-degree dial steps. */
+#dial::after {
+  content: '';
+  position: absolute;
+  inset: 3.5%;
+  border-radius: 50%;
+  background: repeating-conic-gradient(
+    from -0.75deg,
+    var(--dn) 0 1.5deg,
+    transparent 1.5deg 15deg
+  );
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 6px), #000 calc(100% - 5px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 6px), #000 calc(100% - 5px));
+  pointer-events: none;
+}
+
+/* The centre cap that is tapped: `dialTuning.centre` of the radius. */
 #dial::before {
   content: '';
   position: absolute;
   inset: 32.5%;
-  border: 1px solid #343434;
-  border-top-color: #4a4a4a;
-  border-bottom-color: #141414;
+  border: 1px solid var(--dcr);
+  border-top-color: var(--dct);
+  border-bottom-color: var(--dcb);
   border-radius: 50%;
-  background-color: #161616;
-  background-image: var(--surface-light);
+  background: var(--dc);
   box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 14%),
-    0 2px 0 #111,
-    0 4px 8px -1px rgb(0 0 0 / 70%);
+    inset 0 1px 0 var(--bvt),
+    0 2px 0 var(--le),
+    0 4px 10px -1px var(--shf);
+  pointer-events: none;
 }
 
 #dial-name {
   position: relative;
   width: 33cqw;
-  color: #eee;
+  color: var(--txs);
   font-size: max(13px, 5cqw);
   line-height: 1.2;
   text-align: center;
@@ -416,10 +607,6 @@ button.pressed {
   word-break: auto-phrase;
 }
 
-/*
- * Narrower than without an image and higher up, so that a second line stays in
- * the centre circle. Six characters still share a line on most screens.
- */
 #dial-name.pictured {
   display: flex;
   flex-direction: column;
@@ -442,10 +629,10 @@ button.pressed {
   height: 12cqw;
 }
 
-/* Spaced here, as `cqw` on #dial itself would be of the deck. */
 #dial-dots {
   position: relative;
   display: flex;
+  align-items: center;
   gap: 2cqw;
   margin-top: 2cqw;
 }
@@ -453,19 +640,23 @@ button.pressed {
 #dial-dots span {
   width: max(5px, 2cqw);
   height: max(5px, 2cqw);
-  border-radius: 50%;
-  background: #444;
+  border-radius: 999px;
+  background: var(--dd);
+  transition:
+    width 140ms ease-out,
+    background-color 140ms ease-out;
 }
 
 #dial-dots span.on {
-  background: #eee;
+  width: max(12px, 4.6cqw);
+  background: var(--ac);
 }
 
 #dial-switch {
   position: relative;
   max-width: 30cqw;
   margin-top: 1.5cqw;
-  color: #b0b0b0;
+  color: var(--txm);
   font-size: max(10px, 3.6cqw);
   line-height: 1.2;
   text-align: center;
@@ -482,24 +673,25 @@ button.pressed {
   font-size: max(10px, 3.1cqw);
 }
 
-/* A dot on the ring, which goes round with the steps. */
+/* Sleek accent slit rotating with the dial steps. */
 #dial-mark {
   position: absolute;
   inset: 0;
+  z-index: 1;
   transform: rotate(var(--turn, 0deg));
-  /* At an angle its corners reach past the dial, over the buttons. */
   pointer-events: none;
 }
 
 #dial-mark::before {
   content: '';
   position: absolute;
-  top: 6%;
-  left: 47%;
-  width: 6%;
-  aspect-ratio: 1;
-  border-radius: 50%;
-  background: #999;
+  top: 5.5%;
+  left: calc(50% - 2px);
+  width: 4px;
+  height: 10%;
+  border-radius: 999px;
+  background: var(--ac);
+  box-shadow: 0 0 8px var(--acg);
 }
 
 /* On its side: the dial on the left, under the left thumb. */
@@ -512,33 +704,78 @@ button.pressed {
     margin-block: calc(28px - var(--rows) * 4px);
   }
 
-  /* Short of the whole height, as it is to be no larger than before. */
   #dial {
     margin: 0;
     width: min(50cqw, 100cqh - 48px);
   }
 }
 
+/* Unified frosted pill status badge across all modes. */
 #status {
   position: fixed;
   inset: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 24px;
+  gap: 8px;
+  width: fit-content;
+  max-width: calc(100vw - 32px);
+  height: fit-content;
+  margin: auto;
+  padding: 8px 16px;
+  border: 1px solid var(--pbd);
+  border-radius: 999px;
+  background: var(--pb);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 4px 16px var(--shf);
+  color: var(--pt);
+  font-size: 13px;
+  font-weight: 500;
   text-align: center;
   pointer-events: none;
 }
 
-/* The screen, the buttons or a background stay up behind what there is to say, which needs its own ground. */
-#app[data-mode='monitor'] + #status:not(:empty),
-#app[data-mode='deck'] + #status:not(:empty),
-#background.shown ~ #status:not(:empty) {
-  width: fit-content;
-  height: fit-content;
-  margin: auto;
-  padding: 8px 16px;
-  border-radius: 10px;
-  background: rgb(0 0 0 / 80%);
-  color: #fff;
+#status:empty {
+  display: none;
+}
+
+@keyframes status-pulse {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+#status:not(:empty)::before {
+  content: '';
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ac);
+}
+
+#status[data-kind='connecting']::before {
+  animation: status-pulse 1.4s ease-in-out infinite;
+}
+
+#status[data-kind='paused']::before {
+  background: var(--sw);
+}
+
+#status[data-kind='error']::before {
+  background: var(--se);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button,
+  #dial-dots span,
+  #pad.ready::after,
+  #status::before {
+    transition: none !important;
+    animation: none !important;
+  }
 }

@@ -121,7 +121,7 @@ describe('the app shortcut row', () => {
     record();
     press('KeyA');
     expect($('record-hint').textContent).toContain('一緒に押してください');
-    expect($('record').textContent).toContain('キーを押してください');
+    expect($('record').textContent).toContain('キーを入力');
     press('MediaPlayPause');
     expect($('record-hint').textContent).toContain('一緒に押してください');
     press('F9');

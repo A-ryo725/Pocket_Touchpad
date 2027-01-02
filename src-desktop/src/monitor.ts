@@ -1,4 +1,5 @@
 import type { AppState, Driver, License, Settings } from './api';
+import { TOUCHPAD_SHORTCUTS_ENABLED } from './features';
 import { showSettings } from './settings';
 
 export interface MonitorOptions {
@@ -20,10 +21,10 @@ const STATUS: Record<Driver, string> = {
   unsupported: 'このPCでは画面を広げられません。',
 };
 
-const WORKING = 'ドライバの作業をしています。Windowsの確認が出たら、答えてください。';
-const RESTART = 'PCを再起動すると終わります。';
+const WORKING = '導入中… Windowsの確認画面を許可してください。';
+const RESTART = 'PCを再起動すると完了します。';
 /** What is selected is not what the tablet is used as yet. */
-const WAITING = 'ドライバを入れるまで、今の使い方のまま動きます';
+const WAITING = 'ドライバ導入後に切り替わります';
 
 type Choice = Pick<Settings, 'mode' | 'monitorKind'>;
 
@@ -45,6 +46,8 @@ export function createMonitorSettings(form: HTMLFormElement, options: MonitorOpt
   const section = $('monitor');
   /** The settings that are shown only while the tablet is a touchpad. */
   const padOnly = [...document.querySelectorAll<HTMLElement>('[data-touchpad-only]')];
+  /** Touchpad shortcut controls kept hidden while the feature is disabled. */
+  const shortcutParts = [...document.querySelectorAll<HTMLElement>('[data-touchpad-shortcuts]')];
   /** And those only while it is the left-hand device. */
   const deckOnly = [...document.querySelectorAll<HTMLElement>('[data-deck-only]')];
 
@@ -81,20 +84,35 @@ export function createMonitorSettings(form: HTMLFormElement, options: MonitorOpt
       }
     }
     const shown = { ...state.settings, ...waiting };
+    const penOptions = document.getElementById('pen-options');
     const penBg = document.getElementById('pen-background');
-    const penBgHiding =
-      (shown.mode !== 'pen' || shown.mirrorScreen) && !!penBg?.contains(document.activeElement);
+    const penOptionsHiding =
+      (shown.mode !== 'pen' && !!penOptions?.contains(document.activeElement)) ||
+      ((shown.mode !== 'pen' || shown.mirrorScreen) && !!penBg?.contains(document.activeElement));
     showSettings(form, shown);
     section.hidden = shown.mode !== 'monitor';
     // Hidden, they keep their values and go on working.
-    let focusLost = penBgHiding;
+    let focusLost = penOptionsHiding;
     for (const [parts, mode] of [
       [padOnly, 'touchpad'],
       [deckOnly, 'deck'],
     ] as const) {
       const hide = shown.mode !== mode;
-      focusLost ||= hide && parts.some((part) => part.contains(document.activeElement));
-      for (const part of parts) part.hidden = hide;
+      for (const part of parts) {
+        const hidePart =
+          hide ||
+          (mode === 'touchpad' &&
+            !TOUCHPAD_SHORTCUTS_ENABLED &&
+            part.hasAttribute('data-touchpad-shortcuts'));
+        focusLost ||= hidePart && part.contains(document.activeElement);
+        part.hidden = hidePart;
+      }
+    }
+    for (const part of shortcutParts) {
+      if (part.hasAttribute('data-touchpad-only')) continue;
+      const hidePart = !TOUCHPAD_SHORTCUTS_ENABLED;
+      focusLost ||= hidePart && part.contains(document.activeElement);
+      part.hidden = hidePart;
     }
     extend.disabled = working || driver === 'unsupported';
     mirror.disabled = working;

@@ -7,8 +7,8 @@ pub const DIAMETER: f64 = 48.0;
 /// Room around the circle for its shadow.
 pub const PAD: f64 = 9.0;
 
-/// The Windows 11 accent blue, as RGB shares.
-const FILL: [f64; 3] = [0.0, 103.0 / 255.0, 192.0 / 255.0];
+/// Calm deep slate (#2d3e4e), matching the Warm Charcoal × Muted Slate theme.
+const FILL: [f64; 3] = [45.0 / 255.0, 62.0 / 255.0, 78.0 / 255.0];
 const WHITE: [f64; 3] = [1.0; 3];
 /// A light rim, so the circle's edge shows on dark pages.
 const RIM_ALPHA: f64 = 0.4;

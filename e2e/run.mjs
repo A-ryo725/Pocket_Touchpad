@@ -139,6 +139,7 @@ async function newContext(browser, size = { width: 390, height: 760 }, screen = 
     screen,
     hasTouch: true,
     isMobile: true,
+    colorScheme: 'dark',
   });
   // Lets a step keep the PC's word from the page for a while, so that what the
   // page sends meanwhile is as sent before it heard. Pings are not text.
@@ -328,7 +329,7 @@ async function main(browser, binary, host) {
   });
 
   await step('the only controls are the shortcuts and click buttons', async () => {
-    assert.deepEqual(await phone.controls(), [...LABELS, '左', '右']);
+    assert.deepEqual(await phone.controls(), [...LABELS, 'L', 'R']);
   });
 
   await step('one finger moves the cursor as soon as it passes 4px', async (from) => {
@@ -2414,7 +2415,7 @@ async function main(browser, binary, host) {
     await bg.status('一時停止中');
     assert.equal(
       await bg.page.evaluate(() => getComputedStyle(document.getElementById('status')).backgroundColor),
-      'rgba(0, 0, 0, 0.8)',
+      'rgba(18, 19, 22, 0.88)',
     );
     extra.tell('resume');
     await bg.status('');
@@ -2436,7 +2437,7 @@ async function main(browser, binary, host) {
     });
     assert.equal(penUi.border, 'rgba(255, 255, 255, 0.75)');
     assert.notEqual(penUi.shadow, 'none');
-    assert.equal(penUi.nameBg, 'rgba(0, 0, 0, 0.8)');
+    assert.equal(penUi.nameBg, 'rgba(18, 19, 22, 0.88)');
 
     const pen = penOf(bg);
     const penFrom = extra.mark();
@@ -2481,7 +2482,7 @@ async function main(browser, binary, host) {
       getComputedStyle(document.querySelector('#deck-buttons button')).backgroundColor,
       getComputedStyle(document.getElementById('dial')).backgroundColor,
     ]);
-    assert.deepEqual(opaque, ['rgb(12, 12, 12)', 'rgb(12, 12, 12)']);
+    assert.deepEqual(opaque, ['rgb(18, 19, 22)', 'rgb(18, 19, 22)']);
 
     extra.tell('layout 2');
     await waitShown(bg1);

@@ -25,7 +25,7 @@ const FUNCTION_KEY = /^F([1-9]|1\d|2[0-4])$/;
 function reject({ modifiers, key }: Combo): string | null {
   return modifiers.length > 0 || FUNCTION_KEY.test(key)
     ? null
-    : 'Ctrl、Alt、Shift、Winと一緒に押してください（F1〜F24は単独でも使えます）';
+    : 'Ctrl / Alt / Shift / Win と一緒に押してください（F1〜F24は単独可）';
 }
 
 /** What to say about a hotkey the PC did not register. */

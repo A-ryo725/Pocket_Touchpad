@@ -140,6 +140,7 @@ describe('parseConfig', () => {
     mode: 'touchpad',
     screen: false,
     screenAspect: 1.6,
+    theme: 'auto',
     layout: 1,
     layouts: [
       {
@@ -170,6 +171,9 @@ describe('parseConfig', () => {
     for (const mode of ['pen', 'monitor', 'deck']) {
       expect(parseConfig(frame({ mode }))).toEqual({ ...config, mode });
     }
+    for (const theme of ['auto', 'dark', 'light']) {
+      expect(parseConfig(frame({ theme }))).toEqual({ ...config, theme });
+    }
   });
 
   it('returns null for malformed input', () => {
@@ -187,6 +191,9 @@ describe('parseConfig', () => {
     expect(parseConfig(frame({ palmRejection: true }))).toBeNull();
     for (const mode of [undefined, 'extend', true]) {
       expect(parseConfig(frame({ mode }))).toBeNull();
+    }
+    for (const theme of [undefined, 'sepia', true]) {
+      expect(parseConfig(frame({ theme }))).toBeNull();
     }
     expect(parseConfig(frame({ screen: undefined }))).toBeNull();
     for (const screenAspect of [undefined, 0, -1, '1.6']) {

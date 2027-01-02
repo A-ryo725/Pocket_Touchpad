@@ -78,7 +78,7 @@ describe('what the phone or tablet is used as', () => {
     return { form, modes };
   };
 
-  it('offers the four in one group, each saying what it does', () => {
+  it('offers the four in one group with compact names and tablet badges', () => {
     const { modes } = parts();
     expect(modes.map((radio) => [radio.type, radio.name, radio.value])).toEqual([
       ['radio', 'mode', 'touchpad'],
@@ -87,15 +87,28 @@ describe('what the phone or tablet is used as', () => {
       ['radio', 'mode', 'deck'],
     ]);
     expect(modes[0]!.closest('fieldset')!.querySelector('legend')!.textContent).toBe('使い方');
-    const texts = modes.map((radio) => radio.closest('label')!.textContent!.trim());
-    for (const [i, [name, does]] of [
-      ['タッチパッド', '指でカーソルを動かします'],
-      ['ペンタブ（タブレットのみ）', 'ペンだけで描けます'],
-      ['サブモニター（タブレットのみ）', '端末の画面をPCの画面として使い、触れて操作できます'],
-      ['左手デバイス', 'ダイヤルとボタンでソフトを操作します'],
-    ].entries()) {
-      expect(texts[i]).toBe(name + does);
-    }
+    const tiles = modes.map((radio) => radio.closest('label')!);
+    expect(tiles.map((t) => t.querySelector('.mode-name')!.textContent)).toEqual([
+      'タッチパッド',
+      'ペンタブ',
+      'サブモニター',
+      '左手デバイス',
+    ]);
+    expect(tiles.map((t) => t.querySelector('.badge')?.textContent ?? null)).toEqual([
+      null,
+      'タブレット',
+      'タブレット',
+      null,
+    ]);
+  });
+
+  it('dims the 3-finger tap row when tapClick is off', () => {
+    const { form } = parts();
+    const tapRow = document.getElementById('gesture-tap-row')!;
+    showSettings(form, { tapClick: false } as Settings);
+    expect(tapRow.classList.contains('muted')).toBe(true);
+    showSettings(form, { tapClick: true } as Settings);
+    expect(tapRow.classList.contains('muted')).toBe(false);
   });
 
   it('chooses the one the PC has and sends the one picked', () => {
@@ -118,32 +131,28 @@ describe('showing the screen', () => {
   const parts = () => {
     const form = document.getElementById('settings') as HTMLFormElement;
     const mirror = form.querySelector<HTMLInputElement>('[data-setting="mirrorScreen"]')!;
-    return { form, mirror };
+    const penOptions = document.getElementById('pen-options')!;
+    return { form, mirror, penOptions };
   };
 
-  it('comes right after the pen tablet, and says what it does', () => {
-    const { form, mirror } = parts();
-    const pen = form.querySelector('[data-setting="mode"][value="pen"]')!.closest('label')!;
-    const label = mirror.closest('label')!;
-    expect(pen.nextElementSibling).toBe(label);
-    expect(label.textContent).toContain('PCの画面を映す');
-    expect(label.textContent).toContain('タブレットの枠の中に、メインの画面を表示します');
+  it('lives in the pen-only options panel directly under the mode grid', () => {
+    const { form, mirror, penOptions } = parts();
+    const grid = form.querySelector('.mode-grid')!;
+    expect(grid.nextElementSibling).toBe(penOptions);
+    expect(penOptions.contains(mirror)).toBe(true);
+    expect(mirror.closest('label')!.textContent!.trim()).toBe('PCの画面を映す');
   });
 
-  it('can be switched only for a pen tablet, which the others leave as it is', () => {
-    const { form, mirror } = parts();
+  it('shows pen options only for a pen tablet, keeping mirrorScreen disabled elsewhere', () => {
+    const { form, mirror, penOptions } = parts();
     const changes: Partial<Settings>[] = [];
     bindControls(form, (patch) => changes.push(patch));
-    for (const mode of ['touchpad', 'monitor'] as const) {
+    for (const mode of ['touchpad', 'monitor', 'deck'] as const) {
       showSettings(form, { mode, mirrorScreen: true } as Settings);
-      expect([mirror.disabled, mirror.checked, mirror.closest('label')!.hidden]).toEqual([
-        true,
-        true,
-        false,
-      ]);
+      expect([mirror.disabled, mirror.checked, penOptions.hidden]).toEqual([true, true, true]);
     }
     showSettings(form, { mode: 'pen', mirrorScreen: false } as Settings);
-    expect([mirror.disabled, mirror.checked]).toEqual([false, false]);
+    expect([mirror.disabled, mirror.checked, penOptions.hidden]).toEqual([false, false, false]);
     mirror.click();
     mirror.dispatchEvent(new Event('input'));
     expect(changes.at(-1)).toEqual({ mirrorScreen: true });

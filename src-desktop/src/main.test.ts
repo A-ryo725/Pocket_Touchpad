@@ -24,6 +24,7 @@ const state = {
       tap: { type: 'none' },
     },
     openHotkey: { enabled: true, modifiers: ['ctrl', 'alt'], key: 'KeyO' },
+    theme: 'auto',
     deck: {
       selected: 0,
       layouts: ['お絵かき', '動画編集', '普段使い'].map((name) => ({
@@ -170,15 +171,8 @@ it('goes when asked, unless something is showing', async () => {
   expect(app.touched).toBe(0);
 });
 
-it('mentions the firewall only while a phone could be waiting to get through', () => {
-  const hint = () => document.getElementById('firewall')!;
-  app.emit({ ...state, url: 'http://192.168.1.2:47800/?t=abc' });
-  expect(hint().hidden).toBe(false);
-  expect(hint().textContent).toBe('ページが開かないときは、ファイアウォールの許可を確認してください。');
-  app.emit({ ...state, url: 'http://x/', status: { ...state.status, connected: true } });
-  expect(hint().hidden).toBe(true);
-  app.emit(state); // No address, so there is no page to open.
-  expect(hint().hidden).toBe(true);
+it('omits the redundant firewall note from the connection pane', () => {
+  expect(document.getElementById('firewall')).toBeNull();
 });
 
 it('shows no address of this PC beside the code', () => {
@@ -203,6 +197,7 @@ it('pauses and resumes, and shows which it is', async () => {
   app.emit(connected());
   const button = $('pause') as HTMLButtonElement;
   expect(button.textContent).toBe('一時停止');
+  expect($('regenerate-label').textContent).toBe('切断してQRを更新');
 
   button.click();
   await settle();
@@ -210,7 +205,7 @@ it('pauses and resumes, and shows which it is', async () => {
   app.emit(connected({ paused: true }));
   expect($('status').textContent).toBe('一時停止中');
   expect($('status').classList.contains('paused')).toBe(true);
-  expect($('hint').textContent).toContain('届きません');
+  expect($('hint').textContent).toBe('入力を停止しています');
   expect(button.textContent).toBe('再開');
 
   button.click();
@@ -218,13 +213,13 @@ it('pauses and resumes, and shows which it is', async () => {
   expect(app.paused).toEqual([true, false]);
   app.emit(connected());
   expect($('status').textContent).toBe('接続中');
+  expect($('hint').textContent).toBe('');
 });
 
 it('says what to read the code with', () => {
   app.emit({ ...state, url: 'http://192.168.1.2:47800/?t=abc' });
-  expect($('hint').textContent!.replace('\n', '')).toBe(
-    'PCと同じWi-FiのスマホまたはタブレットでQRコードを読み取ってください。',
-  );
+  expect($('hint').textContent).toBe('同じWi-Fiの端末で読み取り');
+  expect($('regenerate-label').textContent).toBe('QRを更新');
   app.emit(state);
 });
 
@@ -239,7 +234,7 @@ it('says it is paused with no phone there too', () => {
 it('shows how much comes from the phone', () => {
   app.emit(connected({ receiveRate: 118 }));
   expect($('rate').textContent).toBe('118 回/秒');
-  expect($('rtt').textContent).toContain('受信回数');
+  expect($('rtt').textContent).toContain('受信');
   app.emit(connected());
   expect($('rate').textContent).toBe('0 回/秒');
 });
@@ -415,5 +410,15 @@ it('syncs the active deck tab on deck-layout events unless editing', async () =>
   app.emitDeckLayout(1);
   await settle();
   expect(tabs()[2]!.getAttribute('aria-selected')).toBe('true');
+});
+
+it('hides touchpad shortcuts and switches theme mode from その他 tab', async () => {
+  expect(document.getElementById('shortcuts')!.hidden).toBe(true);
+  const light = document.querySelector<HTMLInputElement>('input[name="theme"][value="light"]')!;
+  light.checked = true;
+  light.dispatchEvent(new Event('change', { bubbles: true }));
+  await settle();
+  expect(document.documentElement.dataset.theme).toBe('light');
+  expect((app.savedSettings.at(-1) as Record<string, unknown>).theme).toBe('light');
 });
 

@@ -1,90 +1,156 @@
-/* The look of the Windows 11 Settings app, with the WinUI theme colours. */
+/* Warm Charcoal × Muted Slate design system. */
 :root {
-  --window: #f3f3f3;
-  --card: #fbfbfb;
-  --stroke: rgb(0 0 0 / 5.78%);
-  --divider: rgb(0 0 0 / 8.03%);
-  --text: rgb(0 0 0 / 89.56%);
-  --text-2: rgb(0 0 0 / 60.63%);
-  --text-disabled: rgb(0 0 0 / 36.14%);
-  --accent: #005fb8;
-  --accent-hover: rgb(0 95 184 / 90%);
-  /* WinUI has 80%, which is under 4.5:1 with its white text. */
-  --accent-pressed: rgb(0 95 184 / 85%);
-  --on-accent: #fff;
-  --accent-disabled: rgb(0 0 0 / 21.69%);
-  --on-accent-disabled: #fff;
-  --accent-bottom: rgb(0 0 0 / 40%);
-  --control: rgb(255 255 255 / 70%);
-  --control-hover: rgb(249 249 249 / 50%);
-  --control-pressed: rgb(249 249 249 / 30%);
-  --control-top: rgb(0 0 0 / 5.78%);
-  --control-side: rgb(0 0 0 / 5.78%);
-  --control-bottom: rgb(0 0 0 / 16.22%);
-  --strong: rgb(0 0 0 / 44.58%);
-  --switch-off: rgb(0 0 0 / 2.41%);
-  --subtle-hover: rgb(0 0 0 / 3.73%);
-  --subtle-pressed: rgb(0 0 0 / 2.41%);
-  --thumb: #fff;
-  --input-active: #fff;
-  --flyout: #f9f9f9;
-  --dialog: #fff;
-  --dialog-footer: #f3f3f3;
-  --dialog-stroke: rgb(117 117 117 / 40%);
-  --scrollbar: rgb(0 0 0 / 44.58%);
-  --shade: rgb(0 0 0 / 16%);
-  --focus: rgb(0 0 0 / 89.56%);
-  --focus-inner: #fff;
-  --success: #0f7b0f;
-  --warning: #9d5d00;
-  --warning-ground: #fff4ce;
-  --error: #c42b1c;
-  --error-ground: #fde7e9;
+  --window: #f5f4f0;
+  --card: #ffffff;
+  --card-subtle: #faf9f6;
+  --stroke: rgb(28 29 31 / 8%);
+  --divider: rgb(28 29 31 / 7%);
+  --text: #1c1d1f;
+  --text-2: #636569;
+  --text-disabled: rgb(28 29 31 / 36%);
+  --accent: #3d5a73;
+  --accent-hover: #334c61;
+  --accent-pressed: #2b4052;
+  --accent-soft: rgb(61 90 115 / 10%);
+  --on-accent: #f7f8f9;
+  --accent-disabled: rgb(28 29 31 / 18%);
+  --on-accent-disabled: rgb(255 255 255 / 80%);
+  --control: rgb(255 255 255 / 92%);
+  --control-hover: #f0eee9;
+  --control-pressed: #e7e4de;
+  --control-border: rgb(28 29 31 / 13%);
+  --strong: rgb(28 29 31 / 28%);
+  --switch-off: rgb(28 29 31 / 12%);
+  --switch-thumb: #ffffff;
+  --subtle-hover: rgb(28 29 31 / 4.5%);
+  --subtle-pressed: rgb(28 29 31 / 7.5%);
+  --thumb: #ffffff;
+  --input-active: #ffffff;
+  --flyout: #faf9f6;
+  --dialog: #ffffff;
+  --dialog-footer: #f5f4f0;
+  --dialog-stroke: rgb(28 29 31 / 12%);
+  --tooltip-bg: #1f2124;
+  --tooltip-text: #f3f2ee;
+  --qr-ground: #ffffff;
+  --scrollbar: rgb(28 29 31 / 26%);
+  --shade: rgb(28 29 31 / 10%);
+  --focus: #3d5a73;
+  --focus-inner: #ffffff;
+  --success: #3e7a5d;
+  --warning: #9e6b1d;
+  --warning-ground: #f6efe1;
+  --error: #a6463f;
+  --error-ground: #f6e7e5;
+
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-pill: 999px;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --dur: 160ms;
+
   color-scheme: light dark;
   font: 14px/20px 'Segoe UI Variable Text', 'Segoe UI', 'Yu Gothic UI', 'Meiryo', sans-serif;
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
-    --window: #202020;
-    --card: #2b2b2b;
-    --stroke: rgb(0 0 0 / 10%);
-    --divider: rgb(255 255 255 / 8.37%);
-    --text: #fff;
-    --text-2: rgb(255 255 255 / 78.6%);
-    --text-disabled: rgb(255 255 255 / 36.28%);
-    --accent: #60cdff;
-    --accent-hover: rgb(96 205 255 / 90%);
-    --accent-pressed: rgb(96 205 255 / 80%);
-    --on-accent: #000;
-    --accent-disabled: rgb(255 255 255 / 15.8%);
-    --on-accent-disabled: rgb(255 255 255 / 53%);
-    --accent-bottom: rgb(0 0 0 / 14%);
-    --control: rgb(255 255 255 / 6.05%);
-    --control-hover: rgb(255 255 255 / 8.37%);
-    --control-pressed: rgb(255 255 255 / 3.26%);
-    --control-top: rgb(255 255 255 / 9.3%);
-    --control-side: rgb(255 255 255 / 6.98%);
-    --control-bottom: rgb(255 255 255 / 6.98%);
-    --strong: rgb(255 255 255 / 54.42%);
-    --switch-off: rgb(0 0 0 / 10%);
-    --subtle-hover: rgb(255 255 255 / 6.05%);
-    --subtle-pressed: rgb(255 255 255 / 4.19%);
-    --thumb: #454545;
-    --input-active: #1f1f1f;
-    --flyout: #2c2c2c;
-    --dialog: #2b2b2b;
-    --dialog-footer: #202020;
-    --scrollbar: rgb(255 255 255 / 54.42%);
-    --shade: rgb(0 0 0 / 60%);
-    --focus: #fff;
-    --focus-inner: rgb(0 0 0 / 70%);
-    --success: #6ccb5f;
-    --warning: #fce100;
-    --warning-ground: #433519;
-    --error: #ff99a4;
-    --error-ground: #442726;
+  :root:not([data-theme='light']) {
+    --window: #151618;
+    --card: #1d1f22;
+    --card-subtle: #181a1d;
+    --stroke: rgb(255 255 255 / 7%);
+    --divider: rgb(255 255 255 / 6%);
+    --text: #ecebe6;
+    --text-2: #9a9b9f;
+    --text-disabled: rgb(236 235 230 / 34%);
+    --accent: #7ea3bf;
+    --accent-hover: #90b2cb;
+    --accent-pressed: #6d92ae;
+    --accent-soft: rgb(126 163 191 / 14%);
+    --on-accent: #121518;
+    --accent-disabled: rgb(255 255 255 / 14%);
+    --on-accent-disabled: rgb(255 255 255 / 45%);
+    --control: rgb(255 255 255 / 5%);
+    --control-hover: rgb(255 255 255 / 9%);
+    --control-pressed: rgb(255 255 255 / 4%);
+    --control-border: rgb(255 255 255 / 10%);
+    --strong: rgb(255 255 255 / 26%);
+    --switch-off: rgb(255 255 255 / 13%);
+    --switch-thumb: #d8d7d2;
+    --subtle-hover: rgb(255 255 255 / 5%);
+    --subtle-pressed: rgb(255 255 255 / 8%);
+    --thumb: #2b2e33;
+    --input-active: #141618;
+    --flyout: #24262a;
+    --dialog: #1d1f22;
+    --dialog-footer: #16181a;
+    --dialog-stroke: rgb(255 255 255 / 10%);
+    --tooltip-bg: #2a2d32;
+    --tooltip-text: #ecebe6;
+    --qr-ground: #f4f4f0;
+    --scrollbar: rgb(255 255 255 / 24%);
+    --shade: rgb(0 0 0 / 48%);
+    --focus: #7ea3bf;
+    --focus-inner: #151618;
+    --success: #79a88c;
+    --warning: #d9a85b;
+    --warning-ground: rgb(217 168 91 / 12%);
+    --error: #d97c74;
+    --error-ground: rgb(217 124 116 / 12%);
+    color-scheme: dark;
   }
+}
+
+:root[data-theme='dark'] {
+  --window: #151618;
+  --card: #1d1f22;
+  --card-subtle: #181a1d;
+  --stroke: rgb(255 255 255 / 7%);
+  --divider: rgb(255 255 255 / 6%);
+  --text: #ecebe6;
+  --text-2: #9a9b9f;
+  --text-disabled: rgb(236 235 230 / 34%);
+  --accent: #7ea3bf;
+  --accent-hover: #90b2cb;
+  --accent-pressed: #6d92ae;
+  --accent-soft: rgb(126 163 191 / 14%);
+  --on-accent: #121518;
+  --accent-disabled: rgb(255 255 255 / 14%);
+  --on-accent-disabled: rgb(255 255 255 / 45%);
+  --control: rgb(255 255 255 / 5%);
+  --control-hover: rgb(255 255 255 / 9%);
+  --control-pressed: rgb(255 255 255 / 4%);
+  --control-border: rgb(255 255 255 / 10%);
+  --strong: rgb(255 255 255 / 26%);
+  --switch-off: rgb(255 255 255 / 13%);
+  --switch-thumb: #d8d7d2;
+  --subtle-hover: rgb(255 255 255 / 5%);
+  --subtle-pressed: rgb(255 255 255 / 8%);
+  --thumb: #2b2e33;
+  --input-active: #141618;
+  --flyout: #24262a;
+  --dialog: #1d1f22;
+  --dialog-footer: #16181a;
+  --dialog-stroke: rgb(255 255 255 / 10%);
+  --tooltip-bg: #2a2d32;
+  --tooltip-text: #ecebe6;
+  --qr-ground: #f4f4f0;
+  --scrollbar: rgb(255 255 255 / 24%);
+  --shade: rgb(0 0 0 / 48%);
+  --focus: #7ea3bf;
+  --focus-inner: #151618;
+  --success: #79a88c;
+  --warning: #d9a85b;
+  --warning-ground: rgb(217 168 91 / 12%);
+  --error: #d97c74;
+  --error-ground: rgb(217 124 116 / 12%);
+  color-scheme: dark;
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
 }
 
 * {
@@ -97,34 +163,41 @@
 
 body {
   display: grid;
-  /* The pane: a 245px QR, its padding, its border and the margin beside it. */
   grid-template:
-    'tabs notices connection' auto
-    'tabs main connection' minmax(0, 1fr)
-    / 160px minmax(0, 1fr) 299px;
+    'rail notices connection' auto
+    'rail main connection' minmax(0, 1fr)
+    / 176px minmax(0, 1fr) 304px;
   height: 100vh;
   margin: 0;
   background: var(--window);
   color: var(--text);
   user-select: none;
-  /* Japanese lines break between phrases where the WebView can. */
   word-break: auto-phrase;
+  -webkit-font-smoothing: antialiased;
 }
 
 h1,
 h2,
+h3,
 p,
 dl,
 dd {
   margin: 0;
 }
 
-h1,
+h1 {
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 30px;
+  letter-spacing: -0.01em;
+}
+
 #status,
 dialog h2 {
-  font-size: 20px;
+  font-size: 18px;
   font-weight: 600;
-  line-height: 28px;
+  line-height: 26px;
+  letter-spacing: -0.01em;
 }
 
 #shortcuts h2,
@@ -133,8 +206,16 @@ dialog h2 {
 #licenses h2,
 legend {
   padding: 0;
-  font-size: 14px;
+  color: var(--text-2);
+  font-size: 13px;
   font-weight: 600;
+  line-height: 18px;
+  letter-spacing: 0.03em;
+}
+
+#deck h3 {
+  color: var(--text);
+  letter-spacing: 0;
 }
 
 small {
@@ -152,8 +233,8 @@ small {
 
 .icon {
   flex: none;
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   fill: none;
   stroke: currentcolor;
   stroke-width: 1.5;
@@ -163,8 +244,7 @@ small {
 
 :focus-visible {
   outline: 2px solid var(--focus);
-  outline-offset: 1px;
-  box-shadow: 0 0 0 1px var(--focus-inner);
+  outline-offset: 2px;
 }
 
 /* Controls */
@@ -173,16 +253,18 @@ button,
 select,
 input:not([type]),
 textarea {
-  min-height: 32px;
+  min-height: 34px;
   margin: 0;
-  border: 1px solid var(--control-side);
-  border-top-color: var(--control-top);
-  border-bottom-color: var(--control-bottom);
-  border-radius: 4px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-sm);
   background: var(--control);
   color: inherit;
   font: inherit;
-  transition: background-color 83ms;
+  transition:
+    background-color var(--dur) var(--ease),
+    border-color var(--dur) var(--ease),
+    color var(--dur) var(--ease),
+    opacity var(--dur) var(--ease);
 }
 
 button {
@@ -190,7 +272,8 @@ button {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  padding: 4px 12px;
+  padding: 5px 14px;
+  cursor: pointer;
 
   & .icon {
     width: 16px;
@@ -202,48 +285,48 @@ button {
   }
 
   &:active:enabled {
-    border-color: var(--control-side);
     background: var(--control-pressed);
-    color: var(--text-2);
   }
 
   &:disabled {
-    border-color: var(--control-side);
     color: var(--text-disabled);
+    cursor: default;
+    opacity: 0.65;
   }
 
   &.primary {
-    border-color: rgb(255 255 255 / 8%);
-    border-bottom-color: var(--accent-bottom);
+    border-color: transparent;
     background: var(--accent);
     color: var(--on-accent);
+    font-weight: 500;
 
     &:hover:enabled {
       background: var(--accent-hover);
     }
 
     &:active:enabled {
-      border-bottom-color: transparent;
       background: var(--accent-pressed);
-      color: var(--on-accent);
     }
 
     &:disabled {
-      border-color: transparent;
       background: var(--accent-disabled);
       color: var(--on-accent-disabled);
+      opacity: 1;
     }
   }
 
-  /* A button that shows only its icon until the pointer is on it. */
   &.quiet {
     width: 32px;
+    min-height: 32px;
     padding: 0;
     border-color: transparent;
+    border-radius: var(--radius-sm);
     background: transparent;
+    color: var(--text-2);
 
     &:hover:enabled {
       background: var(--subtle-hover);
+      color: var(--text);
     }
 
     &:active:enabled {
@@ -261,8 +344,9 @@ button {
     appearance: none;
     width: 100%;
     min-width: 0;
-    padding: 4px 32px 4px 11px;
+    padding: 4px 32px 4px 12px;
     text-overflow: ellipsis;
+    cursor: pointer;
 
     &:hover {
       background: var(--control-hover);
@@ -272,9 +356,9 @@ button {
   & .chevron {
     grid-area: 1 / 1;
     justify-self: end;
-    width: 12px;
-    height: 12px;
-    margin-right: 11px;
+    width: 13px;
+    height: 13px;
+    margin-right: 10px;
     color: var(--text-2);
     pointer-events: none;
   }
@@ -289,19 +373,18 @@ option {
 input:not([type]),
 textarea {
   width: 100%;
-  padding: 4px 10px;
-  border-bottom-color: var(--strong);
+  padding: 5px 12px;
 
   &:focus {
-    border-bottom-color: var(--accent);
+    border-color: var(--accent);
     outline: none;
     background: var(--input-active);
-    box-shadow: inset 0 -1px 0 var(--accent);
+    box-shadow: 0 0 0 2px var(--accent-soft);
   }
 }
 
 textarea {
-  padding-block: 5px;
+  padding-block: 7px;
   resize: none;
   scrollbar-color: var(--scrollbar) transparent;
   scrollbar-width: thin;
@@ -311,38 +394,38 @@ input[type='range'] {
   appearance: none;
   height: 32px;
   margin: 0;
-  border-radius: 4px;
+  border-radius: var(--radius-pill);
   background: transparent;
+  cursor: pointer;
 
   &::-webkit-slider-runnable-track {
     height: 4px;
-    border-radius: 2px;
+    border-radius: var(--radius-pill);
     background: linear-gradient(
       to right,
-      var(--accent) calc(10px + (100% - 20px) * var(--fill, 0.5)),
-      var(--strong) 0
+      var(--accent) calc(8px + (100% - 16px) * var(--fill, 0.5)),
+      var(--switch-off) 0
     );
   }
 
-  /* The ring is the border, so the dot inside grows as the ring thins. */
   &::-webkit-slider-thumb {
     appearance: none;
-    width: 20px;
-    height: 20px;
-    margin-top: -8px;
-    border: 4px solid var(--thumb);
+    width: 16px;
+    height: 16px;
+    margin-top: -6px;
+    border: 2px solid var(--thumb);
     border-radius: 50%;
     background: var(--accent);
-    box-shadow: 0 0 0 1px var(--control-bottom);
-    transition: border-width 83ms;
+    box-shadow: 0 1px 4px rgb(0 0 0 / 28%);
+    transition: transform var(--dur) var(--ease);
   }
 
   &:hover::-webkit-slider-thumb {
-    border-width: 3px;
+    transform: scale(1.12);
   }
 
   &:active::-webkit-slider-thumb {
-    border-width: 5px;
+    transform: scale(1.04);
   }
 }
 
@@ -350,129 +433,148 @@ input[role='switch'] {
   appearance: none;
   position: relative;
   flex: none;
-  width: 40px;
-  height: 20px;
+  width: 38px;
+  height: 22px;
   margin: 0;
-  border: 1px solid var(--strong);
-  border-radius: 10px;
+  border: 0;
+  border-radius: var(--radius-pill);
   background: var(--switch-off);
-  transition: background-color 83ms;
+  cursor: pointer;
+  transition: background-color var(--dur) var(--ease);
 
   &::before {
     position: absolute;
     top: 3px;
     left: 3px;
-    width: 12px;
-    height: 12px;
-    border-radius: 7px;
-    background: var(--text-2);
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: var(--switch-thumb);
+    box-shadow: 0 1px 2px rgb(0 0 0 / 20%);
     content: '';
     transition:
-      top 167ms,
-      left 167ms,
-      width 167ms,
-      height 167ms;
-  }
-
-  &:hover::before {
-    top: 2px;
-    left: 2px;
-    width: 14px;
-    height: 14px;
-  }
-
-  &:active::before {
-    width: 17px;
+      transform var(--dur) var(--ease),
+      background-color var(--dur) var(--ease);
   }
 
   &:checked {
-    border-color: var(--accent);
     background: var(--accent);
 
     &::before {
-      left: 23px;
+      transform: translateX(16px);
       background: var(--on-accent);
     }
 
     &:hover {
       background: var(--accent-hover);
-
-      &::before {
-        left: 22px;
-      }
     }
+  }
 
-    &:active::before {
-      left: 19px;
-    }
+  &:disabled {
+    cursor: default;
+    opacity: 0.45;
   }
 }
 
 input[type='radio'] {
   appearance: none;
   flex: none;
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   margin: 0;
-  border: 1px solid var(--strong);
+  border: 1.5px solid var(--strong);
   border-radius: 50%;
-  background: var(--switch-off);
-  transition: border-width 83ms;
+  background: transparent;
+  cursor: pointer;
+  transition:
+    border-color var(--dur) var(--ease),
+    border-width var(--dur) var(--ease),
+    background-color var(--dur) var(--ease);
 
   &:hover:enabled {
-    background: var(--subtle-hover);
+    border-color: var(--accent);
   }
 
-  /* The ring is the border, which leaves a dot inside. */
   &:checked {
     border: 5px solid var(--accent);
     background: var(--on-accent);
   }
 }
 
-/* The tabs */
+/* Left rail */
+
+#rail {
+  grid-area: rail;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px 10px 16px;
+  border-right: 1px solid var(--divider);
+}
+
+#brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 2px 10px;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+
+  & .icon {
+    width: 20px;
+    height: 20px;
+    color: var(--accent);
+  }
+}
 
 #tabs {
-  grid-area: tabs;
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 12px 4px;
 
-  /* As the items of Windows Settings, not as buttons. */
   & button {
     position: relative;
     justify-content: flex-start;
-    gap: 12px;
-    min-height: 36px;
+    gap: 11px;
+    min-height: 38px;
+    padding: 6px 12px;
     border-color: transparent;
+    border-radius: var(--radius-sm);
     background: transparent;
-    color: var(--text);
+    color: var(--text-2);
+    font-weight: 500;
 
     & .icon {
-      width: 18px;
-      height: 18px;
+      width: 17px;
+      height: 17px;
     }
 
-    &:hover,
-    &[aria-selected='true'] {
+    &:hover {
       background: var(--subtle-hover);
+      color: var(--text);
     }
 
-    &:active,
-    &[aria-selected='true']:hover {
-      background: var(--subtle-pressed);
-    }
+    &[aria-selected='true'] {
+      background: var(--accent-soft);
+      color: var(--text);
 
-    /* The short bar that marks the selected one. */
-    &[aria-selected='true']::before {
-      position: absolute;
-      left: 0;
-      width: 3px;
-      height: 16px;
-      border-radius: 2px;
-      background: var(--accent);
-      content: '';
+      & .icon {
+        color: var(--accent);
+      }
+
+      &::before {
+        position: absolute;
+        left: 0;
+        top: 50%;
+        width: 3px;
+        height: 16px;
+        border-radius: var(--radius-pill);
+        background: var(--accent);
+        transform: translateY(-50%);
+        content: '';
+      }
     }
   }
 }
@@ -483,18 +585,42 @@ input[type='radio'] {
   grid-area: connection;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  margin: 12px 12px 12px 0;
+  gap: 12px;
+  margin: 14px 14px 14px 0;
   overflow-y: auto;
   padding: 20px;
   border: 1px solid var(--stroke);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: var(--card);
   scrollbar-color: var(--scrollbar) transparent;
   scrollbar-width: thin;
 
   & > * {
     flex: none;
+  }
+
+  &.connected {
+    & #status-row {
+      order: -2;
+    }
+
+    & #rtt {
+      order: -1;
+    }
+
+    & #code {
+      min-height: 196px;
+      opacity: 0.78;
+      transition: opacity var(--dur) var(--ease);
+
+      &:hover {
+        opacity: 1;
+      }
+    }
+
+    & #qr {
+      width: 176px;
+    }
   }
 }
 
@@ -504,12 +630,13 @@ input[type='radio'] {
   place-items: center;
 }
 
-/* 49 modules with the quiet zone: 5px each, so every one is as wide. */
 #qr {
-  width: 245px;
-  border-radius: 4px;
-  background: #fff;
-  outline: 1px solid var(--divider);
+  width: 225px;
+  padding: 10px;
+  border-radius: var(--radius-md);
+  background: var(--qr-ground);
+  box-shadow: 0 2px 10px rgb(0 0 0 / 8%);
+  transition: width var(--dur) var(--ease);
 }
 
 #problem {
@@ -521,7 +648,7 @@ input[type='radio'] {
   gap: 8px;
   padding: 16px;
   border: 1px solid var(--stroke);
-  border-radius: 4px;
+  border-radius: var(--radius-md);
   background: var(--error-ground);
   overflow-wrap: anywhere;
 
@@ -539,22 +666,25 @@ input[type='radio'] {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-top: 4px;
+}
 
-  & button {
-    flex: none;
-  }
+#pause {
+  min-height: 30px;
+  padding: 4px 12px;
+  border-radius: var(--radius-pill);
+  font-size: 13px;
+  flex: none;
 }
 
 #status {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
 
   &::before {
     flex: none;
-    width: 10px;
-    height: 10px;
+    width: 9px;
+    height: 9px;
     border: 2px solid var(--strong);
     border-radius: 50%;
     content: '';
@@ -570,56 +700,66 @@ input[type='radio'] {
     background: var(--error);
   }
 
-  /* The two bars of a pause, so that colour is not all that tells. */
   &.paused::before {
     border: 0;
     border-radius: 0;
     background: linear-gradient(
       to right,
-      var(--warning) 3.5px,
-      transparent 0 6.5px,
+      var(--warning) 3px,
+      transparent 0 6px,
       var(--warning) 0
     );
   }
 }
 
 #hint {
-  margin-top: -8px;
+  margin-top: -6px;
   color: var(--text-2);
+  font-size: 12px;
+  line-height: 18px;
   white-space: pre-line;
-}
 
-#hint:empty {
-  display: none;
+  &:empty {
+    display: none;
+  }
 }
 
 #rtt {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  padding: 8px 0;
-  border-block: 1px solid var(--divider);
+  gap: 8px;
   font-variant-numeric: tabular-nums;
+
+  & > div {
+    padding: 10px 12px;
+    border: 1px solid var(--stroke);
+    border-radius: var(--radius-sm);
+    background: var(--card-subtle);
+  }
 
   & dt {
     color: var(--text-2);
-    font-size: 12px;
-    line-height: 16px;
+    font-size: 11px;
+    line-height: 15px;
+    letter-spacing: 0.03em;
   }
 
   & dd {
-    font-size: 20px;
+    margin-top: 2px;
+    font-size: 18px;
     font-weight: 600;
-    line-height: 28px;
+    line-height: 24px;
   }
 
-  /* The receive rate, on one line under the two delays. */
   & .wide {
     grid-column: 1 / -1;
     display: flex;
     justify-content: space-between;
     align-items: baseline;
+    padding: 8px 12px;
 
     & dd {
+      margin-top: 0;
       font-size: 14px;
       line-height: 20px;
     }
@@ -628,12 +768,15 @@ input[type='radio'] {
 
 .field {
   display: grid;
-  gap: 4px;
+  gap: 6px;
 }
 
 #controls {
   display: grid;
   gap: 10px;
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--divider);
 }
 
 .field .head {
@@ -642,23 +785,22 @@ input[type='radio'] {
   justify-content: space-between;
   gap: 8px;
   white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-2);
 }
 
-/*
- * A link until a phone has been kept waiting, then a filled button. Beside a
- * label, to take no line.
- */
 #diagnose {
   min-height: 24px;
   margin-block: -2px;
-  padding: 0 6px;
+  padding: 0 8px;
   border-color: transparent;
+  border-radius: var(--radius-pill);
   background: transparent;
   color: var(--accent);
   font-size: 12px;
 
   &:hover {
-    background: var(--subtle-hover);
+    background: var(--accent-soft);
   }
 
   &:active {
@@ -689,33 +831,30 @@ input[type='radio'] {
   white-space: nowrap;
 }
 
-/* Settings */
+/* Notices & Main */
 
-/*
- * A gap between the scrollbar and the pane. The notices reserve the room the
- * scrollbar takes too, so that they line up with the cards.
- */
 #notices,
 main {
-  margin-right: 8px;
-  padding-inline: 24px 16px;
+  margin-right: 6px;
+  padding-inline: 28px 18px;
   scrollbar-gutter: stable;
   scrollbar-width: thin;
 }
 
-/* Outside the scrolling part: a failed save must not be missed. */
 #notices {
   grid-area: notices;
   overflow: hidden;
 
   & p {
     display: flex;
-    gap: 12px;
+    align-items: flex-start;
+    gap: 10px;
     max-width: 720px;
-    margin: 12px auto 0;
+    margin: 14px auto 0;
     padding: 12px 16px;
     border: 1px solid var(--stroke);
-    border-radius: 4px;
+    border-radius: var(--radius-md);
+    font-size: 13px;
     overflow-wrap: anywhere;
   }
 
@@ -739,7 +878,7 @@ main {
 main {
   grid-area: main;
   overflow-y: auto;
-  padding-block: 12px 32px;
+  padding-block: 20px 36px;
   scrollbar-color: var(--scrollbar) transparent;
 
   & > * {
@@ -750,161 +889,386 @@ main {
 
 fieldset {
   display: grid;
-  gap: 2px;
+  gap: 10px;
   min-width: 0;
-  margin: 0;
+  margin: 22px 0 0;
   padding: 0;
   border: 0;
 }
 
-/* A legend ignores its own top margin, so the space goes above the group. */
-fieldset {
-  margin-top: 16px;
-}
-
 fieldset + fieldset {
-  margin-top: 24px;
+  margin-top: 28px;
 }
 
 legend {
-  margin-bottom: 8px;
+  margin-bottom: 10px;
 }
 
 #shortcuts h2,
 #deck h2 {
-  margin-block: 24px 8px;
+  margin-block: 28px 10px;
+}
+
+/* Inset grouped cards */
+
+.group {
+  border: 1px solid var(--stroke);
+  border-radius: var(--radius-md);
+  background: var(--card);
+
+  & > :not([hidden]) ~ :not([hidden]) {
+    border-top: 1px solid var(--divider);
+  }
 }
 
 .card {
   display: flex;
   align-items: center;
-  gap: 16px;
-  min-height: 60px;
-  padding: 8px 16px;
+  gap: 14px;
+  min-height: 52px;
+  padding: 10px 16px;
+  background: transparent;
+
+  & > .icon {
+    color: var(--text-2);
+  }
+}
+
+.card.standalone {
   border: 1px solid var(--stroke);
-  border-radius: 4px;
+  border-radius: var(--radius-md);
   background: var(--card);
+}
+
+.card.muted {
+  opacity: 0.48;
+  transition: opacity var(--dur) var(--ease);
 }
 
 .text {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
 
-  /* A name that says where its two words part breaks only there. */
+  &:has(> small) {
+    display: block;
+  }
+
   &:has(> wbr) {
     word-break: keep-all;
   }
+
+  & label {
+    cursor: pointer;
+  }
 }
 
-/* A choice that belongs to the one above, set in under its name. */
-.card.sub {
-  margin-left: 36px;
+/* 4-tile mode switcher */
+
+#mode-group {
+  container-type: inline-size;
 }
 
-/* Columns that do not depend on the name, so the tracks line up. */
+.mode-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@container (max-width: 460px) {
+  .mode-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.mode-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 86px;
+  padding: 14px 10px 12px;
+  border: 1px solid var(--stroke);
+  border-radius: var(--radius-md);
+  background: var(--card);
+  color: var(--text-2);
+  text-align: center;
+  cursor: pointer;
+  transition:
+    background-color var(--dur) var(--ease),
+    border-color var(--dur) var(--ease),
+    color var(--dur) var(--ease);
+
+  & input[type='radio'] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  & .icon {
+    width: 22px;
+    height: 22px;
+    transition: color var(--dur) var(--ease);
+  }
+
+  & .mode-name {
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 18px;
+  }
+
+  & .badge {
+    position: absolute;
+    top: 7px;
+    right: 7px;
+    padding: 1px 6px;
+    border-radius: var(--radius-xs);
+    background: var(--subtle-hover);
+    color: var(--text-2);
+    font-size: 10px;
+    font-weight: 500;
+    line-height: 14px;
+    letter-spacing: 0.02em;
+  }
+
+  &:hover {
+    border-color: var(--control-border);
+    color: var(--text);
+  }
+
+  &:has(input:checked) {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--text);
+
+    & .icon {
+      color: var(--accent);
+    }
+
+    & .badge {
+      border: 1px solid var(--stroke);
+      background: var(--card);
+      color: var(--text);
+    }
+  }
+
+  &:has(input:focus-visible) {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+
+  &:has(input:disabled) {
+    opacity: 0.45;
+    cursor: default;
+  }
+}
+
+.mode-panel:not(.group) {
+  display: grid;
+  gap: 10px;
+}
+
+.card.radio-row {
+  cursor: pointer;
+
+  &:has(input:disabled) {
+    color: var(--text-disabled);
+    cursor: default;
+
+    & input {
+      opacity: 0.45;
+    }
+  }
+}
+
+/* Tooltips */
+
+.tip-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.tip {
+  width: 18px;
+  min-height: 18px;
+  padding: 0;
+  border: 1px solid var(--control-border);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+
+  &:hover,
+  &:focus-visible {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+}
+
+.tip-pop {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 8px);
+  z-index: 20;
+  width: max-content;
+  max-width: 240px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--tooltip-bg);
+  color: var(--tooltip-text);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 17px;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 28%);
+  pointer-events: none;
+  opacity: 0;
+  transform: translate(-50%, 4px);
+  transition:
+    opacity var(--dur) var(--ease),
+    transform var(--dur) var(--ease);
+}
+
+.tip-wrap:hover .tip-pop,
+.tip-wrap:focus-within .tip-pop {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+/* Sliders & selects */
+
 .card.slider {
   display: grid;
-  grid-template-columns: 20px minmax(8em, 1fr) minmax(96px, 200px) 40px;
+  grid-template-columns: 18px minmax(8em, 1fr) minmax(96px, 200px) 52px;
+  align-items: center;
 
   & input {
     width: 100%;
   }
 
   & output {
+    padding: 2px 7px;
+    border-radius: var(--radius-xs);
+    background: var(--card-subtle);
+    border: 1px solid var(--stroke);
+    color: var(--text-2);
+    font-size: 12px;
+    font-weight: 500;
     font-variant-numeric: tabular-nums;
-    text-align: right;
+    text-align: center;
   }
 }
 
 .choice .combo {
   flex: none;
-  width: 160px;
+  width: 168px;
 }
 
-/* Wide enough for the name of an action and its keys. */
 .choice.gesture .combo {
-  width: 270px;
-}
-
-/* オン or オフ, to the left of its switch as in Windows. */
-.state {
-  order: 1;
-  min-width: 28px;
-  margin-right: -4px;
-  text-align: right;
-
-  &::before {
-    content: 'オフ';
-  }
+  width: 260px;
 }
 
 .toggle {
-  & input {
-    order: 2;
-  }
+  cursor: pointer;
 
-  & input:checked + .state::before {
-    content: 'オン';
-  }
-}
-
-.toggle:has(input:disabled),
-.card:has(input[type='radio']:disabled) {
-  color: var(--text-disabled);
-
-  & small {
-    color: inherit;
-  }
-
-  & input {
-    opacity: 0.5;
+  &:has(input:disabled) {
+    color: var(--text-disabled);
+    cursor: default;
   }
 }
 
-/* The sub-monitor: what it shows, and the driver that widening needs. */
-#monitor,
-#monitor [role='radiogroup'] {
-  display: grid;
-  gap: 2px;
-}
+/* Sub-monitor driver setup */
 
 #driver button {
   flex: none;
 }
 
-/* Over `.card`, which lays its parts out in a row. */
 #driver-setup {
   display: grid;
-  justify-items: start;
-  gap: 8px;
-  padding-block: 12px 16px;
+  gap: 10px;
+  padding-block: 14px;
+}
+
+.driver-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+
+  & p {
+    flex: 1;
+    min-width: 180px;
+    font-size: 13px;
+  }
+}
+
+.driver-details {
+  font-size: 12px;
+  color: var(--text-2);
+
+  & summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--accent);
+    font-weight: 500;
+    cursor: pointer;
+    list-style: none;
+
+    &::before {
+      content: '▸';
+      display: inline-block;
+      transition: transform var(--dur) var(--ease);
+    }
+  }
+
+  &[open] summary::before {
+    transform: rotate(90deg);
+  }
 
   & ul {
     display: grid;
-    gap: 4px;
-    margin: 0;
-    padding-left: 20px;
+    gap: 5px;
+    margin: 10px 0 0;
+    padding-left: 18px;
+    line-height: 18px;
   }
 }
 
 #driver-note {
   min-height: 0;
   padding-block: 12px;
+  font-size: 13px;
   white-space: pre-line;
 }
 
 #screen-problem {
   margin: 0;
-  padding: 8px 16px;
-  border-radius: 4px;
+  padding: 10px 14px;
+  border: 1px solid var(--stroke);
+  border-radius: var(--radius-md);
   background: var(--warning-ground);
+  font-size: 13px;
 }
+
+/* Shortcuts */
 
 #shortcut-list {
   margin-block: 0;
   padding: 0;
   border: 1px solid var(--stroke);
-  border-radius: 4px;
+  border-radius: var(--radius-md);
   background: var(--card);
   list-style: none;
 
@@ -917,8 +1281,22 @@ legend {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
     align-items: center;
     gap: 12px;
-    min-height: 48px;
-    padding: 6px 8px 6px 16px;
+    min-height: 50px;
+    padding: 7px 10px 7px 16px;
+    transition: background-color var(--dur) var(--ease);
+
+    &:hover {
+      background: var(--subtle-hover);
+    }
+
+    & .quiet {
+      opacity: 0.55;
+    }
+
+    &:hover .quiet,
+    &:focus-within .quiet {
+      opacity: 1;
+    }
   }
 
   & li + li {
@@ -947,35 +1325,35 @@ legend {
 }
 
 kbd {
-  min-width: 26px;
-  padding: 1px 7px;
-  border: 1px solid var(--control-side);
-  border-bottom: 2px solid var(--control-bottom);
-  border-radius: 4px;
-  background: var(--control);
+  min-width: 24px;
+  padding: 2px 7px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-xs);
+  background: var(--card-subtle);
+  color: var(--text);
   font-family: inherit;
   font-size: 12px;
-  line-height: 18px;
+  font-weight: 500;
+  line-height: 17px;
   text-align: center;
 }
 
 #shortcuts .actions {
   display: flex;
   gap: 8px;
-  margin-top: 8px;
+  margin-top: 10px;
 }
 
-/* An image of the user's on a button, small. */
+/* Images */
+
 .thumb {
   flex: none;
   width: 24px;
   height: 24px;
   object-fit: contain;
-  /* An edge, or a white one is lost on the light window and a black one on the dark. */
-  filter: drop-shadow(0 0 1px #ccc) drop-shadow(0 0 1px #888);
+  filter: drop-shadow(0 0 1px rgb(255 255 255 / 45%)) drop-shadow(0 0 0.5px rgb(0 0 0 / 35%));
 }
 
-/* The image as it is, and the buttons that change it. */
 .image-field {
   display: flex;
   flex-wrap: wrap;
@@ -983,7 +1361,6 @@ kbd {
   gap: 8px;
 }
 
-/* Framed like a free slot while there is none. */
 .image-preview {
   display: grid;
   flex: none;
@@ -991,11 +1368,11 @@ kbd {
   height: 40px;
   place-items: center;
   border: 1px dashed var(--strong);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   color: var(--text-2);
 
   &:has(img) {
-    border: 1px solid var(--divider);
+    border: 1px solid var(--stroke);
   }
 
   & .thumb {
@@ -1007,8 +1384,8 @@ kbd {
 .image-error {
   flex-basis: 100%;
   color: var(--error);
+  font-size: 12px;
 
-  /* Still there to be heard, and takes no line. */
   &:empty {
     position: absolute;
   }
@@ -1016,7 +1393,7 @@ kbd {
 
 .card.background-card {
   flex-wrap: wrap;
-  gap: 8px 16px;
+  gap: 8px 14px;
 
   & .text {
     min-width: 3em;
@@ -1031,7 +1408,7 @@ kbd {
     width: 100%;
     height: 100%;
     object-fit: cover;
-    border-radius: 3px;
+    border-radius: 7px;
     filter: none;
   }
 
@@ -1040,100 +1417,170 @@ kbd {
   }
 }
 
-/* The left-hand device: one layout at a time, lying as on the phone. */
+/* Left-hand device real-device preview */
+
 #deck-tabs {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 4px;
-  margin-bottom: 4px;
+  margin-bottom: 12px;
+  padding: 4px;
+  border: 1px solid var(--stroke);
+  border-radius: var(--radius-md);
+  background: var(--card-subtle);
 
   & button {
     position: relative;
+    min-height: 34px;
+    padding: 5px 10px;
     border-color: transparent;
+    border-radius: var(--radius-sm);
     background: transparent;
+    color: var(--text-2);
+    font-size: 13px;
+    font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 
-    &:hover,
-    &[aria-selected='true'] {
+    &:hover {
+      color: var(--text);
       background: var(--subtle-hover);
     }
 
-    /* The short bar that marks the selected one, under it here. */
-    &[aria-selected='true']::before {
-      position: absolute;
-      bottom: 0;
-      width: 16px;
-      height: 3px;
-      border-radius: 2px;
-      background: var(--accent);
-      content: '';
+    &[aria-selected='true'] {
+      border-color: var(--stroke);
+      background: var(--card);
+      color: var(--text);
+      box-shadow: 0 1px 3px rgb(0 0 0 / 12%);
+
+      &::before {
+        flex: none;
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--success);
+        content: '';
+      }
     }
   }
-}
-
-#deck-shown {
-  margin-bottom: 8px;
 }
 
 #deck-panel {
   display: grid;
-  gap: 8px;
+  gap: 12px;
+}
 
-  /* The name takes what the button leaves. */
-  & > .card:first-child {
-    gap: 12px;
+.deck-name-row {
+  gap: 12px;
 
-    & label,
-    & button {
-      flex: none;
-    }
+  & label,
+  & button {
+    flex: none;
+  }
 
-    & input {
-      flex: 1;
-      min-width: 0;
-    }
+  & input {
+    flex: 1;
+    min-width: 0;
   }
 }
 
-/* The dial beside three columns, as on the phone. */
 #deck-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 3fr);
-  gap: 4px;
+  grid-template-columns: minmax(112px, 1fr) minmax(0, 2.7fr);
+  align-items: center;
+  gap: 16px;
+  padding: 16px;
+  border: 1px solid var(--stroke);
+  border-radius: var(--radius-md);
+  background: var(--card-subtle);
 
   & button {
     flex-direction: column;
     gap: 4px;
     min-width: 0;
-    padding: 6px 4px;
+    padding: 6px;
     overflow-wrap: anywhere;
     text-align: center;
   }
 
   & .name {
     font-weight: 600;
+    font-size: 12px;
   }
 }
 
-#deck-dial-button[aria-expanded='true'] {
-  border-color: var(--accent);
+#deck-dial-button {
+  position: relative;
+  width: min(100%, 168px);
+  aspect-ratio: 1;
+  justify-self: center;
+  gap: 2px;
+  padding: 14% 16%;
+  border: 1px solid var(--control-border);
+  border-radius: 50%;
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--stroke);
+  overflow: hidden;
+
+  &::before {
+    content: '';
+    position: absolute;
+    inset: 5px;
+    border-radius: 50%;
+    background: repeating-conic-gradient(
+      from -1deg,
+      var(--strong) 0 2deg,
+      transparent 2deg 15deg
+    );
+    -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 5px), #000 calc(100% - 4px));
+    mask: radial-gradient(farthest-side, transparent calc(100% - 5px), #000 calc(100% - 4px));
+    pointer-events: none;
+    opacity: 0.45;
+  }
+
+  &::after {
+    content: '';
+    position: absolute;
+    inset: 14px;
+    border: 1px solid var(--divider);
+    border-radius: 50%;
+    pointer-events: none;
+  }
+
+  & small {
+    max-width: 100%;
+    overflow: hidden;
+    font-size: 10.5px;
+    line-height: 13px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &[aria-expanded='true'] {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
 }
 
 #deck-slots {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   grid-auto-rows: minmax(72px, auto);
-  gap: 4px;
+  gap: 8px;
 
   & button {
     position: relative;
-    /* Or a finger on a touch screen would scroll instead of dragging. */
+    border-radius: var(--radius-sm);
+    background: var(--card);
     touch-action: none;
+    cursor: grab;
+
+    &:active {
+      cursor: grabbing;
+    }
   }
 
-  /*
-   * The image of an app, as large as the slot allows. Taken out of the flow, or
-   * its own size would make the row grow.
-   */
   & .face {
     position: absolute;
     inset: 8px;
@@ -1142,18 +1589,25 @@ kbd {
     object-fit: contain;
   }
 
-  /* So that the pointer finds the slot, not what is drawn in it. */
   & button > * {
     pointer-events: none;
   }
 
   & .free {
-    border: 1px dashed var(--strong);
-    color: var(--text-2);
+    border: 1px dashed var(--divider);
+    background: transparent;
+    color: var(--text-disabled);
+    cursor: pointer;
+
+    &:hover {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
   }
 
   & .dragged {
-    opacity: 0.5;
+    opacity: 0.45;
   }
 
   & .over {
@@ -1162,7 +1616,6 @@ kbd {
   }
 }
 
-/* One line of the text a button pastes, cut where the slot ends. */
 .first-line {
   max-width: 100%;
   overflow: hidden;
@@ -1178,20 +1631,17 @@ kbd {
   max-width: 100%;
 
   & kbd {
-    min-width: 22px;
-    padding-inline: 4px;
+    min-width: 20px;
+    padding: 1px 4px;
+    font-size: 11px;
   }
 }
 
 #deck-dial {
   display: grid;
   justify-items: start;
-  gap: 8px;
-  padding-block: 12px;
-
-  & h3 {
-    margin: 0;
-  }
+  gap: 10px;
+  padding-block: 14px;
 }
 
 #deck-dial-center {
@@ -1207,13 +1657,12 @@ kbd {
   padding: 0;
   list-style: none;
 
-  /* The name, the kind and the arrows; the keys of turning under them. */
   & li {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 132px auto;
+    grid-template-columns: minmax(0, 1fr) 136px auto;
     align-items: center;
     gap: 8px;
-    padding-block: 8px;
+    padding-block: 10px;
   }
 
   & li + li {
@@ -1242,17 +1691,16 @@ kbd {
 
 /* Starting without a mouse */
 
-/* Focused by script, when the offer it held is answered. */
 main:focus {
   outline: none;
   box-shadow: none;
 }
 
 .banner {
-  margin-bottom: 16px;
-  padding: 12px 16px;
+  margin-bottom: 18px;
+  padding: 14px 16px;
   border: 1px solid var(--stroke);
-  border-radius: 4px;
+  border-radius: var(--radius-md);
   background: var(--card);
 
   & h2 {
@@ -1260,20 +1708,30 @@ main:focus {
     font-weight: 600;
   }
 
+  & p {
+    font-size: 13px;
+    color: var(--text-2);
+  }
+
   &.warning {
     display: flex;
+    align-items: flex-start;
     gap: 12px;
     background: var(--warning-ground);
 
     & .icon {
       color: var(--warning);
     }
+
+    & p {
+      color: var(--text);
+    }
   }
 }
 
 #offer {
   display: grid;
-  gap: 8px;
+  gap: 10px;
   border-color: var(--accent);
 
   & .ticks {
@@ -1287,11 +1745,12 @@ main:focus {
     align-items: center;
     gap: 8px;
     min-height: 28px;
+    font-size: 13px;
   }
 
   & input {
-    width: 18px;
-    height: 18px;
+    width: 17px;
+    height: 17px;
     margin: 0;
     accent-color: var(--accent);
   }
@@ -1302,7 +1761,7 @@ main:focus {
     gap: 8px;
 
     & button {
-      min-width: 120px;
+      min-width: 116px;
     }
   }
 }
@@ -1311,32 +1770,92 @@ main:focus {
   flex: none;
 }
 
-/* Licences */
+/* Appearance theme selector */
 
-/* As far under the title as the first group of the other tabs. */
-#licenses h2 {
-  margin-block: 16px 8px;
+.theme-card {
+  flex-wrap: wrap;
+  gap: 10px 14px;
 }
 
-/* Over `.card`, which lays its parts out in a row. */
+.segmented {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--stroke);
+  border-radius: var(--radius-sm);
+  background: var(--card-subtle);
+
+  & label {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    padding: 5px 11px;
+    border-radius: var(--radius-xs);
+    color: var(--text-2);
+    font-size: 12.5px;
+    font-weight: 500;
+    line-height: 16px;
+    cursor: pointer;
+    transition:
+      background-color var(--dur) var(--ease),
+      color var(--dur) var(--ease),
+      box-shadow var(--dur) var(--ease);
+  }
+
+  & label:hover {
+    color: var(--text);
+  }
+
+  & input[type='radio'] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  & label:has(input:checked) {
+    background: var(--card);
+    color: var(--text);
+    box-shadow:
+      0 1px 2px var(--shade),
+      inset 0 0 0 1px var(--stroke);
+  }
+
+  & label:has(input:focus-visible) {
+    outline: 2px solid var(--focus);
+    outline-offset: 1px;
+  }
+}
+
+/* Licenses */
+
+#licenses h2 {
+  margin-block: 20px 10px;
+}
+
 #licenses details {
   display: block;
   min-height: 0;
   padding: 0 16px;
+  border: 1px solid var(--stroke);
+  border-radius: var(--radius-md);
+  background: var(--card);
 
   & + details {
-    margin-top: 2px;
+    margin-top: 8px;
   }
 
   & summary {
     padding-block: 14px;
-    cursor: default;
+    font-weight: 500;
+    cursor: pointer;
   }
 }
 
-/* As the licence is written, wrapped where the window is narrower. */
 #licenses pre {
-  margin: 0 0 12px;
+  margin: 0 0 14px;
   color: var(--text-2);
   font: 12px/16px 'Cascadia Mono', Consolas, monospace;
   overflow-wrap: anywhere;
@@ -1347,25 +1866,37 @@ main:focus {
 
 ol {
   display: grid;
-  gap: 8px;
+  gap: 12px;
   margin: 0;
   padding-left: 20px;
 }
 
 /* Dialogs */
 
+@keyframes dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+}
+
 dialog {
-  width: min(420px, calc(100vw - 32px));
+  width: min(440px, calc(100vw - 32px));
   padding: 0;
   overflow: auto;
   border: 1px solid var(--dialog-stroke);
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   background: var(--dialog);
-  box-shadow: 0 32px 64px rgb(0 0 0 / 28%);
+  box-shadow: 0 24px 56px rgb(0 0 0 / 32%);
   color: inherit;
 
+  &[open] {
+    animation: dialog-in var(--dur) var(--ease);
+  }
+
   &::backdrop {
-    background: rgb(0 0 0 / 30%);
+    background: rgb(0 0 0 / 36%);
+    backdrop-filter: blur(4px);
   }
 
   & .content {
@@ -1379,8 +1910,8 @@ dialog {
     grid-auto-columns: 1fr;
     grid-auto-flow: column;
     gap: 8px;
-    padding: 24px;
-    border-top: 1px solid var(--stroke);
+    padding: 16px 24px;
+    border-top: 1px solid var(--divider);
     background: var(--dialog-footer);
   }
 }
@@ -1388,18 +1919,33 @@ dialog {
 #confirm-reset .content,
 #confirm-layout .content,
 #confirm-remove .content {
-  gap: 12px;
+  gap: 10px;
+
+  & p {
+    color: var(--text-2);
+    font-size: 13px;
+  }
 }
 
-/* Wide, so that the steps fit the smallest window. */
 #diagnosis {
-  width: min(560px, calc(100vw - 32px));
+  width: min(540px, calc(100vw - 32px));
+
+  & ol li {
+    & strong {
+      display: block;
+      font-weight: 600;
+      margin-bottom: 2px;
+    }
+
+    & span {
+      display: block;
+      color: var(--text-2);
+      font-size: 13px;
+      line-height: 19px;
+    }
+  }
 }
 
-/*
- * What does not fit scrolls above the buttons, which stay, so that focusing one
- * hides nothing.
- */
 #diagnosis,
 #editor {
   &[open] {
@@ -1420,22 +1966,24 @@ dialog {
 
   & .actions {
     flex: none;
-    padding-block: 16px;
   }
 }
 
 #diagnosis .content > div {
   display: grid;
-  gap: 12px;
+  gap: 14px;
+
+  & > p {
+    color: var(--text-2);
+    font-size: 13px;
+  }
 }
 
-/* One button, at the width each of two has. */
 #diagnosis .actions {
   grid-auto-columns: calc(50% - 4px);
   justify-content: end;
 }
 
-/* The app of a button, and the change of it. */
 .app-field {
   display: flex;
   align-items: center;
@@ -1447,7 +1995,6 @@ dialog {
     overflow-wrap: anywhere;
   }
 
-  /* With no app yet, the button starts where the other controls do. */
   & > #editor-app-name:empty {
     display: none;
   }
@@ -1457,7 +2004,6 @@ dialog {
   }
 }
 
-/* The icon of an app, or the mark for one that cannot be read. */
 .app-icon {
   display: grid;
   flex: none;
@@ -1473,10 +2019,6 @@ dialog {
   }
 }
 
-/*
- * The list of apps. Of one height, so that searching does not move it, with the
- * search field over what scrolls and the buttons under it.
- */
 #app-picker {
   height: min(560px, calc(100vh - 32px));
 
@@ -1488,7 +2030,7 @@ dialog {
   & .head {
     display: grid;
     gap: 12px;
-    padding: 20px 24px 12px;
+    padding: 20px 24px 14px;
     border-bottom: 1px solid var(--divider);
   }
 
@@ -1497,23 +2039,17 @@ dialog {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: 4px 16px;
+    padding: 6px 16px;
     scroll-padding-block: 4px;
     scrollbar-color: var(--scrollbar) transparent;
     scrollbar-width: thin;
-  }
-
-  & .actions {
-    padding-block: 16px;
   }
 }
 
 #app-status,
 #app-error {
-  /* The room below keeps the words off a row that the list has cut in half. */
   padding: 12px 24px 8px;
 
-  /* Still there to be heard, and takes no room. */
   &:empty {
     position: absolute;
     padding: 0;
@@ -1529,14 +2065,14 @@ dialog {
   padding: 0;
   list-style: none;
 
-  /* As the items of a list, not as buttons. */
   & button {
     justify-content: flex-start;
     gap: 12px;
     width: 100%;
     min-height: 44px;
-    padding: 6px 8px;
+    padding: 6px 10px;
     border-color: transparent;
+    border-radius: var(--radius-sm);
     background: transparent;
     text-align: left;
 
@@ -1553,7 +2089,6 @@ dialog {
       overflow-wrap: anywhere;
     }
 
-    /* Over the size of the icons of other buttons. */
     & .icon {
       width: 20px;
       height: 20px;
@@ -1561,27 +2096,19 @@ dialog {
   }
 }
 
-/* The parts of the dialog that come and go together. */
 .part {
   display: grid;
   gap: 16px;
 }
 
-/* The note belongs to the field above it. */
 #editor-text-part {
-  gap: 4px;
+  gap: 6px;
 }
 
-/* Lower in a low window, or the note under it would be out of sight. */
 #editor-text {
   height: clamp(72px, 100vh - 390px, 112px);
 }
 
-/*
- * A shadow at an edge while there is more beyond it: in a low window the last
- * field in sight can look like the last one. The plain layers move with the
- * content and cover the shadows at its two ends.
- */
 #editor .content {
   padding-block: 16px;
   background:
@@ -1591,7 +2118,6 @@ dialog {
     linear-gradient(transparent, var(--shade)) bottom / 100% 12px no-repeat scroll;
 }
 
-/* Kept open so the dialog does not move when a hint appears. */
 #record-hint {
   min-height: 16px;
   margin-bottom: -8px;
@@ -1602,12 +2128,11 @@ dialog {
 
   &.recording {
     border-color: var(--accent);
-    box-shadow: inset 0 0 0 1px var(--accent);
+    background: var(--accent-soft);
     color: var(--accent);
   }
 }
 
-/* Typed or held, or join direction, side by side. */
 .choices {
   display: flex;
   flex-wrap: wrap;
@@ -1618,40 +2143,60 @@ dialog {
     align-items: center;
     gap: 8px;
     min-height: 32px;
+    cursor: pointer;
 
     &:has(input:disabled) {
       color: var(--text-disabled);
+      cursor: default;
 
       & input {
-        opacity: 0.5;
+        opacity: 0.45;
       }
     }
   }
 }
 
-/*
- * Where the wide rail would make `main` narrower than the 461px it needs, the
- * names go under the icons.
- */
+/* Responsive */
+
 @media (740px <= width < 920px) {
   body {
-    grid-template-columns: 56px minmax(0, 1fr) 299px;
+    grid-template-columns: 64px minmax(0, 1fr) 296px;
   }
 
-  #tabs button {
-    flex-direction: column;
-    justify-content: center;
-    gap: 2px;
-    min-height: 52px;
-    padding: 4px 0;
-    font-size: 12px;
-    line-height: 16px;
+  #rail {
+    padding-inline: 6px;
+    align-items: center;
   }
 
-  /* Room for a name beside the keys of its row. */
+  #brand {
+    padding-inline: 0;
+
+    & span {
+      display: none;
+    }
+  }
+
+  #tabs {
+    width: 100%;
+
+    & button {
+      flex-direction: column;
+      justify-content: center;
+      gap: 3px;
+      min-height: 52px;
+      padding: 6px 0;
+      font-size: 11px;
+      line-height: 14px;
+
+      &[aria-selected='true']::before {
+        display: none;
+      }
+    }
+  }
+
   #notices,
   main {
-    padding-inline: 16px 8px;
+    padding-inline: 18px 10px;
   }
 
   .toggle > button {
@@ -1660,17 +2205,23 @@ dialog {
   }
 }
 
-/* The window cannot be made this narrow; this is for large text. */
 @media (width < 740px) {
   body {
     display: block;
     height: auto;
   }
 
-  /* A row over the settings. */
+  #rail {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 24px;
+    border-right: 0;
+    border-bottom: 1px solid var(--divider);
+  }
+
   #tabs {
     flex-flow: row wrap;
-    padding: 0 24px;
   }
 
   #notices,
@@ -1688,8 +2239,8 @@ dialog {
   }
 
   #connection {
-    width: min(299px, calc(100% - 24px));
-    margin: 12px auto;
+    width: min(304px, calc(100% - 24px));
+    margin: 14px auto;
     overflow: visible;
   }
 
@@ -1706,84 +2257,68 @@ dialog {
   }
 }
 
-/* The default height and below: the whole pane, with less space in it. */
 @media (height < 728px) {
   #connection {
-    gap: 8px;
-    margin-block: 8px;
-    padding-block: 12px;
+    gap: 10px;
+    margin-block: 10px;
+    padding-block: 16px;
   }
 
   #controls {
     gap: 8px;
   }
 
-  #hint {
-    font-size: 12px;
-    line-height: 16px;
-    margin-top: -4px;
-  }
-
-  #rtt {
-    padding-block: 4px;
+  #rtt > div {
+    padding: 8px 10px;
 
     & dd {
-      font-size: 14px;
+      font-size: 15px;
       line-height: 20px;
     }
   }
 }
 
-/* Near the smallest window, where the pane no longer fits. */
 @media (height < 620px) {
-  /* 4.5px a module; still whole pixels at 200%. */
   #code {
-    min-height: 221px;
+    min-height: 204px;
   }
 
   #qr {
-    width: 221px;
+    width: 196px;
   }
 }
 
-/* The network and the button stay in sight while the rest scrolls. */
 @media (height < 620px) and (width >= 740px) {
   #connection {
     padding-bottom: 0;
   }
 
-  /* A footer, so that what passes under it does not look cut off. */
   #controls {
     position: sticky;
     bottom: 0;
-    padding-block: 4px 12px;
-    border-top: 1px solid var(--divider);
+    padding-block: 8px 14px;
     background: var(--card);
-  }
-
-  #rtt {
-    border-bottom: 0;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
+  *::after,
   *::-webkit-slider-thumb {
     transition: none !important;
+    animation: none !important;
   }
 }
 
-/* High contrast: the drawn controls need the system colours named. */
+/* High contrast */
+
 @media (forced-colors: active) {
   input[type='range'],
   input[type='radio'],
   input[role='switch'],
   #status::before,
-  #tabs button::before {
-    forced-color-adjust: none;
-  }
-
+  #tabs button::before,
   #deck-tabs button::before {
     forced-color-adjust: none;
   }
@@ -1793,6 +2328,7 @@ dialog {
     background: Highlight;
   }
 
+  .mode-tile:has(input:checked),
   #deck-slots .over,
   #deck-dial-button[aria-expanded='true'] {
     border: 2px solid Highlight;
@@ -1801,10 +2337,6 @@ dialog {
   input[type='radio'] {
     border-color: ButtonText;
     background: ButtonFace;
-
-    &:hover {
-      background: ButtonFace;
-    }
 
     &:checked {
       border-color: Highlight;
@@ -1816,29 +2348,27 @@ dialog {
     &::-webkit-slider-runnable-track {
       background: linear-gradient(
         to right,
-        Highlight calc(10px + (100% - 20px) * var(--fill, 0.5)),
+        Highlight calc(8px + (100% - 16px) * var(--fill, 0.5)),
         CanvasText 0
       );
     }
 
     &::-webkit-slider-thumb {
       border-color: ButtonFace;
-      /* Highlight may be see-through, and the track lies behind. */
       background: linear-gradient(Highlight 0 0), ButtonFace;
       box-shadow: 0 0 0 1px ButtonText;
     }
   }
 
   input[role='switch'] {
-    border-color: ButtonText;
+    border: 1px solid ButtonText;
     background: ButtonFace;
 
     &::before {
       background: ButtonText;
     }
 
-    &:checked,
-    &:checked:hover {
+    &:checked {
       border-color: Highlight;
       background: Highlight;
 
@@ -1862,8 +2392,8 @@ dialog {
     &.paused::before {
       background: linear-gradient(
         to right,
-        CanvasText 3.5px,
-        transparent 0 6.5px,
+        CanvasText 3px,
+        transparent 0 6px,
         CanvasText 0
       );
     }
