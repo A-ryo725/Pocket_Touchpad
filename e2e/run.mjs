@@ -2340,6 +2340,24 @@ async function main(browser, binary, host) {
     const rowTall = tallInfo.find((b) => b.label === 'ブラシ');
     assert.ok(Math.abs(rowTall.height - (2 * rowSingle.height + 16)) <= 1, `joined tall height ${rowTall.height}`);
     assert.deepEqual(deck.errors, []);
+  });
+
+  // With the phone of the step before, as a new one takes time.
+  await extraStep('a button opens its app once, of which the phone is told nothing', async () => {
+    await told(extra, 'app');
+    await deck.page.locator('#deck-buttons button:text-is("メモ帳"):visible').waitFor();
+    const from = extra.mark();
+    const app = await on('メモ帳', 1);
+    await deck.tap(app);
+    await deck.tap(app);
+    await extra.wait(from, 'open "メモ帳"');
+    await deck.tap(await deck.center(slot(0)));
+    await extra.wait(from, `key ${primary} up`);
+    assert.deepEqual(extra.since(from), ['open "メモ帳"', ...undo]);
+    const configs = deck.received.filter((frame) => typeof frame === 'string');
+    assert.ok(configs.at(-1).includes('メモ帳'), 'the button has no name');
+    assert.ok(!configs.some((config) => config.includes('WindowsNotepad')), 'the app was sent');
+    assert.deepEqual(deck.errors, []);
     await deck.context.close();
   });
 

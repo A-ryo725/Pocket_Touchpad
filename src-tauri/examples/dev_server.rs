@@ -3,17 +3,18 @@
 //! cargo run --example dev_server -- [--show-buttons] [--show-bar] [--bar-top] [--ignore-palms] [--pen] [--monitor] [--extend] [--deck] [--screen FILE] [--port N] [--host IP]
 //!
 //! The first line of output is `URL http://...`, then one line per injected call,
-//! and `clipboard "..."` for a text put there. `--deck` gives the last button of
-//! the third layout such a text.
+//! `clipboard "..."` for a text put there, and `open "..."` for an app opened.
+//! `--deck` gives the last button of the third layout such a text.
 //! Typing `pause` or `resume` does what pausing in the app does,
 //! `screen on` or `screen off` what the switch for showing the screen does,
 //! `mode pen`, `mode monitor` or `mode deck` what the choice of use does, and
 //! `layout 1` to `layout 3` what the choice of a layout of the deck does.
-//! `rows 3` leaves the bottom row of that layout free.
+//! `rows 3` leaves the bottom row of that layout free, and `app` has its third
+//! button open an app.
 //! `images` puts an image on buttons 1, 2 and 10 (held) and on the first role of
 //! the layout chosen, and on shortcuts 1 and 2; `images lost` removes their
-//! files. A `screen` or `images` command is followed by the line `set ...` once
-//! it is in.
+//! files. A `screen`, `images` or `app` command is followed by the line
+//! `set ...` once it is in.
 //!
 //! `--monitor` is the second monitor that shows the same as the main screen, and
 //! `--extend` the one that widens the desktop: of a pretend PC with a 1920x1080
@@ -28,6 +29,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use pocketpad_lib::apps::{App, Failure, Launcher, Opener};
 use pocketpad_lib::config::{
     BarPosition, DeckButton, ImageId, ImageStore, Join, Mode, MonitorKind, PalmRejection, Press,
     Settings,
@@ -77,6 +79,15 @@ fn film(bytes: &[u8]) -> Source {
         }
         Err("映像がありません".into())
     })
+}
+
+struct PrintedLauncher;
+
+impl Launcher for PrintedLauncher {
+    fn open(&mut self, app: &App) -> Result<(), Failure> {
+        line(format_args!("open {:?}", app.name));
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -310,6 +321,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     let engine = InputEngine::new(Box::<Printer>::default(), &settings);
     let hub = Hub::new(engine, settings);
+    // The printing one cannot fail, so there is nothing to tell of that.
+    let opener = Opener::start(Box::new(PrintedLauncher), |_| {});
+    hub.on_open(move |app| opener.open(app));
     if extend {
         hub.set_monitors(Box::new(Desk::default()));
     }
@@ -370,6 +384,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let at = usize::from(settings.deck.selected);
                     settings.deck.layouts[at].buttons[9..].fill(None);
                     control.update_settings(settings);
+                }
+                "app" => {
+                    let mut settings = control.settings();
+                    let at = usize::from(settings.deck.selected);
+                    let app = App {
+                        name: "メモ帳".into(),
+                        id: Some("Microsoft.WindowsNotepad_8wekyb3d8bbwe!App".into()),
+                        path: None,
+                        icon: false,
+                    };
+                    settings.deck.layouts[at].buttons[2] = Some(DeckButton {
+                        label: "メモ帳".into(),
+                        image: None,
+                        join: None,
+                        press: Press::App { app: app.into() },
+                    });
+                    control.update_settings(settings);
+                    line(format_args!("set app"));
                 }
                 "joined" => {
                     let mut settings = control.settings();

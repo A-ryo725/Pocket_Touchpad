@@ -5,6 +5,7 @@ use serde_json::Value;
 
 use super::images::{read_image, ImageId};
 use super::{tidy_label, tidy_text, KeyCombo, MAX_LABEL_CHARS};
+use crate::apps::App;
 use crate::input::{Key, Modifier};
 
 pub const LAYOUTS: usize = 3;
@@ -67,11 +68,16 @@ pub struct DeckButton {
     pub press: Press,
 }
 
-/// What a button does. The file tells the two apart by their fields, and takes
-/// one with both for a text.
+/// What a button does. The file tells the three apart by their fields, and takes
+/// one with the fields of several for the first of them here.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Press {
+    /// Opened once; never sent to the phone.
+    App {
+        /// Shared, so that pressing the button copies nothing.
+        app: Arc<App>,
+    },
     /// Pasted once; never sent to the phone.
     Text {
         /// Shared, so that pressing the button copies nothing.
@@ -303,6 +309,18 @@ impl DeckButton {
     /// False if there is nothing left for it to do.
     fn tidy(&mut self) -> bool {
         match &mut self.press {
+            Press::App { app } => {
+                let app = Arc::make_mut(app);
+                if !app.tidy() {
+                    return false;
+                }
+                // An icon that is gone is no longer the one to be replaced.
+                app.icon &= self.image.is_some();
+                tidy_text(&mut self.label, MAX_LABEL_CHARS, || {
+                    let cut: String = app.name.chars().take(MAX_LABEL_CHARS).collect();
+                    cut.trim_end().to_string()
+                });
+            }
             Press::Keys { key, .. } => tidy_label(&mut self.label, *key),
             Press::Text { text } => {
                 *text = clean_text(text).into();
@@ -410,6 +428,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::apps::App;
 
     type Row = (&'static str, &'static [Modifier], Key, bool);
 
@@ -887,5 +906,114 @@ mod tests {
         assert_eq!(layout.buttons[3], None);
         assert!(!layout.is_hidden(4));
         assert!(layout.visible_button(4).is_some());
+    }
+
+    fn app_button(label: &str, app: App) -> DeckButton {
+        DeckButton {
+            label: label.into(),
+            image: None,
+            join: None,
+            press: Press::App { app: app.into() },
+        }
+    }
+
+    fn notepad() -> App {
+        App {
+            name: "メモ帳".into(),
+            id: Some("Microsoft.WindowsNotepad_8wekyb3d8bbwe!App".into()),
+            path: None,
+            icon: false,
+        }
+    }
+
+    /// What is left of a button once a file holding it has been read.
+    fn put_right(button: DeckButton) -> Option<DeckButton> {
+        let mut deck = Deck::default();
+        deck.layouts[0].buttons[0] = Some(button);
+        deck.sanitized().layouts[0].buttons[0].take()
+    }
+
+    #[test]
+    fn an_app_button_is_a_label_and_an_app_in_the_file() {
+        let listed = format!(
+            r#"{{"label":"メモ帳","image":"{}","join":"right","app":{{"name":"メモ帳","id":"Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"}}}}"#,
+            "a".repeat(32)
+        );
+        let filed =
+            r#"{"label":"道具","app":{"name":"tool","path":"C:\\Tools\\tool.exe"}}"#.to_string();
+        let iconed = format!(
+            r#"{{"label":"x","image":"{}","app":{{"name":"x","id":"y","icon":true}}}}"#,
+            "b".repeat(32)
+        );
+        for file in [listed, filed, iconed] {
+            let button: DeckButton = serde_json::from_str(&file).unwrap();
+            assert!(matches!(button.press, Press::App { .. }), "{file}");
+            assert_eq!(serde_json::to_string(&button).unwrap(), file);
+            assert_eq!(put_right(button.clone()), Some(button), "{file}");
+        }
+    }
+
+    #[test]
+    fn a_button_with_an_app_and_a_text_or_a_key_is_an_app() {
+        let mut value = serde_json::to_value(Deck::default()).unwrap();
+        let button = &mut value["layouts"][0]["buttons"][0];
+        button["text"] = json!("こんにちは");
+        button["app"] = serde_json::to_value(notepad()).unwrap();
+        let deck = Deck::deserialize(value).unwrap();
+        assert_eq!(
+            deck.layouts[0].buttons[0],
+            Some(app_button("元に戻す", notepad()))
+        );
+    }
+
+    #[test]
+    fn a_button_of_an_app_that_may_not_be_opened_frees_the_slot() {
+        let relative = App {
+            id: None,
+            path: Some("tool.exe".into()),
+            ..notepad()
+        };
+        assert_eq!(put_right(app_button("x", relative)), None);
+        let mut value = serde_json::to_value(Deck::default()).unwrap();
+        value["layouts"][0]["buttons"][0]["app"] = json!({});
+        let deck = Deck::deserialize(value).unwrap().sanitized();
+        assert_eq!(deck.layouts[0].buttons[0], None);
+    }
+
+    #[test]
+    fn an_app_button_without_a_name_is_named_after_its_app() {
+        let app = App {
+            name: format!("{} b", "あ".repeat(19)),
+            ..notepad()
+        };
+        assert_eq!(
+            put_right(app_button(" ", app.clone())),
+            Some(app_button(&"あ".repeat(19), app))
+        );
+        assert_eq!(
+            put_right(app_button("", notepad())),
+            Some(app_button("メモ帳", notepad()))
+        );
+        assert_eq!(
+            put_right(app_button(&"い".repeat(30), notepad())),
+            Some(app_button(&"い".repeat(20), notepad()))
+        );
+    }
+
+    #[test]
+    fn only_a_button_with_an_image_has_the_icon_of_its_app() {
+        let iconed = App {
+            icon: true,
+            ..notepad()
+        };
+        assert_eq!(
+            put_right(app_button("x", iconed.clone())),
+            Some(app_button("x", notepad()))
+        );
+        let with_image = DeckButton {
+            image: ImageId::parse(&"a".repeat(32)),
+            ..app_button("x", iconed)
+        };
+        assert_eq!(put_right(with_image.clone()), Some(with_image));
     }
 }

@@ -5,6 +5,7 @@ use super::{
     Aim, Clipboard, Contact, InputBackend, InputError, Key, Modifier, MouseButton, PenPhase,
     PenSample, TargetOs, TouchPhase, TouchSample, MAX_TOUCHES,
 };
+use crate::apps::App;
 use crate::config::{Action, Deck, Gestures, Mode, Press, Settings, Shortcut, Turn, SLOTS};
 use crate::protocol::{ButtonState, ClientEvent, Gesture};
 
@@ -448,6 +449,8 @@ pub struct InputEngine {
     mode: Mode,
     /// The text the latest event asked to have pasted.
     paste: Option<Arc<str>>,
+    /// The app the latest event asked to have opened.
+    open: Option<Arc<App>>,
     /// As the backend was last told.
     aim: Option<Aim>,
     tip: Tip,
@@ -477,6 +480,7 @@ impl InputEngine {
             deck: Deck::default(),
             mode: Mode::default(),
             paste: None,
+            open: None,
             aim: None,
             tip: Tip::Up,
             motion: Motion::default(),
@@ -574,6 +578,7 @@ impl InputEngine {
     ) -> Option<Navigation> {
         self.device.said = Said::default();
         self.paste = None;
+        self.open = None;
         self.retry_pending();
         if self.session != Some(session) {
             return None;
@@ -644,6 +649,12 @@ impl InputEngine {
     /// calls `paste`.
     pub fn take_paste(&mut self) -> Option<Arc<str>> {
         self.paste.take()
+    }
+
+    /// The app the latest event given to `handle` asked to have opened. The
+    /// caller has it opened, which may take long.
+    pub fn take_open(&mut self) -> Option<Arc<App>> {
+        self.open.take()
     }
 
     /// Presses the paste keys once, if `session` is still the current one and
@@ -770,6 +781,7 @@ impl InputEngine {
             .get(usize::from(layout))
             .and_then(|layout| layout.visible_button(usize::from(slot)));
         match button.map(|button| &button.press) {
+            Some(Press::App { app }) => self.open = Some(app.clone()),
             Some(Press::Text { text }) => self.paste = Some(text.clone()),
             Some(Press::Keys {
                 modifiers,
@@ -868,8 +880,9 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::apps::App;
     use crate::config::{
-        Action, Deck, DeckButton, Gestures, KeyCombo, Press, Role, Shortcut, Turn,
+        Action, Deck, DeckButton, Gestures, Join, KeyCombo, Press, Role, Shortcut, Turn,
     };
     use crate::display::Area;
     use crate::input::{
@@ -2660,8 +2673,18 @@ mod tests {
 
     const TEXT: &str = "一行目\n二行目";
 
+    fn app() -> App {
+        App {
+            name: "メモ帳".into(),
+            id: Some("Notepad!App".into()),
+            path: None,
+            icon: false,
+        }
+    }
+
     /// What the tests of the deck press. Slot 4 of the first layout is free,
-    /// its slot 6 pastes, and the second one has a single role.
+    /// its slot 6 pastes and 7 opens an app, and the second one has a single
+    /// role.
     fn test_deck() -> Deck {
         let button = |modifiers: &[Modifier], key, hold| {
             Some(DeckButton {
@@ -2700,6 +2723,14 @@ mod tests {
         first.buttons[3] = button(&[Modifier::Ctrl], Key::Space, true);
         first.buttons[5] = shift.clone();
         first.buttons[6] = text;
+        first.buttons[7] = Some(DeckButton {
+            label: "a".into(),
+            image: None,
+            join: None,
+            press: Press::App {
+                app: Arc::new(app()),
+            },
+        });
         first.dial = vec![
             role(Turn::Zoom),
             role(Turn::Scroll),
@@ -3000,6 +3031,56 @@ mod tests {
         rig.engine.apply_settings(&mode_settings(Mode::Touchpad));
         down(&mut rig, PASTES);
         assert_eq!(rig.engine.take_paste(), None, "another mode");
+    }
+
+    /// The slot of the first layout that opens an app.
+    const OPENS: u8 = 7;
+
+    fn opened(rig: &mut Rig) -> Option<App> {
+        rig.engine.take_open().map(|app| (*app).clone())
+    }
+
+    #[test]
+    fn an_app_button_presses_nothing_and_asks_once_for_its_app() {
+        let mut rig = deck_rig();
+        assert_eq!(down(&mut rig, OPENS), []);
+        assert_eq!(rig.engine.take_paste(), None);
+        assert_eq!(opened(&mut rig), Some(app()));
+        assert_eq!(opened(&mut rig), None);
+        assert_eq!(up(&mut rig, OPENS), []);
+        assert_eq!(opened(&mut rig), None);
+
+        // One not taken is not handed out for a later event.
+        down(&mut rig, OPENS);
+        down(&mut rig, 1);
+        assert_eq!(opened(&mut rig), None);
+    }
+
+    #[test]
+    fn an_app_button_asks_nothing_where_a_button_does_nothing() {
+        let mut rig = deck_rig();
+        let old = rig.session;
+        rig.session = rig.engine.begin_session();
+        rig.engine
+            .handle(old, &deck_button(0, OPENS, true), rig.start);
+        assert_eq!(opened(&mut rig), None, "another connection");
+
+        rig.engine.apply_settings(&second_layout());
+        down(&mut rig, OPENS);
+        assert_eq!(opened(&mut rig), None, "another layout");
+
+        rig.engine.apply_settings(&mode_settings(Mode::Touchpad));
+        down(&mut rig, OPENS);
+        assert_eq!(opened(&mut rig), None, "another mode");
+
+        let mut joined = mode_settings(Mode::Deck);
+        joined.deck.layouts[0].buttons[usize::from(PASTES)]
+            .as_mut()
+            .unwrap()
+            .join = Some(Join::Right);
+        rig.engine.apply_settings(&joined);
+        down(&mut rig, OPENS);
+        assert_eq!(opened(&mut rig), None, "a hidden cell");
     }
 
     #[test]

@@ -554,6 +554,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::apps::App;
     use crate::input::Modifier;
     use crate::testing::TempDir;
 
@@ -1273,6 +1274,50 @@ mod tests {
         assert_eq!(sent["layout"], json!(1));
         assert_eq!(sent["mode"], json!("deck"));
         assert_eq!(sent["screen"], json!(false));
+    }
+
+    #[test]
+    fn the_phone_is_told_nothing_of_the_app_of_a_button() {
+        let mut settings = Settings {
+            mode: Mode::Deck,
+            ..Settings::default()
+        };
+        let image = ImageId::parse(&"a".repeat(32));
+        let app = |id: Option<&str>, path: Option<&str>| Press::App {
+            app: App {
+                name: "ひみつの名前".into(),
+                id: id.map(Into::into),
+                path: path.map(Into::into),
+                icon: true,
+            }
+            .into(),
+        };
+        let buttons = &mut settings.deck.layouts[0].buttons;
+        buttons[0] = Some(DeckButton {
+            label: "道具".into(),
+            image,
+            join: Some(Join::Right),
+            press: app(Some("Secret.Id!App"), None),
+        });
+        buttons[2] = Some(DeckButton {
+            label: "別の道具".into(),
+            image,
+            join: None,
+            press: app(None, Some(r"C:\secret\tool.exe")),
+        });
+        let text = settings.client_config_json(false, 1.6);
+        for secret in ["\"app\"", "\"path\"", "Secret", "secret", "ひみつの名前"] {
+            assert!(!text.contains(secret), "{secret}: {text}");
+        }
+        let sent: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            sent["layouts"][0]["buttons"][0],
+            json!({"label": "道具", "hold": false, "image": "a".repeat(32), "join": "right"})
+        );
+        assert_eq!(
+            sent["layouts"][0]["buttons"][2],
+            json!({"label": "別の道具", "hold": false, "image": "a".repeat(32)})
+        );
     }
 
     /// What has since been taken away must cost nothing that is still there.

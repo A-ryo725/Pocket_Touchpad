@@ -8,6 +8,7 @@ use serde::Serialize;
 use tokio::sync::{watch, Notify};
 use tokio::time::sleep;
 
+use crate::apps::App;
 use crate::config::{Mode, Settings};
 use crate::display::{Area, Display, Hold, Layout, Monitors, News, Shown, Size};
 use crate::input::{main_aim, screen_aspect, Aim, Clipboard, InputEngine, Navigation, Said};
@@ -329,6 +330,7 @@ pub struct Hub {
     status: watch::Sender<Status>,
     release_failed: Notify,
     navigated: OnceLock<Box<dyn Fn(Navigation) + Send + Sync>>,
+    opened: OnceLock<Box<dyn Fn(Arc<App>) + Send + Sync>>,
     screen_source: OnceLock<Source>,
     /// The way to what widens the desktop. Its calls do not wait, but `close`,
     /// which is not for while the state is locked.
@@ -409,6 +411,7 @@ impl Hub {
             status: watch::Sender::default(),
             release_failed: Notify::new(),
             navigated: OnceLock::new(),
+            opened: OnceLock::new(),
             screen_source: OnceLock::new(),
             display: OnceLock::new(),
             monitor_moved: OnceLock::new(),
@@ -426,6 +429,13 @@ impl Hub {
     /// is called.
     pub(crate) fn on_navigation(&self, tell: impl Fn(Navigation) + Send + Sync + 'static) {
         let _ = self.navigated.set(Box::new(tell));
+    }
+
+    /// `tell` is called with the app of each press of a button that opens one.
+    /// It runs where input is handled, so it must not wait: an `Opener` is what
+    /// does the opening. Only the first one set is called.
+    pub fn on_open(&self, tell: impl Fn(Arc<App>) + Send + Sync + 'static) {
+        let _ = self.opened.set(Box::new(tell));
     }
 
     /// Has the desktop widened by `monitors`, which the settings may then ask
@@ -900,7 +910,7 @@ impl Hub {
                 Said::default()
             }
             event => {
-                let (navigation, said, text) = self.update(|state| {
+                let (navigation, said, text, app) = self.update(|state| {
                     if state.phone.as_ref().is_some_and(|p| p.session == session) {
                         state.rate.frames = state.rate.frames.saturating_add(1);
                     }
@@ -908,11 +918,19 @@ impl Hub {
                         return Default::default();
                     }
                     let navigation = state.engine.handle(session, &event, Instant::now());
-                    (navigation, state.engine.said(), state.engine.take_paste())
+                    (
+                        navigation,
+                        state.engine.said(),
+                        state.engine.take_paste(),
+                        state.engine.take_open(),
+                    )
                 });
                 if let Some(text) = text {
                     // A full queue, or a thread that has died, loses the paste.
                     let _ = self.pastes.try_send(Paste { session, text });
+                }
+                if let (Some(app), Some(tell)) = (app, self.opened.get()) {
+                    tell(app);
                 }
                 // Told once the input is out and the state unlocked.
                 if let (Some(navigation), Some(tell)) = (navigation, self.navigated.get()) {
@@ -1047,6 +1065,7 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::*;
+    use crate::apps::App;
     use crate::config::{DeckButton, Mode, MonitorKind, Press};
     use crate::display::{Area, Layout, Look, Shown};
     use crate::input::{
@@ -1666,6 +1685,50 @@ mod tests {
             *told.lock().unwrap(),
             [(Navigation::Forward, calls.lock().unwrap().len(), true)]
         );
+    }
+
+    #[test]
+    fn an_app_to_open_is_told_outside_the_lock_and_not_while_paused() {
+        let (hub, _) = hub();
+        let app = Arc::new(App {
+            name: "メモ帳".into(),
+            id: Some("Notepad!App".into()),
+            path: None,
+            icon: false,
+        });
+        let mut settings = Settings {
+            mode: Mode::Deck,
+            ..Settings::default()
+        };
+        settings.deck.layouts[0].buttons[0] = Some(DeckButton {
+            label: "a".into(),
+            image: None,
+            join: None,
+            press: Press::App { app: app.clone() },
+        });
+        hub.update_settings(settings);
+        let claim = hub.claim(&hub.token(), "a").ok().unwrap();
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let (seen, weak) = (told.clone(), Arc::downgrade(&hub));
+        hub.on_open(move |app| {
+            let hub = weak.upgrade().unwrap();
+            assert!(hub.state.try_lock().is_ok(), "told with the state locked");
+            // What the app may well ask for, which takes the lock.
+            let mode = hub.settings().mode;
+            let connected = hub.status().connected;
+            seen.lock().unwrap().push((app, mode, connected));
+        });
+        press(&hub, &claim, 0);
+        let once = (app, Mode::Deck, true);
+        assert_eq!(*told.lock().unwrap(), std::slice::from_ref(&once));
+
+        hub.set_paused(true);
+        press(&hub, &claim, 0);
+        assert_eq!(told.lock().unwrap().len(), 1, "told while paused");
+
+        hub.set_paused(false);
+        press(&hub, &claim, 0);
+        assert_eq!(*told.lock().unwrap(), [once.clone(), once]);
     }
 
     #[test]

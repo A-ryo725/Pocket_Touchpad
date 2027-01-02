@@ -1,4 +1,5 @@
 mod app;
+pub mod apps;
 pub mod config;
 pub mod display;
 pub mod input;
