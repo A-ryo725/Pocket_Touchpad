@@ -23,7 +23,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::webview::PageLoadEvent;
 use tauri::window::Color;
 use tauri::{
-    generate_handler, AppHandle, Emitter, Manager, RunEvent, Theme, WebviewUrl,
+    generate_handler, AppHandle, Emitter, Manager, RunEvent, Theme, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent, Wry,
 };
 use tauri_plugin_global_shortcut::{Shortcut, ShortcutState};
@@ -37,6 +37,7 @@ use self::controller::{Controller, PlatformInstaller};
 use self::hotkey::PluginHotkeys;
 use self::saver::Saver;
 use self::view::{AppState, License};
+use crate::apps::{self, Opener};
 use crate::config::{Hotkey, ImageId, ImageStore, Settings, SettingsStore, MAX_IMAGE_BYTES};
 use crate::display::platform_monitors;
 use crate::input::{platform_backend, InputEngine};
@@ -183,6 +184,45 @@ async fn get_image(app: AppHandle, id: ImageId) -> Result<Response, ()> {
     }
 }
 
+/// The apps there are to choose from. Reading them waits for the shell.
+#[tauri::command]
+async fn list_apps() -> Result<Vec<apps::App>, ()> {
+    match spawn_blocking(apps::list).await {
+        Ok(Ok(found)) => Ok(found),
+        _ => Err(()),
+    }
+}
+
+/// An app's icon, as `Icon::to_bytes` puts it.
+#[tauri::command]
+async fn app_icon(mut app: apps::App, side: u32) -> Result<Response, ()> {
+    if !app.tidy() {
+        return Err(());
+    }
+    let side = side.clamp(16, 256);
+    match spawn_blocking(move || apps::icon(&app, side)).await {
+        Ok(Ok(icon)) => Ok(Response::new(icon.to_bytes())),
+        _ => Err(()),
+    }
+}
+
+/// Has the user choose an app's file in Windows' own box; None if cancelled.
+#[tauri::command]
+async fn choose_app(window: WebviewWindow) -> Result<Option<apps::App>, ()> {
+    #[cfg(windows)]
+    let owner = window.hwnd().map_err(drop)?.0 as isize;
+    // There is no box to own elsewhere.
+    #[cfg(not(windows))]
+    let owner = {
+        let _ = window;
+        0
+    };
+    match spawn_blocking(move || apps::choose(owner)).await {
+        Ok(Ok(chosen)) => Ok(chosen),
+        _ => Err(()),
+    }
+}
+
 #[tauri::command]
 fn licenses() -> Vec<License> {
     view::licenses()
@@ -318,7 +358,10 @@ pub fn run() {
             remove_display,
             licenses,
             add_image,
-            get_image
+            get_image,
+            list_apps,
+            app_icon,
+            choose_app
         ])
         .setup(move |app| {
             // A returned error would only make Tauri panic, with nothing shown.
@@ -403,6 +446,11 @@ fn start(app: &tauri::App, launch: Opening) -> Result<(), Box<dyn Error>> {
         app.manage(arrow.clone());
         hub.on_navigation(move |direction| arrow.show(direction));
     }
+    let handle = app.handle().clone();
+    let opener = Opener::start(apps::platform_launcher(), move |failed| {
+        toast(&handle, &not_opened(&failed.name));
+    });
+    hub.on_open(move |asked| opener.open(asked));
     let saver = Saver::new(store);
 
     let bound =
@@ -729,13 +777,23 @@ fn announce(app: &AppHandle, pause: &CheckMenuItem<Wry>, shown: Shown) {
             .hub
             .take_unannounced_phone()
     {
-        let _ = app
-            .notification()
-            .builder()
-            .title("PocketPad")
-            .body("端末が接続しました")
-            .show();
+        toast(app, "端末が接続しました");
     }
+}
+
+/// Shows a notification. One that fails is not missed enough to matter.
+fn toast(app: &AppHandle, body: &str) {
+    let _ = app
+        .notification()
+        .builder()
+        .title("PocketPad")
+        .body(body)
+        .show();
+}
+
+/// What the toast says of an app that could not be opened.
+fn not_opened(name: &str) -> String {
+    format!("「{name}」を開けませんでした。")
 }
 
 async fn send_changes(app: AppHandle, shared: Arc<App>) {
@@ -773,6 +831,11 @@ mod tests {
     use tokio::time::timeout;
 
     use super::*;
+
+    #[test]
+    fn the_toast_names_the_app_that_was_not_opened() {
+        assert_eq!(not_opened("メモ帳"), "「メモ帳」を開けませんでした。");
+    }
 
     fn connected(connected: bool) -> Status {
         Status {

@@ -1,12 +1,21 @@
 //! The apps a button may open, and what opens them. What is particular to an
 //! OS stays in this folder.
 
+mod icon;
 mod opener;
+#[cfg(not(windows))]
 mod unsupported;
+#[cfg(windows)]
+mod windows;
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(windows)]
+pub use self::windows::{choose, icon, list, platform_launcher};
+pub use icon::{from_bgra, Icon};
 pub use opener::Opener;
+#[cfg(not(windows))]
+pub use unsupported::{choose, icon, list, platform_launcher};
 
 /// Of an `id` and of a `path`, in characters.
 const MAX_PLACE_CHARS: usize = 1000;
@@ -111,10 +120,6 @@ pub enum Failure {
 /// by an `Opener`.
 pub trait Launcher: Send {
     fn open(&mut self, app: &App) -> Result<(), Failure>;
-}
-
-pub fn platform_launcher() -> Box<dyn Launcher> {
-    Box::new(unsupported::Unsupported)
 }
 
 #[cfg(test)]
