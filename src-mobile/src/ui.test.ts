@@ -164,22 +164,35 @@ describe('while the PC is paused', () => {
   it('says so until the PC takes input again', () => {
     ui.apply(config(false));
     expect(status.textContent).toBe('');
+    expect(status.dataset.kind).toBe('');
     ui.apply(config(true));
     expect(status.textContent).toBe('一時停止中');
+    expect(status.dataset.kind).toBe('paused');
     // The connection has nothing to say, which leaves the pause showing.
     ui.status('');
     expect(status.textContent).toBe('一時停止中');
+    expect(status.dataset.kind).toBe('paused');
+    expect(pad.classes.has('ready')).toBe(true);
     ui.apply(config(false));
     expect(status.textContent).toBe('');
+    expect(status.dataset.kind).toBe('');
   });
 
   it('gives way to what the connection has to say, and ends with it', () => {
     ui.apply(config(true));
     ui.status('接続中…');
     expect(status.textContent).toBe('接続中…');
+    expect(status.dataset.kind).toBe('connecting');
+    ui.status('');
+    expect(pad.classes.has('ready')).toBe(true);
     ui.reset();
+    expect(pad.classes.has('ready')).toBe(false);
     ui.status('');
     expect(status.textContent).toBe('');
+    expect(status.dataset.kind).toBe('');
+    expect(pad.classes.has('ready')).toBe(true);
+    ui.status('別の端末が接続中です');
+    expect(status.dataset.kind).toBe('error');
   });
 
   it('presses no button and runs no shortcut', () => {

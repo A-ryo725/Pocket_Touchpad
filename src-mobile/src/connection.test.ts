@@ -707,7 +707,7 @@ describe('Connection', () => {
     authStatus = 401;
     last().drop();
     await wait(60_000);
-    expect(statuses.at(-1)).toBe('QRコードを読み取り直してください');
+    expect(statuses.at(-1)).toBe('QRを再スキャンしてください');
     expect(sockets).toHaveLength(1);
     expect(authCalls).toHaveLength(1);
     link.wake();

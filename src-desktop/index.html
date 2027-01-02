@@ -10,6 +10,10 @@
   </head>
   <body>
     <svg class="sprite" aria-hidden="true">
+      <symbol id="i-logo" viewBox="0 0 20 20"><rect x="2.5" y="4" width="15" height="12" rx="3"/><path d="M7.5 12.5h5"/></symbol>
+      <symbol id="i-touchpad" viewBox="0 0 20 20"><rect x="2.5" y="3.5" width="15" height="13" rx="2.5"/><path d="M2.5 12.5h15M10 12.5v4"/></symbol>
+      <symbol id="i-pen" viewBox="0 0 20 20"><path d="m14.2 3.3 2.5 2.5L6.5 16l-3.2.7.7-3.2z"/><path d="m12.3 5.2 2.5 2.5"/></symbol>
+      <symbol id="i-deck" viewBox="0 0 20 20"><circle cx="6.2" cy="10" r="3.4"/><path d="M6.2 8v1.3M12.5 6.5h4.5M12.5 10h4.5M12.5 13.5h4.5"/></symbol>
       <symbol id="i-home" viewBox="0 0 20 20"><path d="M3 9.2 10 3.2l7 6M4.8 7.8v8.7h3.7v-4.7h3v4.7h3.7V7.8"/></symbol>
       <symbol id="i-dots" viewBox="0 0 20 20"><circle cx="4.5" cy="10" r="1"/><circle cx="10" cy="10" r="1"/><circle cx="15.5" cy="10" r="1"/></symbol>
       <symbol id="i-pointer" viewBox="0 0 20 20"><path d="M5.5 3v11.5l3-2.7 2 4.7 2.4-1-2-4.6h4.1z"/></symbol>
@@ -58,18 +62,17 @@
         <button type="button" id="pause" disabled>一時停止</button>
       </div>
       <p id="hint"></p>
-      <small id="firewall" hidden>ページが開かないときは、ファイアウォールの許可を確認してください。</small>
       <dl id="rtt" hidden>
         <div>
-          <dt>往復遅延（中央値）</dt>
+          <dt>遅延</dt>
           <dd id="rtt-median"></dd>
         </div>
         <div>
-          <dt>往復遅延（p95）</dt>
+          <dt>p95</dt>
           <dd id="rtt-p95"></dd>
         </div>
         <div class="wide">
-          <dt>受信回数</dt>
+          <dt>受信</dt>
           <dd id="rate"></dd>
         </div>
       </dl>
@@ -84,31 +87,37 @@
             <svg class="icon chevron" aria-hidden="true"><use href="#i-down" /></svg>
           </span>
         </div>
-        <button type="button" id="regenerate"><svg class="icon" aria-hidden="true"><use href="#i-refresh" /></svg>切断してQRを更新</button>
+        <button type="button" id="regenerate"><svg class="icon" aria-hidden="true"><use href="#i-refresh" /></svg><span id="regenerate-label">QRを更新</span></button>
       </div>
       <span id="diagnose-note" class="spoken" role="status"></span>
     </section>
 
-    <div id="tabs" role="tablist" aria-orientation="vertical" aria-label="設定の分類">
-      <button type="button" role="tab" id="tab-home" aria-controls="panel-home" aria-selected="true">
-        <svg class="icon" aria-hidden="true"><use href="#i-home" /></svg>
-        <span>ホーム</span>
-      </button>
-      <button type="button" role="tab" id="tab-startup" aria-controls="panel-startup" aria-selected="false" tabindex="-1">
-        <svg class="icon" aria-hidden="true"><use href="#i-power" /></svg>
-        <span>起動</span>
-      </button>
-      <button type="button" role="tab" id="tab-other" aria-controls="panel-other" aria-selected="false" tabindex="-1">
-        <svg class="icon" aria-hidden="true"><use href="#i-dots" /></svg>
-        <span>その他</span>
-      </button>
-    </div>
+    <aside id="rail">
+      <div id="brand" aria-hidden="true">
+        <svg class="icon"><use href="#i-logo" /></svg>
+        <span>PocketPad</span>
+      </div>
+      <div id="tabs" role="tablist" aria-orientation="vertical" aria-label="設定の分類">
+        <button type="button" role="tab" id="tab-home" aria-controls="panel-home" aria-selected="true">
+          <svg class="icon" aria-hidden="true"><use href="#i-home" /></svg>
+          <span>ホーム</span>
+        </button>
+        <button type="button" role="tab" id="tab-startup" aria-controls="panel-startup" aria-selected="false" tabindex="-1">
+          <svg class="icon" aria-hidden="true"><use href="#i-power" /></svg>
+          <span>起動</span>
+        </button>
+        <button type="button" role="tab" id="tab-other" aria-controls="panel-other" aria-selected="false" tabindex="-1">
+          <svg class="icon" aria-hidden="true"><use href="#i-dots" /></svg>
+          <span>その他</span>
+        </button>
+      </div>
+    </aside>
 
     <!-- Focusable by script only: the focus goes here when the offer is answered. -->
     <main tabindex="-1">
       <section id="offer" class="banner" aria-labelledby="offer-title" hidden>
         <h2 id="offer-title">PCの起動時に自動で開きますか？</h2>
-        <p>サインインするとQRコードが出るので、マウスがなくてもスマホで読み取って使い始められます。</p>
+        <p>サインイン時に起動し、すぐ接続できます。</p>
         <div class="ticks">
           <label><input type="checkbox" id="offer-autostart" checked />自動で開く</label>
           <label><input type="checkbox" id="offer-menu" checked />スタートメニューに登録</label>
@@ -121,221 +130,252 @@
 
       <section id="temporary" class="banner warning" hidden>
         <svg class="icon" aria-hidden="true"><use href="#i-warning" /></svg>
-        <p>zipの中や一時フォルダーから起動しています。展開して、「ドキュメント」などの消えないフォルダーに置いてから起動し直してください。このままでは、自動起動とスタートメニューに登録できません。</p>
+        <p>一時フォルダーから起動中です。自動起動を使うには、zipを展開して別フォルダーへ移し直してください。</p>
       </section>
 
       <div role="tabpanel" id="panel-home" aria-labelledby="tab-home">
         <h1>ホーム</h1>
 
         <form id="settings">
-          <fieldset>
+          <fieldset id="mode-group">
             <legend>使い方</legend>
-            <label class="card">
-              <input type="radio" name="mode" value="touchpad" data-setting="mode" />
-              <span class="text">タッチパッド<small>指でカーソルを動かします</small></span>
-            </label>
-            <label class="card">
-              <input type="radio" name="mode" value="pen" data-setting="mode" />
-              <span class="text">ペンタブ（タブレットのみ）<small>ペンだけで描けます</small></span>
-            </label>
-            <label class="card toggle sub">
-              <svg class="icon" aria-hidden="true"><use href="#i-screen" /></svg>
-              <span class="text">PCの画面を映す<small>タブレットの枠の中に、メインの画面を表示します</small></span>
-              <input type="checkbox" role="switch" data-setting="mirrorScreen" />
-              <span class="state" aria-hidden="true"></span>
-            </label>
-            <div id="pen-background" class="card sub background-card" role="group" aria-labelledby="pen-bg-caption" hidden>
-              <svg class="icon" aria-hidden="true"><use href="#i-image" /></svg>
-              <span class="text" id="pen-bg-caption">背景</span>
+            <div class="mode-grid">
+              <label class="mode-tile">
+                <input type="radio" name="mode" value="touchpad" data-setting="mode" />
+                <svg class="icon" aria-hidden="true"><use href="#i-touchpad" /></svg>
+                <span class="mode-name">タッチパッド</span>
+              </label>
+              <label class="mode-tile">
+                <input type="radio" name="mode" value="pen" data-setting="mode" />
+                <span class="badge">タブレット</span>
+                <svg class="icon" aria-hidden="true"><use href="#i-pen" /></svg>
+                <span class="mode-name">ペンタブ</span>
+              </label>
+              <label class="mode-tile">
+                <input type="radio" name="mode" value="monitor" data-setting="mode" />
+                <span class="badge">タブレット</span>
+                <svg class="icon" aria-hidden="true"><use href="#i-screen" /></svg>
+                <span class="mode-name">サブモニター</span>
+              </label>
+              <label class="mode-tile">
+                <input type="radio" name="mode" value="deck" data-setting="mode" />
+                <svg class="icon" aria-hidden="true"><use href="#i-deck" /></svg>
+                <span class="mode-name">左手デバイス</span>
+              </label>
             </div>
-            <label class="card">
-              <input type="radio" name="mode" value="monitor" data-setting="mode" />
-              <span class="text">サブモニター（タブレットのみ）<small>端末の画面をPCの画面として使い、触れて操作できます</small></span>
-            </label>
-            <div id="monitor" hidden>
-              <div role="radiogroup" aria-label="サブモニターの映し方">
-                <label class="card sub">
+            <div id="pen-options" class="group mode-panel" hidden>
+              <label class="card toggle">
+                <svg class="icon" aria-hidden="true"><use href="#i-screen" /></svg>
+                <span class="text">PCの画面を映す</span>
+                <input type="checkbox" role="switch" data-setting="mirrorScreen" />
+              </label>
+              <div id="pen-background" class="card background-card" role="group" aria-labelledby="pen-bg-caption" hidden>
+                <svg class="icon" aria-hidden="true"><use href="#i-image" /></svg>
+                <span class="text" id="pen-bg-caption">背景</span>
+              </div>
+            </div>
+            <div id="monitor" class="mode-panel" hidden>
+              <div role="radiogroup" aria-label="サブモニターの映し方" class="group">
+                <label class="card radio-row">
                   <input type="radio" name="monitorKind" value="extend" data-setting="monitorKind" />
-                  <span class="text">画面を広げる<small>作業スペースが1枚増えます</small></span>
+                  <span class="text">画面を広げる</span>
                 </label>
-                <label class="card sub">
+                <label class="card radio-row">
                   <input type="radio" name="monitorKind" value="mirror" data-setting="monitorKind" />
-                  <span class="text">メイン画面と同じ<small>同じ内容を映します</small></span>
+                  <span class="text">メイン画面と同じ</span>
                 </label>
               </div>
-              <div id="driver" class="card sub">
+              <div id="driver" class="card standalone">
                 <p class="text" id="driver-status"></p>
                 <button type="button" id="driver-remove" aria-haspopup="dialog">削除</button>
                 <button type="button" id="driver-cleanup">片付ける</button>
               </div>
-              <div id="driver-setup" class="card sub">
-                <p>画面を広げるには、最初に1回だけドライバを入れます。</p>
-                <ul>
-                  <li>入れるもの：Virtual Display Driver 26.12.3（作者：VirtualDrivers、無料）</li>
-                  <li>Windowsの確認が2回出ることがあります。管理者の許可と、発行元「SignPath Foundation」の確認です</li>
-                  <li>発行元の確認にある「常に信頼する」には、チェックを入れなくてかまいません</li>
-                  <li>いつでもこの画面から削除できます</li>
-                  <li>まれに、入れたあと画面が映らなくなることがあります。直し方はREADMEにあります</li>
-                </ul>
-                <button type="button" id="driver-install" class="primary">ドライバを入れる</button>
+              <div id="driver-setup" class="card standalone">
+                <div class="driver-head">
+                  <p class="text">拡張表示には仮想ディスプレイドライバの導入が必要です。</p>
+                  <button type="button" id="driver-install" class="primary">ドライバを入れる</button>
+                </div>
+                <details class="driver-details">
+                  <summary>詳細</summary>
+                  <ul>
+                    <li>入れるもの：Virtual Display Driver 26.12.3（作者：VirtualDrivers、無料）</li>
+                    <li>Windowsの確認が2回出ることがあります（管理者の許可・発行元「SignPath Foundation」）</li>
+                    <li>発行元の確認にある「常に信頼する」はチェック不要です</li>
+                    <li>いつでもこの画面から削除できます</li>
+                    <li>まれに画面が映らなくなる場合の直し方はREADMEにあります</li>
+                  </ul>
+                </details>
               </div>
-              <p id="driver-note" class="card sub" role="status" hidden></p>
+              <p id="driver-note" class="card standalone" role="status" hidden></p>
             </div>
             <p id="screen-problem" role="status" hidden></p>
-            <label class="card">
-              <input type="radio" name="mode" value="deck" data-setting="mode" />
-              <span class="text">左手デバイス<small>ダイヤルとボタンでソフトを操作します</small></span>
-            </label>
           </fieldset>
 
           <fieldset data-touchpad-only>
             <legend>操作感</legend>
-            <label class="card slider">
-              <svg class="icon" aria-hidden="true"><use href="#i-pointer" /></svg>
-              <span class="text">カーソル速度</span>
-              <input type="range" data-setting="pointerSpeed" min="0.2" max="5" step="0.1" />
-              <output></output>
-            </label>
-            <label class="card slider">
-              <svg class="icon" aria-hidden="true"><use href="#i-gauge" /></svg>
-              <span class="text">加速度</span>
-              <input type="range" data-setting="acceleration" min="0" max="1" step="0.05" />
-              <output></output>
-            </label>
-            <label class="card slider">
-              <svg class="icon" aria-hidden="true"><use href="#i-wheel" /></svg>
-              <span class="text">スクロール速度</span>
-              <input type="range" data-setting="scrollSpeed" min="0.2" max="5" step="0.1" />
-              <output></output>
-            </label>
-            <label class="card toggle">
-              <svg class="icon" aria-hidden="true"><use href="#i-arrows" /></svg>
-              <span class="text">ナチュラルスクロール<small>指を動かした方向に画面の中身が動きます</small></span>
-              <input type="checkbox" role="switch" data-setting="naturalScroll" />
-              <span class="state" aria-hidden="true"></span>
-            </label>
-            <label class="card toggle">
-              <svg class="icon" aria-hidden="true"><use href="#i-swipe" /></svg>
-              <span class="text">2本指の横払いで戻る・進む<small>右に払うと戻り、左に払うと進みます</small></span>
-              <input type="checkbox" role="switch" data-setting="swipeNavigation" />
-              <span class="state" aria-hidden="true"></span>
-            </label>
-            <label class="card toggle">
-              <svg class="icon" aria-hidden="true"><use href="#i-pinch" /></svg>
-              <span class="text">ピンチで拡大・縮小<small>開くと拡大、閉じると縮小します</small></span>
-              <input type="checkbox" role="switch" data-setting="pinchZoom" />
-              <span class="state" aria-hidden="true"></span>
-            </label>
-            <label class="card toggle">
-              <svg class="icon" aria-hidden="true"><use href="#i-tap" /></svg>
-              <span class="text">タップでクリック<small>オフだと3本指タップも無効です</small></span>
-              <input type="checkbox" role="switch" data-setting="tapClick" />
-              <span class="state" aria-hidden="true"></span>
-            </label>
-            <label class="card toggle">
-              <svg class="icon" aria-hidden="true"><use href="#i-lock" /></svg>
-              <span class="text">ドラッグロック<small>ドラッグ中に指を一瞬離しても続けます</small></span>
-              <input type="checkbox" role="switch" data-setting="dragLock" />
-              <span class="state" aria-hidden="true"></span>
-            </label>
-            <label class="card choice palm">
-              <svg class="icon" aria-hidden="true"><use href="#i-palm" /></svg>
-              <span class="text">手のひらの誤反応を防ぐ<small>自動は、タブレットでだけ働きます</small></span>
-              <span class="combo">
-                <select data-setting="palmRejection">
-                  <option value="auto">自動</option>
-                  <option value="on">オン</option>
-                  <option value="off">オフ</option>
-                </select>
-                <svg class="icon chevron" aria-hidden="true"><use href="#i-down" /></svg>
-              </span>
-            </label>
+            <div class="group">
+              <label class="card slider">
+                <svg class="icon" aria-hidden="true"><use href="#i-pointer" /></svg>
+                <span class="text">カーソル速度</span>
+                <input type="range" data-setting="pointerSpeed" min="0.2" max="5" step="0.1" />
+                <output></output>
+              </label>
+              <label class="card slider">
+                <svg class="icon" aria-hidden="true"><use href="#i-gauge" /></svg>
+                <span class="text">加速度</span>
+                <input type="range" data-setting="acceleration" min="0" max="1" step="0.05" />
+                <output></output>
+              </label>
+              <label class="card slider">
+                <svg class="icon" aria-hidden="true"><use href="#i-wheel" /></svg>
+                <span class="text">スクロール速度</span>
+                <input type="range" data-setting="scrollSpeed" min="0.2" max="5" step="0.1" />
+                <output></output>
+              </label>
+              <div class="card toggle">
+                <svg class="icon" aria-hidden="true"><use href="#i-arrows" /></svg>
+                <span class="text">
+                  <label for="setting-naturalScroll">ナチュラルスクロール</label>
+                  <span class="tip-wrap">
+                    <button type="button" class="tip" aria-label="ナチュラルスクロールの説明">?</button>
+                    <span class="tip-pop" role="tooltip">指と同じ方向に画面が動きます</span>
+                  </span>
+                </span>
+                <input type="checkbox" role="switch" id="setting-naturalScroll" data-setting="naturalScroll" />
+              </div>
+              <div class="card toggle">
+                <svg class="icon" aria-hidden="true"><use href="#i-swipe" /></svg>
+                <span class="text">
+                  <label for="setting-swipeNavigation">2本指スワイプで戻る・進む</label>
+                  <span class="tip-wrap">
+                    <button type="button" class="tip" aria-label="2本指スワイプで戻る・進むの説明">?</button>
+                    <span class="tip-pop" role="tooltip">右に払うと戻り、左に払うと進みます</span>
+                  </span>
+                </span>
+                <input type="checkbox" role="switch" id="setting-swipeNavigation" data-setting="swipeNavigation" />
+              </div>
+              <label class="card toggle">
+                <svg class="icon" aria-hidden="true"><use href="#i-pinch" /></svg>
+                <span class="text">ピンチで拡大・縮小</span>
+                <input type="checkbox" role="switch" data-setting="pinchZoom" />
+              </label>
+              <label class="card toggle">
+                <svg class="icon" aria-hidden="true"><use href="#i-tap" /></svg>
+                <span class="text">タップでクリック</span>
+                <input type="checkbox" role="switch" data-setting="tapClick" />
+              </label>
+              <div class="card toggle">
+                <svg class="icon" aria-hidden="true"><use href="#i-lock" /></svg>
+                <span class="text">
+                  <label for="setting-dragLock">ドラッグロック</label>
+                  <span class="tip-wrap">
+                    <button type="button" class="tip" aria-label="ドラッグロックの説明">?</button>
+                    <span class="tip-pop" role="tooltip">ドラッグ中に指を一瞬離しても維持します</span>
+                  </span>
+                </span>
+                <input type="checkbox" role="switch" id="setting-dragLock" data-setting="dragLock" />
+              </div>
+              <label class="card choice palm">
+                <svg class="icon" aria-hidden="true"><use href="#i-palm" /></svg>
+                <span class="text">手のひらの誤反応を防ぐ</span>
+                <span class="combo">
+                  <select data-setting="palmRejection">
+                    <option value="auto">自動（タブレット）</option>
+                    <option value="on">オン</option>
+                    <option value="off">オフ</option>
+                  </select>
+                  <svg class="icon chevron" aria-hidden="true"><use href="#i-down" /></svg>
+                </span>
+              </label>
+            </div>
           </fieldset>
 
           <fieldset data-touchpad-only>
             <legend>3本指の操作</legend>
-            <label class="card choice gesture">
-              <svg class="icon" aria-hidden="true"><use href="#i-up" /></svg>
-              <span class="text">上へ</span>
-              <span class="combo">
-                <select data-gesture="swipeUp" data-title="上にスワイプ"></select>
-                <svg class="icon chevron" aria-hidden="true"><use href="#i-down" /></svg>
-              </span>
-            </label>
-            <label class="card choice gesture">
-              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
-              <span class="text">下へ</span>
-              <span class="combo">
-                <select data-gesture="swipeDown" data-title="下にスワイプ"></select>
-                <svg class="icon chevron" aria-hidden="true"><use href="#i-down" /></svg>
-              </span>
-            </label>
-            <label class="card choice gesture">
-              <svg class="icon" aria-hidden="true"><use href="#i-left" /></svg>
-              <span class="text">左へ</span>
-              <span class="combo">
-                <select data-gesture="swipeLeft" data-title="左にスワイプ"></select>
-                <svg class="icon chevron" aria-hidden="true"><use href="#i-down" /></svg>
-              </span>
-            </label>
-            <label class="card choice gesture">
-              <svg class="icon" aria-hidden="true"><use href="#i-right" /></svg>
-              <span class="text">右へ</span>
-              <span class="combo">
-                <select data-gesture="swipeRight" data-title="右にスワイプ"></select>
-                <svg class="icon chevron" aria-hidden="true"><use href="#i-down" /></svg>
-              </span>
-            </label>
-            <label class="card choice gesture">
-              <svg class="icon" aria-hidden="true"><use href="#i-tap" /></svg>
-              <span class="text">タップ</span>
-              <span class="combo">
-                <select data-gesture="tap" data-title="タップ"></select>
-                <svg class="icon chevron" aria-hidden="true"><use href="#i-down" /></svg>
-              </span>
-            </label>
+            <div class="group">
+              <label class="card choice gesture">
+                <svg class="icon" aria-hidden="true"><use href="#i-up" /></svg>
+                <span class="text">上へ</span>
+                <span class="combo">
+                  <select data-gesture="swipeUp" data-title="上にスワイプ"></select>
+                  <svg class="icon chevron" aria-hidden="true"><use href="#i-down" /></svg>
+                </span>
+              </label>
+              <label class="card choice gesture">
+                <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+                <span class="text">下へ</span>
+                <span class="combo">
+                  <select data-gesture="swipeDown" data-title="下にスワイプ"></select>
+                  <svg class="icon chevron" aria-hidden="true"><use href="#i-down" /></svg>
+                </span>
+              </label>
+              <label class="card choice gesture">
+                <svg class="icon" aria-hidden="true"><use href="#i-left" /></svg>
+                <span class="text">左へ</span>
+                <span class="combo">
+                  <select data-gesture="swipeLeft" data-title="左にスワイプ"></select>
+                  <svg class="icon chevron" aria-hidden="true"><use href="#i-down" /></svg>
+                </span>
+              </label>
+              <label class="card choice gesture">
+                <svg class="icon" aria-hidden="true"><use href="#i-right" /></svg>
+                <span class="text">右へ</span>
+                <span class="combo">
+                  <select data-gesture="swipeRight" data-title="右にスワイプ"></select>
+                  <svg class="icon chevron" aria-hidden="true"><use href="#i-down" /></svg>
+                </span>
+              </label>
+              <label class="card choice gesture" id="gesture-tap-row">
+                <svg class="icon" aria-hidden="true"><use href="#i-tap" /></svg>
+                <span class="text">タップ</span>
+                <span class="combo">
+                  <select data-gesture="tap" data-title="タップ"></select>
+                  <svg class="icon chevron" aria-hidden="true"><use href="#i-down" /></svg>
+                </span>
+              </label>
+            </div>
           </fieldset>
 
           <fieldset data-touchpad-only>
             <legend>スマホの画面</legend>
-            <label class="card toggle">
-              <svg class="icon" aria-hidden="true"><use href="#i-buttons" /></svg>
-              <span class="text">クリックボタンを表示</span>
-              <input type="checkbox" role="switch" data-setting="showButtons" />
-              <span class="state" aria-hidden="true"></span>
-            </label>
-            <label class="card toggle">
-              <svg class="icon" aria-hidden="true"><use href="#i-keyboard" /></svg>
-              <span class="text">ショートカットバーを表示</span>
-              <input type="checkbox" role="switch" data-setting="showShortcutBar" />
-              <span class="state" aria-hidden="true"></span>
-            </label>
-            <label class="card choice">
-              <svg class="icon" aria-hidden="true"><use href="#i-dock" /></svg>
-              <span class="text">バーの位置</span>
-              <span class="combo">
-                <select data-setting="shortcutBarPosition">
-                  <option value="top">上</option>
-                  <option value="bottom">下</option>
-                </select>
-                <svg class="icon chevron" aria-hidden="true"><use href="#i-down" /></svg>
-              </span>
-            </label>
-            <label class="card choice">
-              <svg class="icon" aria-hidden="true"><use href="#i-rotate" /></svg>
-              <span class="text">画面の向き</span>
-              <span class="combo">
-                <select data-setting="orientation">
-                  <option value="auto">自動</option>
-                  <option value="portrait">縦に固定</option>
-                  <option value="landscape">横に固定</option>
-                </select>
-                <svg class="icon chevron" aria-hidden="true"><use href="#i-down" /></svg>
-              </span>
-            </label>
-            <div id="touchpad-background" class="card background-card" role="group" aria-labelledby="touchpad-bg-caption">
-              <svg class="icon" aria-hidden="true"><use href="#i-image" /></svg>
-              <span class="text" id="touchpad-bg-caption">背景</span>
+            <div class="group">
+              <label class="card toggle">
+                <svg class="icon" aria-hidden="true"><use href="#i-buttons" /></svg>
+                <span class="text">クリックボタンを表示</span>
+                <input type="checkbox" role="switch" data-setting="showButtons" />
+              </label>
+              <label class="card toggle">
+                <svg class="icon" aria-hidden="true"><use href="#i-keyboard" /></svg>
+                <span class="text">ショートカットバーを表示</span>
+                <input type="checkbox" role="switch" data-setting="showShortcutBar" />
+              </label>
+              <label class="card choice">
+                <svg class="icon" aria-hidden="true"><use href="#i-dock" /></svg>
+                <span class="text">バーの位置</span>
+                <span class="combo">
+                  <select data-setting="shortcutBarPosition">
+                    <option value="top">上</option>
+                    <option value="bottom">下</option>
+                  </select>
+                  <svg class="icon chevron" aria-hidden="true"><use href="#i-down" /></svg>
+                </span>
+              </label>
+              <label class="card choice">
+                <svg class="icon" aria-hidden="true"><use href="#i-rotate" /></svg>
+                <span class="text">画面の向き</span>
+                <span class="combo">
+                  <select data-setting="orientation">
+                    <option value="auto">自動</option>
+                    <option value="portrait">縦に固定</option>
+                    <option value="landscape">横に固定</option>
+                  </select>
+                  <svg class="icon chevron" aria-hidden="true"><use href="#i-down" /></svg>
+                </span>
+              </label>
+              <div id="touchpad-background" class="card background-card" role="group" aria-labelledby="touchpad-bg-caption">
+                <svg class="icon" aria-hidden="true"><use href="#i-image" /></svg>
+                <span class="text" id="touchpad-bg-caption">背景</span>
+              </div>
             </div>
           </fieldset>
         </form>
@@ -343,23 +383,23 @@
         <section id="deck" aria-labelledby="deck-title" data-deck-only hidden>
           <h2 id="deck-title">左手デバイス</h2>
           <div id="deck-tabs" role="tablist" aria-label="スマホに出す配置"></div>
-          <small id="deck-shown">選んだ配置が、スマホに出ます。</small>
           <div id="deck-panel">
-            <div class="card">
-              <label for="deck-name">名前</label>
-              <input id="deck-name" maxlength="10" autocomplete="off" spellcheck="false" />
-              <button type="button" id="deck-reset" aria-haspopup="dialog">初期状態に戻す</button>
-            </div>
-            <div id="deck-background" class="card background-card" role="group" aria-labelledby="deck-bg-caption">
-              <svg class="icon" aria-hidden="true"><use href="#i-image" /></svg>
-              <span class="text" id="deck-bg-caption">背景</span>
+            <div class="group">
+              <div class="card deck-name-row">
+                <label for="deck-name">名前</label>
+                <input id="deck-name" maxlength="10" autocomplete="off" spellcheck="false" />
+                <button type="button" id="deck-reset" aria-haspopup="dialog">初期状態に戻す</button>
+              </div>
+              <div id="deck-background" class="card background-card" role="group" aria-labelledby="deck-bg-caption">
+                <svg class="icon" aria-hidden="true"><use href="#i-image" /></svg>
+                <span class="text" id="deck-bg-caption">背景</span>
+              </div>
             </div>
             <div id="deck-grid">
               <button type="button" id="deck-dial-button" aria-expanded="false" aria-controls="deck-dial"></button>
-              <div id="deck-slots" role="group" aria-label="ボタン" aria-describedby="deck-hint"></div>
+              <div id="deck-slots" role="group" aria-label="ボタン"></div>
             </div>
-            <small id="deck-hint">ボタンは、ドラッグするかCtrl＋矢印キーで入れ替えられます。</small>
-            <div id="deck-dial" class="card" role="group" aria-labelledby="deck-dial-title" hidden>
+            <div id="deck-dial" class="card standalone" role="group" aria-labelledby="deck-dial-title" hidden>
               <h3 id="deck-dial-title">ダイヤルの役割</h3>
               <ul id="deck-roles"></ul>
               <button type="button" id="deck-role-add"><svg class="icon" aria-hidden="true"><use href="#i-add" /></svg>追加</button>
@@ -370,7 +410,7 @@
         <section id="shortcuts" data-touchpad-only>
           <h2>ショートカット</h2>
           <ul id="shortcut-list"></ul>
-          <p id="shortcut-empty" class="card" hidden>ショートカットはありません。</p>
+          <p id="shortcut-empty" class="card standalone" hidden>ショートカットはありません。</p>
           <div class="actions">
             <button type="button" id="add"><svg class="icon" aria-hidden="true"><use href="#i-add" /></svg>追加</button>
             <button type="button" id="reset">初期値に戻す</button>
@@ -382,33 +422,32 @@
         <h1>起動</h1>
 
         <fieldset aria-label="起動">
-          <label class="card toggle">
-            <svg class="icon" aria-hidden="true"><use href="#i-power" /></svg>
-            <span class="text">スタートアップアプリ<small id="autostart-state"></small></span>
-            <input type="checkbox" role="switch" id="autostart" />
-            <span class="state" aria-hidden="true"></span>
-          </label>
-          <div id="blocked" class="card" hidden>
-            <p class="text">タスク マネージャー（Ctrl + Shift + Esc）の「スタートアップ アプリ」で、PocketPadを有効にしてください。</p>
-            <button type="button" id="unregister">登録を消す</button>
-          </div>
-          <label class="card toggle">
-            <svg class="icon" aria-hidden="true"><use href="#i-grid" /></svg>
-            <span class="text">スタートメニューに登録<small id="start-menu-state"></small></span>
-            <input type="checkbox" role="switch" id="start-menu" />
-            <span class="state" aria-hidden="true"></span>
-          </label>
-          <div class="card toggle">
-            <svg class="icon" aria-hidden="true"><use href="#i-keyboard" /></svg>
-            <span class="text">アプリ<wbr />ショートカット<small id="open-hotkey-state"></small></span>
-            <button type="button" id="open-hotkey-key" aria-describedby="open-hotkey-state"></button>
-            <input
-              type="checkbox"
-              role="switch"
-              id="open-hotkey-enabled"
-              aria-label="アプリショートカットを使う"
-            />
-            <span class="state" aria-hidden="true"></span>
+          <div class="group">
+            <label class="card toggle">
+              <svg class="icon" aria-hidden="true"><use href="#i-power" /></svg>
+              <span class="text">スタートアップアプリ<small id="autostart-state"></small></span>
+              <input type="checkbox" role="switch" id="autostart" />
+            </label>
+            <div id="blocked" class="card" hidden>
+              <p class="text">タスク マネージャーの「スタートアップ アプリ」でPocketPadを有効にしてください。</p>
+              <button type="button" id="unregister">登録を消す</button>
+            </div>
+            <label class="card toggle">
+              <svg class="icon" aria-hidden="true"><use href="#i-grid" /></svg>
+              <span class="text">スタートメニューに登録<small id="start-menu-state"></small></span>
+              <input type="checkbox" role="switch" id="start-menu" />
+            </label>
+            <div class="card toggle">
+              <svg class="icon" aria-hidden="true"><use href="#i-keyboard" /></svg>
+              <span class="text">アプリ<wbr />ショートカット<small id="open-hotkey-state"></small></span>
+              <button type="button" id="open-hotkey-key" aria-describedby="open-hotkey-state"></button>
+              <input
+                type="checkbox"
+                role="switch"
+                id="open-hotkey-enabled"
+                aria-label="アプリショートカットを使う"
+              />
+            </div>
           </div>
         </fieldset>
       </div>
@@ -463,7 +502,7 @@
               </span>
             </div>
             <label class="field" id="preset-field">
-              押せないキーは一覧から選ぶ
+              プリセットから選ぶ
               <span class="combo">
                 <select id="preset"></select>
                 <svg class="icon chevron" aria-hidden="true"><use href="#i-down" /></svg>
@@ -475,7 +514,7 @@
               文章
               <textarea id="editor-text" rows="5" maxlength="1000" spellcheck="false" aria-describedby="editor-text-note"></textarea>
             </label>
-            <small id="editor-text-note">コピーしてあったものは、この文章に置き換わります。パスワードは登録しないでください。</small>
+            <small id="editor-text-note">クリップボードは上書きされます（パスワード非推奨）</small>
           </div>
           <div class="part" id="editor-app-part">
             <div class="field" role="group" aria-labelledby="app-caption">
@@ -519,7 +558,7 @@
       <form method="dialog">
         <div class="content">
           <h2 id="confirm-title">ショートカットを初期値に戻しますか？</h2>
-          <p>追加したものや変更した内容は失われます。</p>
+          <p>追加・変更した内容は失われます。</p>
         </div>
         <div class="actions">
           <button value="reset" class="primary">初期値に戻す</button>
@@ -533,7 +572,7 @@
       <form method="dialog">
         <div class="content">
           <h2 id="layout-title"></h2>
-          <p>名前、背景、ボタン、ダイヤルが最初の状態になり、変更した内容は失われます。</p>
+          <p>この配置の設定はすべて初期状態に戻ります。</p>
         </div>
         <div class="actions">
           <button value="reset" class="primary">戻す</button>
@@ -547,8 +586,7 @@
       <form method="dialog">
         <div class="content">
           <h2 id="remove-title">ドライバを削除しますか？</h2>
-          <p>画面を広げられなくなります。今広げているときは、「メイン画面と同じ」に変わります。あとで、もう一度入れられます。</p>
-          <p>削除の前に、Windowsで管理者の許可を聞かれます。</p>
+          <p>拡張表示が使えなくなります（再導入はいつでも可能です）。実行時に管理者許可が必要です。</p>
         </div>
         <div class="actions">
           <button value="remove" class="primary">削除する</button>
@@ -563,20 +601,20 @@
         <div class="content">
           <h2 id="diagnosis-title">つながらないとき</h2>
           <div id="diagnosis-unreached">
-            <p>スマホからのアクセスは、まだ届いていません。順に確認してください。</p>
+            <p>PCにアクセスが届いていません。順に確認してください。</p>
             <ol>
-              <li>PCとスマホが、同じWi-Fiにつながっているか確認します。</li>
-              <li>ファイアウォールで、PocketPadを「プライベート ネットワーク」に許可します（「Windows セキュリティ」→「ファイアウォールとネットワーク保護」→「ファイアウォールによるアプリケーションの許可」）。</li>
-              <li>「使うネットワーク」で、Wi-Fiか有線LANを選びます。VPNを使っているときは切ります。変えたら、QRコードを読み直します。</li>
-              <li>公衆Wi-Fiや社内LANは、端末どうしの通信を禁じていることがあります。そのときは、スマホのテザリングにPCをつなぎます。</li>
+              <li><strong>同じWi-Fiに接続</strong><span>PCとスマホが同じネットワークにあるか確認します。</span></li>
+              <li><strong>ファイアウォールで許可</strong><span>「Windows セキュリティ」→「ファイアウォールによるアプリケーションの許可」でPocketPadをプライベート ネットワークに許可します。</span></li>
+              <li><strong>使うネットワークを確認</strong><span>Wi-Fiか有線LANを選び、VPNは切ります。変更後はQRコードを読み直します。</span></li>
+              <li><strong>テザリングを試す</strong><span>公衆Wi-Fiや社内LANは端末間通信を禁じていることがあります。</span></li>
             </ol>
           </div>
           <div id="diagnosis-reached" hidden>
-            <p>スマホからのアクセスは、PCに届いています。順に試してください。</p>
+            <p>アクセスは届いています。順に試してください。</p>
             <ol>
-              <li>スマホで、ページを再読み込みします。</li>
-              <li>スマホのカメラで、QRコードをもう一度読み取ります。</li>
-              <li>別の端末が接続中でないか確認します。「切断してQRを更新」で切り離せます。</li>
+              <li><strong>ページを再読み込み</strong><span>スマホのブラウザを更新します。</span></li>
+              <li><strong>QRコードを読み直す</strong><span>カメラからもう一度開きます。</span></li>
+              <li><strong>別の端末の接続を確認</strong><span>「切断してQRを更新」で切り離せます。</span></li>
             </ol>
           </div>
         </div>

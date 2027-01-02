@@ -223,7 +223,7 @@ describe('the dialog for the deck', () => {
   const up = (...codes: string[]) => codes.forEach((code) => key('keyup', code));
   const dialog = () => $<HTMLDialogElement>('editor');
   const recorded = () => $('record').textContent;
-  const waiting = 'キーを押してください（Escで中止）';
+  const waiting = 'キーを入力…（Escで中止）';
 
   let save: ReturnType<typeof vi.fn<(saved: Named) => void>>;
 
@@ -332,7 +332,7 @@ describe('the dialog for the deck', () => {
       down('ShiftLeft');
       $('record').dispatchEvent(new FocusEvent('blur'));
       up('ShiftLeft');
-      expect(recorded()).toBe('クリックしてキーを押す');
+      expect(recorded()).toBe('クリックして入力');
       expect(held).toEqual([true, false]);
       // Nor do they join the next recording.
       $('record').click();
@@ -349,12 +349,12 @@ describe('the dialog for the deck', () => {
       expect(held).toEqual([true, false]);
       expect(recorded()).not.toBe('Shift');
       open({ modifiersAlone: true });
-      expect(recorded()).toBe('クリックしてキーを押す');
+      expect(recorded()).toBe('クリックして入力');
     });
 
     it('says that letting go decides, while they would do', () => {
       const hint = () => $('record-hint').textContent;
-      const released = '離すと決まります。続けて別のキーも押せます';
+      const released = '離すと確定（続けて組み合わせ可）';
       record();
       down('ShiftLeft');
       expect(hint()).toBe(released);
@@ -362,11 +362,11 @@ describe('the dialog for the deck', () => {
       expect(hint()).toBe(released);
       // The Win key would not.
       down('MetaLeft');
-      expect(hint()).toBe('続けて、もう1つのキーを押してください');
+      expect(hint()).toBe('続けて別のキーを押してください');
       up('ShiftLeft', 'ControlRight', 'MetaLeft');
       // Nor do those held with a key that cannot be sent.
       down('ShiftLeft', 'Backquote', 'ControlLeft');
-      expect(hint()).toBe('続けて、もう1つのキーを押してください');
+      expect(hint()).toBe('続けて別のキーを押してください');
     });
 
     it('is not offered to the other callers', () => {
@@ -376,7 +376,7 @@ describe('the dialog for the deck', () => {
         down('ShiftLeft');
         up('ShiftLeft');
         expect(recorded()).toBe(waiting);
-        expect($('record-hint').textContent).toBe('続けて、もう1つのキーを押してください');
+        expect($('record-hint').textContent).toBe('続けて別のキーを押してください');
       }
     });
 
@@ -565,7 +565,7 @@ describe('the dialog for the deck', () => {
       radio('文章').click();
       expect(held).toEqual([true, false]);
       radio('キー').click();
-      expect(recorded()).toBe('クリックしてキーを押す');
+      expect(recorded()).toBe('クリックして入力');
       // Also when the recorded key is still down.
       $('record').click();
       key('keydown', 'KeyL');
@@ -717,10 +717,10 @@ describe('the dialog for the deck', () => {
       openFor();
       expect(radio('キー').checked).toBe(true);
       expect(field().value).toBe('');
-      expect(recorded()).toBe('クリックしてキーを押す');
+      expect(recorded()).toBe('クリックして入力');
       openFor(greeting);
       radio('キー').click();
-      expect(recorded()).toBe('クリックしてキーを押す');
+      expect(recorded()).toBe('クリックして入力');
       expect(saveButton().disabled).toBe(true);
     });
 
@@ -784,9 +784,7 @@ describe('the dialog for the deck', () => {
     it('says what to mind, and reads it with the field', () => {
       openFor(greeting);
       const note = $(field().getAttribute('aria-describedby')!);
-      expect(note.textContent).toBe(
-        'コピーしてあったものは、この文章に置き換わります。パスワードは登録しないでください。',
-      );
+      expect(note.textContent).toBe('クリップボードは上書きされます（パスワード非推奨）');
       expect(shown(note.id)).toBe(true);
       expect(field().labels![0]!.textContent!.trim()).toBe('文章');
     });

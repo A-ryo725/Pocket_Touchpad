@@ -109,14 +109,17 @@ it('shows how to widen the desktop, and saves nothing, until there is a driver',
   expect(visible('driver-setup')).toBe(true);
   expect($('driver-status').textContent).toBe('ドライバ：無し');
   expect(button('driver-install').disabled).toBe(false);
-  const text = $('driver-setup').textContent!;
+  const setup = $('driver-setup');
+  const details = setup.querySelector('details')!;
+  expect(details.open).toBe(false);
+  expect(setup.textContent).toContain('拡張表示には仮想ディスプレイドライバの導入が必要です。');
+  const text = details.textContent!;
   for (const line of [
-    '画面を広げるには、最初に1回だけドライバを入れます。',
     '入れるもの：Virtual Display Driver 26.12.3（作者：VirtualDrivers、無料）',
-    'Windowsの確認が2回出ることがあります。管理者の許可と、発行元「SignPath Foundation」の確認です',
-    '「常に信頼する」には、チェックを入れなくてかまいません',
+    'Windowsの確認が2回出ることがあります（管理者の許可・発行元「SignPath Foundation」）',
+    '「常に信頼する」はチェック不要です',
     'いつでもこの画面から削除できます',
-    'まれに、入れたあと画面が映らなくなることがあります。直し方はREADMEにあります',
+    'まれに画面が映らなくなる場合の直し方はREADMEにあります',
   ]) {
     expect(text).toContain(line);
   }
@@ -210,7 +213,7 @@ it('takes no press while the driver is being worked on', async () => {
     expect(radio('monitorKind', 'mirror').disabled).toBe(true);
     expect($<HTMLDialogElement>('confirm-remove').open).toBe(false);
     expect(window.asked).toEqual([]);
-    expect($('driver-note').textContent).toContain('Windowsの確認が出たら');
+    expect($('driver-note').textContent).toContain('Windowsの確認画面を許可');
   }
 });
 
@@ -255,7 +258,7 @@ it('installs once however often it is pressed, then shows what the PC saved', as
 
 it('says why an install did not happen, and can be pressed again', async () => {
   const no = 'ドライバを入れませんでした。使い方は前のままです。';
-  const held = 'ドライバを入れるまで、今の使い方のまま動きます';
+  const held = 'ドライバ導入後に切り替わります';
   const window = open();
   await window.choose('mode', 'monitor');
   const install = slow(() => {
@@ -299,9 +302,9 @@ it('tells what came of it and of a restart that is due', () => {
   const window = open({ driver: 'ours', message: existing }, { mode: 'monitor' });
   expect($('driver-note').textContent).toBe(existing);
   window.tell({ message: null, restart: true });
-  expect($('driver-note').textContent).toBe('PCを再起動すると終わります。');
+  expect($('driver-note').textContent).toBe('PCを再起動すると完了します。');
   window.tell({ message: existing });
-  expect($('driver-note').textContent).toBe(`${existing}\nPCを再起動すると終わります。`);
+  expect($('driver-note').textContent).toBe(`${existing}\nPCを再起動すると完了します。`);
   window.tell({ message: null, restart: false });
   expect($('driver-note').hidden).toBe(true);
 });
@@ -420,7 +423,7 @@ it('shows the licences of what comes with it', () => {
 });
 
 it('says that the use stays as it is while a driver is waited for', async () => {
-  const line = 'ドライバを入れるまで、今の使い方のまま動きます';
+  const line = 'ドライバ導入後に切り替わります';
   const refused = 'ドライバを入れませんでした。使い方は前のままです。';
   const window = open();
   const note = () => ($('driver-note').hidden ? '' : $('driver-note').textContent);
@@ -554,8 +557,8 @@ it('shows the settings of the left-hand device only while it is one', async () =
   const deck = () => [...document.querySelectorAll<HTMLElement>('[data-deck-only]')];
   expect(deck().length).toBeGreaterThan(0);
   expect(deck().every((part) => part.hidden)).toBe(true);
-  expect(radio('mode', 'deck').closest('label')!.textContent).toContain(
-    '左手デバイスダイヤルとボタンでソフトを操作します',
+  expect(radio('mode', 'deck').closest('label')!.querySelector('.mode-name')!.textContent).toBe(
+    '左手デバイス',
   );
 
   await window.choose('mode', 'deck');
@@ -601,5 +604,15 @@ it('moves focus to the checked mode radio when #pen-background hides', async () 
   window.answered();
   expect(bg.hidden).toBe(true);
   expect(document.activeElement).toBe(radio('mode', 'deck'));
+
+  window.pc.settings.mode = 'pen';
+  window.answered();
+  const mirror = document.querySelector<HTMLInputElement>('[data-setting="mirrorScreen"]')!;
+  mirror.focus();
+  expect(document.activeElement).toBe(mirror);
+  window.pc.settings.mode = 'touchpad';
+  window.answered();
+  expect($('pen-options').hidden).toBe(true);
+  expect(document.activeElement).toBe(radio('mode', 'touchpad'));
 });
 

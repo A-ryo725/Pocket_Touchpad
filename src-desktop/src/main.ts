@@ -62,6 +62,8 @@ function showConnection(state: AppState) {
   setText('problem-detail', problem?.detail ?? '');
 
   const { connected, paused } = status;
+  $('connection').classList.toggle('connected', connected && !problem);
+  $('connection').classList.toggle('paused', paused);
   $('status').classList.toggle('connected', connected && !paused);
   $('status').classList.toggle('failed', !connected && !!problem);
   $('status').classList.toggle('paused', paused && (connected || !problem));
@@ -81,17 +83,13 @@ function showConnection(state: AppState) {
   if (pause.textContent !== action) pause.textContent = action;
   setText(
     'hint',
-    connected
-      ? paused
-        ? 'スマホの操作はPCに届きません。\n「再開」で元に戻ります。'
-        : '別の端末をつなぐには、\n「切断してQRを更新」を押します。'
-      : url
-        ? paused
-          ? 'QRコードで接続できますが、\n「再開」まで操作は届きません。'
-          : 'PCと同じWi-Fiのスマホまたはタブレットで\nQRコードを読み取ってください。'
+    paused && (connected || url)
+      ? '入力を停止しています'
+      : !connected && url
+        ? '同じWi-Fiの端末で読み取り'
         : '',
   );
-  $('firewall').hidden = status.connected || !url;
+  setText('regenerate-label', connected ? '切断してQRを更新' : 'QRを更新');
 
   const ms = (value: number | null) => (value === null ? '–' : `${value.toFixed(1)} ms`);
   $('rtt').hidden = !status.connected;
@@ -248,6 +246,11 @@ $('regenerate').addEventListener('click', () => store.run(api.regenerate));
 pause.addEventListener('click', () => {
   const paused = !latest?.status.paused;
   store.run(() => api.setPaused(paused));
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && document.activeElement instanceof HTMLElement && document.activeElement.matches('.tip')) {
+    document.activeElement.blur();
+  }
 });
 
 async function start() {

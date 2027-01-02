@@ -595,8 +595,8 @@ fn look_at_driver(shared: Arc<App>) {
 /// The page's own background (`--window` in `style.css`).
 fn background(theme: Theme) -> Color {
     match theme {
-        Theme::Dark => Color(0x20, 0x20, 0x20, 0xff),
-        _ => Color(0xf3, 0xf3, 0xf3, 0xff),
+        Theme::Dark => Color(0x15, 0x16, 0x18, 0xff),
+        _ => Color(0xf5, 0xf4, 0xf0, 0xff),
     }
 }
 

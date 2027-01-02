@@ -47,7 +47,7 @@ export function createStartup(options: StartupOptions) {
       reveal($('blocked'), blocked, autostart);
 
       const note = (id: string, on: boolean, usual: string) => {
-        const text = temporary && !on ? '一時フォルダーから起動しているため、オンにできません' : usual;
+        const text = temporary && !on ? '一時フォルダーからはオンにできません' : usual;
         if ($(id).textContent !== text) $(id).textContent = text;
       };
       note('autostart-state', autostart.checked, blocked ? 'Windows側でオフになっています' : '');

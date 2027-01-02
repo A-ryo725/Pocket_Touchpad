@@ -20,10 +20,10 @@ const STATUS: Record<Driver, string> = {
   unsupported: 'このPCでは画面を広げられません。',
 };
 
-const WORKING = 'ドライバの作業をしています。Windowsの確認が出たら、答えてください。';
-const RESTART = 'PCを再起動すると終わります。';
+const WORKING = '導入中… Windowsの確認画面を許可してください。';
+const RESTART = 'PCを再起動すると完了します。';
 /** What is selected is not what the tablet is used as yet. */
-const WAITING = 'ドライバを入れるまで、今の使い方のまま動きます';
+const WAITING = 'ドライバ導入後に切り替わります';
 
 type Choice = Pick<Settings, 'mode' | 'monitorKind'>;
 
@@ -81,13 +81,15 @@ export function createMonitorSettings(form: HTMLFormElement, options: MonitorOpt
       }
     }
     const shown = { ...state.settings, ...waiting };
+    const penOptions = document.getElementById('pen-options');
     const penBg = document.getElementById('pen-background');
-    const penBgHiding =
-      (shown.mode !== 'pen' || shown.mirrorScreen) && !!penBg?.contains(document.activeElement);
+    const penOptionsHiding =
+      (shown.mode !== 'pen' && !!penOptions?.contains(document.activeElement)) ||
+      ((shown.mode !== 'pen' || shown.mirrorScreen) && !!penBg?.contains(document.activeElement));
     showSettings(form, shown);
     section.hidden = shown.mode !== 'monitor';
     // Hidden, they keep their values and go on working.
-    let focusLost = penBgHiding;
+    let focusLost = penOptionsHiding;
     for (const [parts, mode] of [
       [padOnly, 'touchpad'],
       [deckOnly, 'deck'],

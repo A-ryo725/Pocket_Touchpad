@@ -20,12 +20,21 @@ export function createUi(actions: UiActions) {
   /** What the connection has to say. */
   let message = '';
   let paused = false;
+  let ready = false;
   let mode: Mode = 'touchpad';
   /** The shortcuts the bar was last made of. */
   let made = '';
 
   function showStatus() {
-    status.textContent = message || (paused ? '一時停止中' : '');
+    const text = message || (paused ? '一時停止中' : '');
+    status.textContent = text;
+    status.dataset.kind = !text
+      ? ''
+      : !message && paused
+        ? 'paused'
+        : message === '接続中…'
+          ? 'connecting'
+          : 'error';
   }
 
   /** Forgets every held pointer without releasing: the PC already has. */
@@ -80,6 +89,8 @@ export function createUi(actions: UiActions) {
     reset() {
       forget();
       paused = false;
+      ready = false;
+      pad.classList.remove('ready');
       showStatus();
     },
     apply(config: ClientConfig) {
@@ -121,6 +132,10 @@ export function createUi(actions: UiActions) {
     },
     status(text: string) {
       message = text;
+      if (!text && !ready) {
+        ready = true;
+        pad.classList.add('ready');
+      }
       showStatus();
     },
   };

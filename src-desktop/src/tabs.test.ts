@@ -95,7 +95,7 @@ describe('the tabs', () => {
     expect(tabs().map((tab) => tab.tabIndex)).toEqual([0, -1, -1]);
     $('tab-other').click();
     expect(tabs().map((tab) => tab.tabIndex)).toEqual([-1, -1, 0]);
-    expect(document.querySelector('[role="tablist"]')!.nextElementSibling).toBe(main());
+    expect(document.getElementById('rail')!.nextElementSibling).toBe(main());
   });
 
   it('start another panel at its top, and leave the one shown where it is', () => {
