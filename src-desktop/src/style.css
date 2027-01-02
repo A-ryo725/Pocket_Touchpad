@@ -1416,6 +1416,131 @@ dialog {
   justify-content: end;
 }
 
+/* The app of a button, and the change of it. */
+.app-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+
+  & > #editor-app-name {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  /* With no app yet, the button starts where the other controls do. */
+  & > #editor-app-name:empty {
+    display: none;
+  }
+
+  & button {
+    flex: none;
+  }
+}
+
+/* The icon of an app, or the mark for one that cannot be read. */
+.app-icon {
+  display: grid;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  color: var(--text-2);
+
+  & canvas {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+}
+
+/*
+ * The list of apps. Of one height, so that searching does not move it, with the
+ * search field over what scrolls and the buttons under it.
+ */
+#app-picker {
+  height: min(560px, calc(100vh - 32px));
+
+  &[open] {
+    display: flex;
+    flex-direction: column;
+  }
+
+  & .head {
+    display: grid;
+    gap: 12px;
+    padding: 20px 24px 12px;
+    border-bottom: 1px solid var(--divider);
+  }
+
+  & .content {
+    display: block;
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 4px 16px;
+    scroll-padding-block: 4px;
+    scrollbar-color: var(--scrollbar) transparent;
+    scrollbar-width: thin;
+  }
+
+  & .actions {
+    padding-block: 16px;
+  }
+}
+
+#app-status,
+#app-error {
+  padding: 8px;
+
+  /* Still there to be heard, and takes no room. */
+  &:empty {
+    position: absolute;
+    padding: 0;
+  }
+}
+
+#app-error {
+  color: var(--error);
+}
+
+#app-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  /* As the items of a list, not as buttons. */
+  & button {
+    justify-content: flex-start;
+    gap: 12px;
+    width: 100%;
+    min-height: 44px;
+    padding: 6px 8px;
+    border-color: transparent;
+    background: transparent;
+    text-align: left;
+
+    &:hover:enabled {
+      background: var(--subtle-hover);
+    }
+
+    &:active:enabled {
+      background: var(--subtle-pressed);
+    }
+
+    & > span:last-child {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    /* Over the size of the icons of other buttons. */
+    & .icon {
+      width: 20px;
+      height: 20px;
+    }
+  }
+}
+
 /* The parts of the dialog that come and go together. */
 .part {
   display: grid;

@@ -62,8 +62,25 @@ export interface TextButton {
   join?: Join;
 }
 
+/** An app of the PC: by `id` as Windows lists it, or by the place of its file. */
+export interface App {
+  name: string;
+  id?: string;
+  path?: string;
+  /** The button's image is the icon of this app. */
+  icon?: boolean;
+}
+
+/** Opens its app, once. */
+export interface AppButton {
+  label: string;
+  image?: string;
+  join?: Join;
+  app: App;
+}
+
 /** A button of the left-hand device. */
-export type DeckButton = KeyButton | TextButton;
+export type DeckButton = KeyButton | TextButton | AppButton;
 
 /** What one step of the dial does. */
 export type Turn =
@@ -204,6 +221,13 @@ export const licenses = () => invoke<License[]>('licenses');
 export const addImage = (image: Uint8Array) => invoke<string>('add_image', image);
 /** A list of numbers where the window cannot use the custom protocol. */
 export const getImage = (id: string) => invoke<ArrayBuffer | number[]>('get_image', { id });
+/** In no particular order; refused if none could be read. */
+export const listApps = () => invoke<App[]>('list_apps');
+/** Width and height (u32, Little Endian), then RGBA; it may be smaller than `side`. */
+export const appIcon = (app: App, side: number) =>
+  invoke<ArrayBuffer | number[]>('app_icon', { app, side });
+/** Has Windows ask for a file; null if given up, refused if the file will not do. */
+export const chooseApp = () => invoke<App | null>('choose_app');
 /** The window has been used, so it is not to close by itself. */
 export const touched = () => invoke<void>('touched');
 /** Nothing stands in the way of the window closing. */

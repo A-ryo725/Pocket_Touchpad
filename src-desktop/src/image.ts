@@ -56,6 +56,11 @@ async function draw(file: File, side: number): Promise<Blob> {
   const context = canvas.getContext('2d')!;
   context.imageSmoothingQuality = 'high';
   context.drawImage(image, 0, 0, canvas.width, canvas.height);
+  return encode(canvas);
+}
+
+/** The canvas as WebP, made smaller while it is too large, or as PNG. */
+export async function encode(canvas: HTMLCanvasElement): Promise<Blob> {
   let small: Blob | null = null;
   for (const quality of QUALITIES) {
     // A browser that cannot make WebP gives PNG by itself, so retrying quality does nothing.

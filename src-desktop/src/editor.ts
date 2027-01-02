@@ -1,6 +1,8 @@
-import type { Join, Os, Settings, Shortcut, TextButton } from './api';
+import * as api from './api';
+import type { App, AppButton, Join, Os, Settings, Shortcut, TextButton } from './api';
+import { appIcon, createAppPicker } from './apps';
 import { icon } from './icon';
-import { createImageField, thumbnail } from './image';
+import { BUTTON_SIDE, createImageField, encode, thumbnail } from './image';
 import {
   MAX_SHORTCUTS,
   autoLabel,
@@ -32,6 +34,8 @@ export interface RecordOptions {
   asksHold?: boolean;
   /** Offers a text to paste in place of the keys. */
   takesText?: boolean;
+  /** Offers an app to open in place of the keys. */
+  takesApp?: boolean;
   /** Offers an image, for what is a button on the phone. */
   takesImage?: boolean;
   /** Offers joining with the right or bottom neighbor, disabling unavailable sides. */
@@ -43,6 +47,8 @@ export interface RecordOptions {
 const MODIFIER_CODE = /^(Control|Shift|Alt|Meta)(Left|Right)$/;
 /** As the PC cuts a name. */
 const MAX_LABEL_CHARS = 20;
+// By characters, as the PC counts them.
+const cutName = (name: string) => [...name].slice(0, MAX_LABEL_CHARS).join('').trimEnd();
 
 /** The first line with something on it. */
 export const firstLine = (text: string) =>
@@ -76,6 +82,10 @@ export function createShortcutEditor(options: EditorOptions) {
   const keysChoice = $<HTMLInputElement>('editor-kind-keys');
   const textChoice = $<HTMLInputElement>('editor-kind-text');
   const text = $<HTMLTextAreaElement>('editor-text');
+  const appChoice = $<HTMLInputElement>('editor-kind-app');
+  const appPicture = $('editor-app-icon');
+  const appChoose = $<HTMLButtonElement>('editor-app-choose');
+  const picker = createAppPicker();
   const pressChoice = $<HTMLInputElement>('editor-press');
   const holdChoice = $<HTMLInputElement>('editor-hold');
   const joinNone = $<HTMLInputElement>('editor-join-none');
@@ -88,7 +98,7 @@ export function createShortcutEditor(options: EditorOptions) {
   let os: Os = 'windows';
   let listed = '';
   /** Takes what the open dialog saves. */
-  let done: (saved: Named | TextButton) => void = () => {};
+  let done: (saved: Named | TextButton | AppButton) => void = () => {};
   let combo: Combo | null = null;
   let reject: RecordOptions['reject'];
   let modifiersAlone = false;
@@ -99,14 +109,27 @@ export function createShortcutEditor(options: EditorOptions) {
   /** Whether the name in the field is the user's own, typed since opening. */
   let typed = false;
   /** Else it is that of the chosen kind: the button's own, or from the list. */
-  let untyped = { keys: '', text: '' };
+  let untyped = { keys: '', text: '', app: '' };
   let clear: RecordOptions['clear'];
-  /** The image the open dialog would save. */
-  let picked: string | undefined;
+  /** The image of the user's own that the open dialog would save. */
+  let own: string | undefined;
+  /** Else, for an app, its icon. */
+  let auto: string | undefined;
+  /** The app chosen, without `icon`, which is told at saving. */
+  let app: App | null = null;
+  /** The icon of the app is on its way to become the image. */
+  let fetching = false;
+  /** Counts the icons taken and dropped, so that only the last one counts. */
+  let latest = 0;
+  /** Counts the openings of the dialog. */
+  let opening = 0;
   const picture = createImageField({
+    // Taken off or put in its place, the icon is gone with what lay over it.
     change(image) {
-      picked = image;
-      picture.show(image);
+      own = image;
+      auto = undefined;
+      dropIcon();
+      showImage();
     },
     saving: () => showSave(),
   });
@@ -176,29 +199,89 @@ export function createShortcutEditor(options: EditorOptions) {
     showSave();
   }
 
+  const kind = () => (textChoice.checked ? 'text' : appChoice.checked ? 'app' : 'keys');
+
   /** What a name left empty comes to. */
   function autoName() {
-    if (!textChoice.checked) return combo ? autoLabel(combo, os) : '';
-    // By characters, as the PC counts them.
-    return [...firstLine(text.value)].slice(0, MAX_LABEL_CHARS).join('').trimEnd();
+    if (textChoice.checked) return cutName(firstLine(text.value));
+    if (appChoice.checked) return app ? cutName(app.name) : '';
+    return combo ? autoLabel(combo, os) : '';
   }
 
   function showSave() {
-    const missing = textChoice.checked ? !text.value.trim() : !combo;
-    save.disabled = missing || picture.saving();
+    const missing = textChoice.checked
+      ? !text.value.trim()
+      : appChoice.checked
+        ? !app
+        : !combo;
+    save.disabled = missing || picture.saving() || (appChoice.checked && fetching);
     label.placeholder = $('editor-label-field').hidden ? '' : autoName();
   }
 
+  /** The icon of an app is the image of no other kind. */
+  const showImage = () => picture.show(own ?? (appChoice.checked ? auto : undefined));
+
   function showKind() {
-    $('editor-keys').hidden = textChoice.checked;
-    $('editor-text-part').hidden = !textChoice.checked;
+    $('editor-keys').hidden = kind() !== 'keys';
+    $('editor-text-part').hidden = kind() !== 'text';
+    $('editor-app-part').hidden = kind() !== 'app';
+    showImage();
     showSave();
   }
 
-  /** A name the user did not type belongs to one kind, not to the other. */
+  /** A name the user did not type belongs to one kind, not to the others. */
   function changeKind() {
-    if (!typed) label.value = untyped[textChoice.checked ? 'text' : 'keys'];
+    if (!typed) label.value = untyped[kind()];
     showKind();
+  }
+
+  function dropIcon() {
+    latest++;
+    fetching = false;
+    showSave();
+  }
+
+  /** Keeps the icon in the PC, as the image of the button. */
+  async function keepIcon(drawing: Promise<HTMLCanvasElement>) {
+    const mine = ++latest;
+    fetching = true;
+    showSave();
+    // Without an icon the app can be registered all the same.
+    let id: string | undefined;
+    try {
+      const small = await encode(await drawing);
+      // Not worth keeping in the PC if it is no longer wanted.
+      if (mine !== latest) return;
+      id = await api.addImage(new Uint8Array(await small.arrayBuffer()));
+    } catch {}
+    if (mine !== latest) return;
+    auto = id;
+    fetching = false;
+    showImage();
+    showSave();
+  }
+
+  /** Shows the app of the button; its icon becomes the image where `asImage`. */
+  function showApp(next: App | null, asImage = false) {
+    // In the PC's order, or its answer would draw the slot anew.
+    const shown = next && {
+      name: next.name,
+      ...(next.id ? { id: next.id } : {}),
+      ...(next.path ? { path: next.path } : {}),
+    };
+    app = shown;
+    dropIcon();
+    $('editor-app-name').textContent = shown?.name ?? '';
+    appPicture.hidden = !shown;
+    appPicture.replaceChildren(icon('app'));
+    if (!shown) return;
+    const drawing = appIcon(shown, BUTTON_SIDE);
+    drawing.then(
+      // Told late, it may be of an app no longer chosen.
+      (canvas) => app === shown && appPicture.replaceChildren(canvas),
+      () => {},
+    );
+    if (asImage) void keepIcon(drawing);
   }
 
   function tell(on: boolean) {
@@ -234,18 +317,23 @@ export function createShortcutEditor(options: EditorOptions) {
     stopRecording(keyDown);
   }
 
-  /** `T` takes in `TextButton` only where `takesText` is asked for. */
-  function open<T extends Named | TextButton = Named>(
+  /**
+   * `T` takes in `TextButton` only where `takesText` is asked for, and
+   * `AppButton` only with `takesApp`.
+   */
+  function open<T extends Named | TextButton | AppButton = Named>(
     title: string,
     initial: T | null,
     save: (saved: T) => void,
     asked: RecordOptions = {},
   ) {
     const { keysOnly = false, noName = keysOnly } = asked;
-    done = save as (saved: Named | TextButton) => void;
-    const from: Named | TextButton | null = initial;
+    done = save as (saved: Named | TextButton | AppButton) => void;
+    const from: Named | TextButton | AppButton | null = initial;
     const written = from && 'text' in from ? from : null;
-    const keys = from && !('text' in from) ? from : null;
+    const opens = from && 'app' in from ? from : null;
+    const keys = from && !('text' in from) && !('app' in from) ? from : null;
+    opening++;
     reject = asked.reject;
     modifiersAlone = asked.modifiersAlone ?? false;
     asksHold = asked.asksHold ?? false;
@@ -259,8 +347,9 @@ export function createShortcutEditor(options: EditorOptions) {
     $('preset-field').hidden = keysOnly;
     $('editor-image-field').hidden = !asked.takesImage;
     picture.reset();
-    picked = asked.takesImage ? from?.image : undefined;
-    picture.show(picked);
+    const image = asked.takesImage ? from?.image : undefined;
+    own = opens?.app.icon ? undefined : image;
+    auto = opens?.app.icon ? image : undefined;
     $('editor-join-field').hidden = !asked.canJoin;
     joinRight.disabled = !asked.canJoin?.right;
     joinBelow.disabled = !asked.canJoin?.below;
@@ -270,10 +359,14 @@ export function createShortcutEditor(options: EditorOptions) {
     combo = keys && { modifiers: keys.modifiers, key: keys.key };
     label.value = from?.label ?? '';
     typed = false;
-    untyped = { keys: keys?.label ?? '', text: written?.label ?? '' };
+    untyped = { keys: keys?.label ?? '', text: written?.label ?? '', app: opens?.label ?? '' };
     text.value = written?.text ?? '';
-    $('editor-kind-field').hidden = !asked.takesText;
-    (written ? textChoice : keysChoice).checked = true;
+    $('editor-kind-field').hidden = !asked.takesText && !asked.takesApp;
+    textChoice.closest('label')!.hidden = !asked.takesText;
+    appChoice.closest('label')!.hidden = !asked.takesApp;
+    (written ? textChoice : opens ? appChoice : keysChoice).checked = true;
+    // The image it has stays as it is, and one taken off does not come back.
+    showApp(opens?.app ?? null);
     showKind();
     $('editor-title').textContent = title;
     offered = presets(os, modifiersAlone);
@@ -395,6 +488,21 @@ export function createShortcutEditor(options: EditorOptions) {
     const content = dialog.querySelector('.content')!;
     content.scrollTop = content.scrollHeight;
   });
+  appChoice.addEventListener('change', () => {
+    stopRecording();
+    changeKind();
+    // To the end, past the image, which a low window would leave in the way.
+    const content = dialog.querySelector('.content')!;
+    content.scrollTop = content.scrollHeight;
+  });
+  appChoose.addEventListener('click', async () => {
+    const mine = opening;
+    const chosen = await picker.choose();
+    // Chosen for a dialog that is not there any more.
+    if (mine !== opening || !dialog.open) return;
+    appChoose.focus();
+    if (chosen) showApp(chosen, !own && !$('editor-image-field').hidden);
+  });
   text.addEventListener('input', showSave);
   label.addEventListener('input', () => (typed = true));
 
@@ -408,12 +516,14 @@ export function createShortcutEditor(options: EditorOptions) {
     down = [];
     // What is still on its way is not of this button any more.
     picture.reset();
+    dropIcon();
     // Before what was recorded is saved, or the slot emptied.
     tell(false);
     if (dialog.returnValue === 'clear') return clear?.();
     if (dialog.returnValue !== 'save') return;
     const name = label.value.trim() || autoName();
-    const image = picked ? { image: picked } : {};
+    const chosen = own ?? (appChoice.checked ? auto : undefined);
+    const image = chosen ? { image: chosen } : {};
     const join = $('editor-join-field').hidden
       ? {}
       : joinRight.checked
@@ -425,6 +535,11 @@ export function createShortcutEditor(options: EditorOptions) {
       if (!text.value.trim()) return;
       // In the PC's order, or its answer would draw the slot anew.
       return done({ label: name, ...image, ...join, text: text.value });
+    }
+    if (appChoice.checked) {
+      if (!app) return;
+      const iconed = !own && auto ? { icon: true } : {};
+      return done({ label: name, ...image, ...join, app: { ...app, ...iconed } });
     }
     if (!combo) return;
     const named: Named = { label: name, ...combo, ...image, ...join };

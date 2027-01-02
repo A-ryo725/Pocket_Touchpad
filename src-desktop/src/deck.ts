@@ -1,4 +1,15 @@
-import type { Deck, DeckButton, DeckLayout, Join, Os, Role, Settings, TextButton, Turn } from './api';
+import type {
+  AppButton,
+  Deck,
+  DeckButton,
+  DeckLayout,
+  Join,
+  Os,
+  Role,
+  Settings,
+  TextButton,
+  Turn,
+} from './api';
 import { firstLine, type Named, type RecordOptions } from './editor';
 import { icon } from './icon';
 import { BACKGROUND_SIDE, createImageField, thumbnail } from './image';
@@ -12,10 +23,10 @@ export interface DeckOptions {
    */
   reset(index: number): Promise<void>;
   /**
-   * Asks for a key combination, or with `takesText` a text to paste; `save` is
-   * not called if the user gives up.
+   * Asks for a key combination, or with `takesText` a text to paste, or with
+   * `takesApp` an app to open; `save` is not called if the user gives up.
    */
-  record<T extends Named | TextButton = Named>(
+  record<T extends Named | TextButton | AppButton = Named>(
     title: string,
     initial: T | null,
     save: (recorded: T) => void,
@@ -279,11 +290,11 @@ export function createDeckSettings(options: DeckOptions) {
     const to = deck.selected;
     const buttons = layout().buttons;
     const button = buttons[at];
-    options.record<Named | TextButton>(
+    options.record<Named | TextButton | AppButton>(
       button ? `ボタン${at + 1}を編集` : `ボタン${at + 1}に登録`,
       button,
       (saved) => {
-        if ('text' in saved) return setButton(at, saved, to);
+        if ('text' in saved || 'app' in saved) return setButton(at, saved, to);
         const { label, modifiers, key, hold = false, image, join } = saved;
         // In the PC's order, or its answer would draw the slot anew.
         setButton(
@@ -301,6 +312,7 @@ export function createDeckSettings(options: DeckOptions) {
       },
       {
         takesText: true,
+        takesApp: true,
         takesImage: true,
         canJoin: canJoin(buttons, at),
         modifiersAlone: true,
@@ -395,6 +407,7 @@ export function createDeckSettings(options: DeckOptions) {
       if ('text' in button) {
         return [...image, title, element('small', 'first-line', firstLine(button.text))];
       }
+      if ('app' in button) return [...image, title, element('small', '', 'アプリを開く')];
       const held = button.hold ? [element('small', '', '押している間')] : [];
       return [...image, title, keys(button, os), ...held];
     });
@@ -404,7 +417,9 @@ export function createDeckSettings(options: DeckOptions) {
       ? '空き'
       : 'text' in button
         ? `${button.label}、文章を貼り付け`
-        : `${button.label}、${format(button, os)}${button.hold ? '、押している間' : ''}`;
+        : 'app' in button
+          ? `${button.label}、アプリを開く`
+          : `${button.label}、${format(button, os)}${button.hold ? '、押している間' : ''}`;
     slot.setAttribute('aria-label', `ボタン${at + 1}：${spoken}`);
   }
 

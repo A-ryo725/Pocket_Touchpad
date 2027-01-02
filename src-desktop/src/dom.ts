@@ -30,8 +30,17 @@ export function standInForDrawing(width = 512, height = 512) {
     toBlob: vi.spyOn(canvas, 'toBlob').mockImplementation(function (done, type) {
       done(new Blob(['small'], { type }));
     }),
+    put: vi.fn<(data: ImageData, x: number, y: number) => void>(),
     install() {
-      const context = { drawImage: this.draw } as unknown as CanvasRenderingContext2D;
+      const context = {
+        drawImage: this.draw,
+        createImageData: (width: number, height: number) => ({
+          width,
+          height,
+          data: new Uint8ClampedArray(width * height * 4),
+        }),
+        putImageData: this.put,
+      } as unknown as CanvasRenderingContext2D;
       vi.spyOn(canvas, 'getContext').mockReturnValue(context as never);
       return this;
     },

@@ -1,11 +1,17 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from './api';
-import type { Shortcut, TextButton } from './api';
+import type { App, AppButton, Shortcut, TextButton } from './api';
 import { chooseFile, loadPage, standInForDrawing } from './dom';
 import { createShortcutEditor, type Named, type RecordOptions } from './editor';
 
-vi.mock('./api', () => ({ addImage: vi.fn(), getImage: vi.fn() }));
+vi.mock('./api', () => ({
+  addImage: vi.fn(),
+  getImage: vi.fn(),
+  listApps: vi.fn(),
+  appIcon: vi.fn(),
+  chooseApp: vi.fn(),
+}));
 
 const list = (...names: string[]): Shortcut[] =>
   names.map((label, i) => ({ id: i + 1, label, modifiers: [], key: 'KeyA' }));
@@ -1159,3 +1165,449 @@ describe('joining a button with its neighbor', () => {
   });
 });
 
+
+describe('the app of a button', () => {
+  type Saved = Named | TextButton | AppButton;
+
+  const dialog = () => $<HTMLDialogElement>('editor');
+  const saveButton = () => $<HTMLButtonElement>('save');
+  const nameInput = () => $<HTMLInputElement>('editor-label');
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+  const radio = (name: string) =>
+    [...dialog().querySelectorAll('label')]
+      .find((label) => label.textContent!.trim() === name)!
+      .querySelector('input')!;
+  const shown = (id: string) => !$(id).closest('[hidden]');
+  const imageField = () => $('editor-image-field');
+  const preview = () => imageField().querySelector('img');
+  const takeOff = () =>
+    [...imageField().querySelectorAll('button')].find((b) => b.textContent === '外す')!;
+  const appName = () => $('editor-app-name').textContent;
+  const appIconDrawn = () => $('editor-app-icon').querySelector('canvas');
+
+  const notepad: App = { name: 'メモ帳', id: 'Microsoft.WindowsNotepad_8wekyb3d8bbwe!App' };
+  const tool: App = { name: 'tool', path: 'C:\\Tools\\tool.exe' };
+  /** As the deck asks. */
+  const asked = {
+    takesText: true,
+    takesApp: true,
+    takesImage: true,
+    modifiersAlone: true,
+    asksHold: true,
+    canJoin: { right: true, below: true },
+  };
+
+  let saved: ReturnType<typeof vi.fn<(button: Saved) => void>>;
+  /** Those of the icons asked for, which are answered by hand with `held`. */
+  let icons: { app: App; side: number; answer(ok?: boolean): void }[];
+  let held: boolean;
+
+  const pixels = () => {
+    const bytes = new Uint8Array(8 + 4);
+    bytes[0] = bytes[4] = 1;
+    return bytes.buffer;
+  };
+
+  beforeEach(() => {
+    standInForDrawing();
+    vi.stubGlobal('IntersectionObserver', undefined);
+    start(list());
+    saved = vi.fn<(button: Saved) => void>();
+    icons = [];
+    held = false;
+    vi.mocked(api.listApps).mockReset().mockResolvedValue([notepad, tool]);
+    // 32px are for the list, which these tests do not look at.
+    vi.mocked(api.appIcon)
+      .mockReset()
+      .mockImplementation((app, side) => {
+        if (side !== 256) return Promise.resolve(pixels());
+        return new Promise((resolve, reject) => {
+          const answer = (ok = true) => (ok ? resolve(pixels()) : reject(null));
+          icons.push({ app, side, answer });
+          if (!held) answer();
+        });
+      });
+    let count = 0;
+    vi.mocked(api.addImage)
+      .mockReset()
+      .mockImplementation(async () => `icon${++count}`);
+    vi.mocked(api.getImage).mockReset().mockResolvedValue(new ArrayBuffer(4));
+    vi.mocked(api.chooseApp).mockReset().mockResolvedValue(null);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  function openFor(initial: Saved | null = null, options: RecordOptions = asked) {
+    if (dialog().open) dialog().close();
+    editor.record<Saved>('ボタン', initial, saved, options);
+  }
+
+  async function pick(app: App) {
+    $('editor-app-choose').click();
+    await settle();
+    [...$('app-list').querySelectorAll('button')]
+      .find((item) => item.textContent === app.name)!
+      .click();
+    await settle();
+  }
+
+  async function chooseOwn(id: string) {
+    vi.mocked(api.addImage).mockResolvedValueOnce(id);
+    chooseFile(imageField());
+    await settle();
+  }
+
+  const result = () => {
+    dialog().close('save');
+    return saved.mock.lastCall![0];
+  };
+
+  it('is offered as a third kind only where an app will do', () => {
+    openFor();
+    expect(shown('editor-kind-app')).toBe(true);
+    expect(radio('アプリ').id).toBe('editor-kind-app');
+    expect(shown('editor-app-choose')).toBe(false);
+    for (const options of [
+      { takesText: true },
+      { takesImage: true },
+      { noName: true },
+      { keysOnly: true },
+      undefined,
+    ]) {
+      openFor(null, options ?? {});
+      expect(shown('editor-kind-app'), JSON.stringify(options)).toBe(false);
+      expect(shown('editor-app-choose')).toBe(false);
+    }
+    // Nor for a shortcut of the bar.
+    dialog().close();
+    $('add').click();
+    expect(shown('editor-kind-app')).toBe(false);
+  });
+
+  it('shows the choice of an app in place of what is about keys', () => {
+    openFor();
+    radio('アプリ').click();
+    for (const id of ['record', 'editor-press', 'preset', 'editor-text']) {
+      expect(shown(id), id).toBe(false);
+    }
+    expect(shown('editor-app-choose')).toBe(true);
+    expect($('editor-app-choose').textContent).toBe('アプリを選ぶ');
+    expect(appName()).toBe('');
+    expect(appIconDrawn()).toBeNull();
+    radio('文章').click();
+    expect(shown('editor-app-choose')).toBe(false);
+    radio('キー').click();
+    expect(shown('record')).toBe(true);
+    expect(shown('editor-app-choose')).toBe(false);
+  });
+
+  it('cannot be saved before an app is chosen', async () => {
+    openFor();
+    radio('アプリ').click();
+    expect(saveButton().disabled).toBe(true);
+    dialog().close('save');
+    expect(saved).not.toHaveBeenCalled();
+    openFor();
+    radio('アプリ').click();
+    await pick(notepad);
+    expect(saveButton().disabled).toBe(false);
+    expect(dialog().open).toBe(true);
+    expect(document.activeElement).toBe($('editor-app-choose'));
+  });
+
+  it('shows the name and icon of the chosen one, whose name an empty one comes to', async () => {
+    openFor();
+    radio('アプリ').click();
+    const long = { name: `${'𠮷'.repeat(19)} abc`, id: 'long' };
+    vi.mocked(api.listApps).mockResolvedValue([long]);
+    await pick(long);
+    expect(appName()).toBe(long.name);
+    expect(appIconDrawn()).not.toBeNull();
+    expect(icons.map((i) => [i.app.id, i.side])).toEqual([['long', 256]]);
+    expect(nameInput().value).toBe('');
+    expect(nameInput().placeholder).toBe('𠮷'.repeat(19));
+    expect(result()).toMatchObject({ label: '𠮷'.repeat(19), app: { name: long.name } });
+  });
+
+  it('is saved with its icon as the image, in the order of the PC', async () => {
+    openFor();
+    $<HTMLInputElement>('editor-join-right').click();
+    radio('アプリ').click();
+    // As the PC could answer: what it says of an image is not of this button.
+    vi.mocked(api.listApps).mockResolvedValue([{ ...notepad, icon: true }]);
+    await pick(notepad);
+    expect(preview()).not.toBeNull();
+    const button = result() as AppButton;
+    expect(button).toEqual({
+      label: 'メモ帳',
+      image: 'icon1',
+      join: 'right',
+      app: { ...notepad, icon: true },
+    });
+    expect(Object.keys(button)).toEqual(['label', 'image', 'join', 'app']);
+    expect(Object.keys(button.app)).toEqual(['name', 'id', 'icon']);
+    expect(api.addImage).toHaveBeenCalledTimes(1);
+  });
+
+  it('is saved by its path where it was chosen as a file', async () => {
+    openFor();
+    radio('アプリ').click();
+    vi.mocked(api.chooseApp).mockResolvedValue(tool);
+    $('editor-app-choose').click();
+    await settle();
+    $('app-file').click();
+    await settle();
+    expect(appName()).toBe('tool');
+    const button = result() as AppButton;
+    expect(button).toEqual({ label: 'tool', image: 'icon1', app: { ...tool, icon: true } });
+    expect(Object.keys(button.app)).toEqual(['name', 'path', 'icon']);
+  });
+
+  it('is left as it was by leaving the list', async () => {
+    openFor({ label: 'メモ帳', app: notepad });
+    $('editor-app-choose').click();
+    await settle();
+    $('app-cancel').click();
+    await settle();
+    expect(dialog().open).toBe(true);
+    expect(appName()).toBe('メモ帳');
+    expect(result()).toEqual({ label: 'メモ帳', app: notepad });
+  });
+
+  it('takes the icon of another app chosen after it', async () => {
+    openFor();
+    radio('アプリ').click();
+    await pick(notepad);
+    await pick(tool);
+    expect(appName()).toBe('tool');
+    expect(result()).toEqual({ label: 'tool', image: 'icon2', app: { ...tool, icon: true } });
+    // So for a button that had the icon of its app.
+    openFor({ label: '手', image: '30', app: { ...notepad, icon: true } });
+    await pick(tool);
+    expect(result()).toEqual({ label: '手', image: 'icon3', app: { ...tool, icon: true } });
+  });
+
+  it('leaves an image of the user’s own as it is', async () => {
+    openFor({ label: 'メモ帳', image: '31', app: notepad });
+    await pick(tool);
+    expect(result()).toEqual({ label: 'メモ帳', image: '31', app: tool });
+    expect(api.addImage).not.toHaveBeenCalled();
+    // Also one chosen over an icon.
+    openFor();
+    radio('アプリ').click();
+    await pick(notepad);
+    await chooseOwn('32');
+    await pick(tool);
+    expect(result()).toEqual({ label: 'tool', image: '32', app: tool });
+    // And one that the button had as keys.
+    openFor({ label: 'a', image: '33', modifiers: [], key: 'KeyA', hold: false });
+    radio('アプリ').click();
+    await pick(notepad);
+    expect(result()).toEqual({ label: 'メモ帳', image: '33', app: notepad });
+  });
+
+  it('has no image at all once it is taken off', async () => {
+    for (const initial of [
+      { label: 'x', image: '34', app: { ...notepad, icon: true } },
+      { label: 'x', image: '35', app: notepad },
+    ]) {
+      openFor(initial);
+      await settle();
+      takeOff().click();
+      expect(preview()).toBeNull();
+      expect(result()).toEqual({ label: 'x', app: notepad });
+    }
+    // An icon under an own image is gone with it.
+    openFor();
+    radio('アプリ').click();
+    await pick(notepad);
+    await chooseOwn('36');
+    takeOff().click();
+    expect(result()).toEqual({ label: 'メモ帳', app: notepad });
+  });
+
+  it('is not given its icon again by opening it after it was taken off', async () => {
+    openFor({ label: 'x', app: notepad });
+    await settle();
+    expect(appIconDrawn()).not.toBeNull();
+    expect(preview()).toBeNull();
+    expect(api.addImage).not.toHaveBeenCalled();
+    expect(saveButton().disabled).toBe(false);
+    expect(result()).toEqual({ label: 'x', app: notepad });
+  });
+
+  it('opens with the icon it was saved with, which the other kinds do not have', async () => {
+    openFor({ label: 'x', image: '37', app: { ...notepad, icon: true } });
+    await settle();
+    expect(radio('アプリ').checked).toBe(true);
+    expect(appName()).toBe('メモ帳');
+    expect(preview()).not.toBeNull();
+    expect(api.addImage).not.toHaveBeenCalled();
+    radio('文章').click();
+    expect(preview()).toBeNull();
+    const text = $<HTMLTextAreaElement>('editor-text');
+    text.value = 'a';
+    text.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(result()).toEqual({ label: 'a', text: 'a' });
+    openFor({ label: 'x', image: '37', app: { ...notepad, icon: true } });
+    radio('キー').click();
+    expect(preview()).toBeNull();
+    radio('アプリ').click();
+    expect(preview()).not.toBeNull();
+    expect(result()).toEqual({ label: 'x', image: '37', app: { ...notepad, icon: true } });
+  });
+
+  it('keeps what was put in for each kind, and the name of each', async () => {
+    openFor({ label: 'コピー', modifiers: [], key: 'KeyC', hold: false });
+    radio('アプリ').click();
+    expect(nameInput().value).toBe('');
+    await pick(notepad);
+    radio('文章').click();
+    const text = $<HTMLTextAreaElement>('editor-text');
+    text.value = 'こんにちは';
+    text.dispatchEvent(new Event('input', { bubbles: true }));
+    radio('キー').click();
+    expect(nameInput().value).toBe('コピー');
+    expect($('record').textContent).toBe('C');
+    radio('文章').click();
+    expect(text.value).toBe('こんにちは');
+    radio('アプリ').click();
+    expect(appName()).toBe('メモ帳');
+    openFor({ label: '手', app: notepad });
+    radio('キー').click();
+    expect(nameInput().value).toBe('');
+    radio('アプリ').click();
+    expect(nameInput().value).toBe('手');
+  });
+
+  it('leaves nothing for the next opening', async () => {
+    openFor();
+    radio('アプリ').click();
+    await pick(notepad);
+    openFor();
+    expect(radio('キー').checked).toBe(true);
+    radio('アプリ').click();
+    expect(appName()).toBe('');
+    expect(appIconDrawn()).toBeNull();
+    expect(preview()).toBeNull();
+    expect(saveButton().disabled).toBe(true);
+  });
+
+  it('holds 保存 while the icon is read and kept', async () => {
+    held = true;
+    openFor();
+    radio('アプリ').click();
+    await pick(notepad);
+    expect(saveButton().disabled).toBe(true);
+    let keep!: (id: string) => void;
+    vi.mocked(api.addImage).mockImplementationOnce(() => new Promise((done) => (keep = done)));
+    icons[0]!.answer();
+    await settle();
+    expect(saveButton().disabled).toBe(true);
+    // It holds nothing back of what has no icon to wait for.
+    radio('キー').click();
+    $('record').click();
+    $('record').dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyA', bubbles: true }));
+    expect(saveButton().disabled).toBe(false);
+    radio('アプリ').click();
+    expect(saveButton().disabled).toBe(true);
+    keep('38');
+    await settle();
+    expect(saveButton().disabled).toBe(false);
+    expect(result()).toMatchObject({ image: '38' });
+  });
+
+  it('drops the icon still being read when another app is chosen', async () => {
+    held = true;
+    openFor({ label: 'x', image: '39', app: { ...notepad, icon: true } });
+    await pick(tool);
+    await pick(notepad);
+    const [opened, first, second] = icons;
+    second!.answer();
+    await settle();
+    first!.answer();
+    opened!.answer();
+    await settle();
+    expect(api.addImage).toHaveBeenCalledTimes(1);
+    expect(result()).toEqual({ label: 'x', image: 'icon1', app: { ...notepad, icon: true } });
+  });
+
+  it('drops the icon still being read when the image is taken off', async () => {
+    held = true;
+    openFor({ label: 'x', image: '3a', app: { ...notepad, icon: true } });
+    await pick(tool);
+    takeOff().click();
+    expect(saveButton().disabled).toBe(false);
+    icons.at(-1)!.answer();
+    await settle();
+    expect(preview()).toBeNull();
+    expect(api.addImage).not.toHaveBeenCalled();
+    expect(result()).toEqual({ label: 'x', app: tool });
+  });
+
+  it('drops the icon still being read when an image is chosen', async () => {
+    held = true;
+    openFor();
+    radio('アプリ').click();
+    await pick(notepad);
+    await chooseOwn('3b');
+    expect(saveButton().disabled).toBe(false);
+    icons[0]!.answer();
+    await settle();
+    expect(api.addImage).toHaveBeenCalledTimes(1);
+    expect(result()).toEqual({ label: 'メモ帳', image: '3b', app: notepad });
+  });
+
+  it('gives an icon read after closing to no other button', async () => {
+    held = true;
+    openFor();
+    radio('アプリ').click();
+    await pick(notepad);
+    dialog().close();
+    openFor({ label: 'y', app: tool });
+    icons[0]!.answer();
+    await settle();
+    expect(api.addImage).not.toHaveBeenCalled();
+    expect(preview()).toBeNull();
+    // The app part shows the icon of its own app only.
+    expect(appIconDrawn()).toBeNull();
+    icons[1]!.answer();
+    await settle();
+    expect(appIconDrawn()).not.toBeNull();
+    expect(result()).toEqual({ label: 'y', app: tool });
+  });
+
+  it('gives an app chosen for a dialog that has closed to no other', async () => {
+    let give!: (app: App) => void;
+    vi.mocked(api.chooseApp).mockImplementation(() => new Promise((done) => (give = done)));
+    openFor();
+    radio('アプリ').click();
+    $('editor-app-choose').click();
+    $('app-file').click();
+    dialog().close();
+    openFor();
+    radio('アプリ').click();
+    give(tool);
+    await settle();
+    expect(appName()).toBe('');
+    expect(saveButton().disabled).toBe(true);
+  });
+
+  it('can be saved without an image where the icon cannot be read or kept', async () => {
+    for (const fail of [
+      () => vi.mocked(api.appIcon).mockRejectedValue(null),
+      () => vi.mocked(api.addImage).mockRejectedValue(null),
+    ]) {
+      openFor({ label: 'x', image: '3c', app: { ...notepad, icon: true } });
+      await settle();
+      fail();
+      await pick(tool);
+      expect(preview()).toBeNull();
+      expect(saveButton().disabled).toBe(false);
+      expect(result()).toEqual({ label: 'x', app: tool });
+      vi.mocked(api.appIcon).mockReset().mockResolvedValue(pixels());
+    }
+  });
+});

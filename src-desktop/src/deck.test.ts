@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from './api';
-import type { Deck, DeckButton, DeckLayout, Role, Settings, TextButton } from './api';
+import type { AppButton, Deck, DeckButton, DeckLayout, Role, Settings, TextButton } from './api';
 import { canJoin, createDeckSettings, move, originOf, withBackground } from './deck';
 import { chooseFile, loadPage, standInForDrawing } from './dom';
 import type { Named, RecordOptions } from './editor';
@@ -41,8 +41,8 @@ const deckOf = (): Deck => ({
 
 interface Recording {
   title: string;
-  initial: Named | TextButton | null;
-  save: (saved: Named | TextButton) => void;
+  initial: Named | TextButton | AppButton | null;
+  save: (saved: Named | TextButton | AppButton) => void;
   options?: RecordOptions;
 }
 
@@ -1226,3 +1226,67 @@ describe('layout background', () => {
 });
 
 
+
+describe('a button of an app', () => {
+  const app: DeckButton = {
+    label: 'メモ帳',
+    image: '40',
+    join: 'right',
+    app: { name: 'メモ帳', id: 'Microsoft.WindowsNotepad_8wekyb3d8bbwe!App', icon: true },
+  };
+
+  function withApp() {
+    const deck = deckOf();
+    deck.layouts[0]!.buttons[0] = app;
+    deck.layouts[0]!.buttons[1] = null;
+    settings.show(deck, 'windows');
+    return deck;
+  }
+
+  it('shows its image, its name and what it does', () => {
+    withApp();
+    expect(slot(0).querySelector('img')).not.toBeNull();
+    expect(slot(0).querySelector('.name')!.textContent).toBe('メモ帳');
+    expect(slot(0).querySelector('small')!.textContent).toBe('アプリを開く');
+    expect(slot(0).querySelector('kbd')).toBeNull();
+    expect(slot(0).getAttribute('aria-label')).toBe('ボタン1：メモ帳、アプリを開く');
+  });
+
+  it('is edited in the dialog, which offers an app for any button', () => {
+    withApp();
+    slot(0).click();
+    const { initial, options } = recorded[0]!;
+    expect(initial).toEqual(app);
+    expect(options).toMatchObject({ takesText: true, takesApp: true, takesImage: true });
+    slot(2).click();
+    expect(recorded[1]!.options!.takesApp).toBe(true);
+  });
+
+  it('is kept as the dialog gives it back', () => {
+    slot(2).click();
+    const made = { label: 'tool', app: { name: 'tool', path: 'C:\\tool.exe' } };
+    recorded[0]!.save(made);
+    expect(last().layouts[0]!.buttons[2]).toEqual(made);
+    expect(slot(2).getAttribute('aria-label')).toBe('ボタン3：tool、アプリを開く');
+  });
+
+  it('is swapped, joined and emptied as any other', () => {
+    const deck = withApp();
+    slot(0).focus();
+    press(slot(0), 'ArrowDown', { ctrlKey: true });
+    expect(last().layouts[0]!.buttons[3]).toEqual(app);
+    expect(slot(3).style.gridArea).toBe('2 / 1 / 3 / 3');
+    expect(slot(4).hidden).toBe(true);
+    settings.show(deck, 'windows');
+    slot(0).click();
+    recorded.at(-1)!.options!.clear!();
+    expect(labels()[0]).toBeNull();
+    expect(slot(1).hidden).toBe(false);
+  });
+
+  it('is not what the dial asks for', () => {
+    $('deck-dial-button').click();
+    $('deck-roles').querySelector<HTMLButtonElement>('.turns button')?.click();
+    for (const { options } of recorded) expect(options?.takesApp).toBeFalsy();
+  });
+});
