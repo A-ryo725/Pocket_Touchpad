@@ -1225,8 +1225,6 @@ describe('layout background', () => {
   });
 });
 
-
-
 describe('a button of an app', () => {
   const app: DeckButton = {
     label: 'メモ帳',
@@ -1243,13 +1241,52 @@ describe('a button of an app', () => {
     return deck;
   }
 
-  it('shows its image, its name and what it does', () => {
+  /** A slot with an app and no image, or one that cannot be seen. */
+  const inWords = (at: number) => {
+    expect(slot(at).querySelector('img')).toBeNull();
+    expect(slot(at).querySelector('.name')!.textContent).toBe('メモ帳');
+    expect(slot(at).querySelector('small')!.textContent).toBe('アプリを開く');
+  };
+
+  it('shows its image only, large, and tells its name when pointed at', () => {
     withApp();
-    expect(slot(0).querySelector('img')).not.toBeNull();
-    expect(slot(0).querySelector('.name')!.textContent).toBe('メモ帳');
-    expect(slot(0).querySelector('small')!.textContent).toBe('アプリを開く');
-    expect(slot(0).querySelector('kbd')).toBeNull();
+    expect(slot(0).children).toHaveLength(1);
+    expect(slot(0).firstElementChild!.matches('img.face')).toBe(true);
+    expect(slot(0).textContent).toBe('');
+    expect(slot(0).title).toBe('メモ帳');
     expect(slot(0).getAttribute('aria-label')).toBe('ボタン1：メモ帳、アプリを開く');
+  });
+
+  it('shows its name and what it does where it has no image', () => {
+    const deck = deckOf();
+    deck.layouts[0]!.buttons[0] = { label: 'メモ帳', app: { name: 'メモ帳', id: 'x' } };
+    settings.show(deck, 'windows');
+    inWords(0);
+    expect(slot(0).title).toBe('メモ帳');
+  });
+
+  it('shows them too where the image cannot be read or drawn', async () => {
+    vi.mocked(api.getImage).mockRejectedValueOnce(undefined);
+    const deck = deckOf();
+    deck.layouts[0]!.buttons[0] = { ...app, image: 'unread', join: undefined };
+    settings.show(deck, 'windows');
+    await vi.waitFor(() => inWords(0));
+    withApp();
+    await vi.waitFor(() => expect(slot(0).querySelector('img')!.hidden).toBe(false));
+    slot(0).querySelector('img')!.dispatchEvent(new Event('error'));
+    inWords(0);
+  });
+
+  it('is the only kind with a title, and leaves none behind', () => {
+    const deck = deckOf();
+    deck.layouts[0]!.buttons[3] = { label: 'あ', text: 'あ' };
+    for (const next of [button('z', 'KeyZ'), { label: 'あ', text: 'あ' }, null]) {
+      withApp();
+      const changed = structuredClone(deck);
+      changed.layouts[0]!.buttons[0] = next;
+      settings.show(changed, 'windows');
+      for (const one of slots()) expect(one.hasAttribute('title')).toBe(false);
+    }
   });
 
   it('is edited in the dialog, which offers an app for any button', () => {
@@ -1286,7 +1323,7 @@ describe('a button of an app', () => {
 
   it('is not what the dial asks for', () => {
     $('deck-dial-button').click();
-    $('deck-roles').querySelector<HTMLButtonElement>('.turns button')?.click();
-    for (const { options } of recorded) expect(options?.takesApp).toBeFalsy();
+    $('deck-roles').querySelector<HTMLButtonElement>('li:nth-child(2) .turns button')!.click();
+    expect(recorded[0]!.options).not.toHaveProperty('takesApp');
   });
 });

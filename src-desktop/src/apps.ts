@@ -8,6 +8,8 @@ const LIST_FAILED = 'アプリの一覧を読み込めませんでした。フ�
 const UNUSABLE = 'このファイルは使えません。.exeか.lnkのファイルを選んでください。';
 /** The side of an icon in the list, in CSS pixels. */
 const SIDE = 32;
+/** An icon not here by then counts as none: 保存 and the next icons wait for it. */
+const LIMIT = 10_000;
 
 interface Pixels {
   width: number;
@@ -15,9 +17,19 @@ interface Pixels {
   data: Uint8Array;
 }
 
+function ask(app: App, side: number) {
+  return new Promise<ArrayBuffer | number[]>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error()), LIMIT);
+    void api
+      .appIcon(app, side)
+      .then(resolve, reject)
+      .finally(() => clearTimeout(timer));
+  });
+}
+
 /** What the PC answers: width and height (u32, Little Endian), then RGBA. */
 async function read(app: App, side: number): Promise<Pixels> {
-  const bytes = new Uint8Array(await api.appIcon(app, side));
+  const bytes = new Uint8Array(await ask(app, side));
   if (bytes.length >= 8) {
     const view = new DataView(bytes.buffer);
     const width = view.getUint32(0, true);
@@ -181,7 +193,11 @@ export function createAppPicker() {
     return { app, folded: fold(app.name), row, button, picture };
   }
 
-  search.addEventListener('input', filter);
+  search.addEventListener('input', () => {
+    // Or the first of what is found could be above what is seen.
+    content.scrollTop = 0;
+    filter();
+  });
   dialog.addEventListener('keydown', (event) => {
     // These keys are the input method's while it converts.
     if (event.isComposing) return;

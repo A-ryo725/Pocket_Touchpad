@@ -1125,8 +1125,21 @@ kbd {
   gap: 4px;
 
   & button {
+    position: relative;
     /* Or a finger on a touch screen would scroll instead of dragging. */
     touch-action: none;
+  }
+
+  /*
+   * The image of an app, as large as the slot allows. Taken out of the flow, or
+   * its own size would make the row grow.
+   */
+  & .face {
+    position: absolute;
+    inset: 8px;
+    width: calc(100% - 16px);
+    height: calc(100% - 16px);
+    object-fit: contain;
   }
 
   /* So that the pointer finds the slot, not what is drawn in it. */
@@ -1491,7 +1504,7 @@ dialog {
 
 #app-status,
 #app-error {
-  padding: 8px;
+  padding: 12px 24px 0;
 
   /* Still there to be heard, and takes no room. */
   &:empty {

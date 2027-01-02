@@ -389,6 +389,15 @@ export function createDeckSettings(options: DeckOptions) {
   });
   grid.append(...slots);
 
+  /** The slot of an app is its image, or in words where that cannot be seen. */
+  function appFace({ label, image }: AppButton): Node[] {
+    const words = () => [element('span', 'name', label), element('small', '', 'アプリを開く')];
+    if (!image) return words();
+    const face = thumbnail(image, (lost) => lost.replaceWith(...words()));
+    face.classList.add('face');
+    return [face];
+  }
+
   function fill(slot: HTMLButtonElement, at: number) {
     const buttons = layout().buttons;
     const button = buttons[at];
@@ -402,17 +411,20 @@ export function createDeckSettings(options: DeckOptions) {
     if (covered) return;
     const changed = refill(slot, [button, os], () => {
       if (!button) return [icon('add')];
+      if ('app' in button) return appFace(button);
       const image = button.image ? [thumbnail(button.image)] : [];
       const title = element('span', 'name', button.label);
       if ('text' in button) {
         return [...image, title, element('small', 'first-line', firstLine(button.text))];
       }
-      if ('app' in button) return [...image, title, element('small', '', 'アプリを開く')];
       const held = button.hold ? [element('small', '', '押している間')] : [];
       return [...image, title, keys(button, os), ...held];
     });
     if (!changed) return;
     slot.classList.toggle('free', !button);
+    // The image alone does not say which app it is.
+    if (button && 'app' in button) slot.title = button.label;
+    else slot.removeAttribute('title');
     const spoken = !button
       ? '空き'
       : 'text' in button

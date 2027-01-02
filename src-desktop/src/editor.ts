@@ -117,6 +117,8 @@ export function createShortcutEditor(options: EditorOptions) {
   let auto: string | undefined;
   /** The app chosen, without `icon`, which is told at saving. */
   let app: App | null = null;
+  /** The icon of `app`, as it was read or is being read. */
+  let drawing: Promise<HTMLCanvasElement> | null = null;
   /** The icon of the app is on its way to become the image. */
   let fetching = false;
   /** Counts the icons taken and dropped, so that only the last one counts. */
@@ -124,11 +126,21 @@ export function createShortcutEditor(options: EditorOptions) {
   /** Counts the openings of the dialog. */
   let opening = 0;
   const picture = createImageField({
-    // Taken off or put in its place, the icon is gone with what lay over it.
+    // An image of the user's own lies over the icon of the app, which is there
+    // again once that is taken off. Taken off by itself, the icon is gone.
     change(image) {
+      const had = own;
       own = image;
-      auto = undefined;
-      dropIcon();
+      if (image) {
+        // The icon still to come could be over an older one, of another app.
+        if (fetching) auto = undefined;
+        dropIcon();
+      } else if (!had) {
+        auto = undefined;
+        dropIcon();
+      } else if (drawing && !auto) {
+        void keepIcon();
+      }
       showImage();
     },
     saving: () => showSave(),
@@ -242,14 +254,14 @@ export function createShortcutEditor(options: EditorOptions) {
   }
 
   /** Keeps the icon in the PC, as the image of the button. */
-  async function keepIcon(drawing: Promise<HTMLCanvasElement>) {
+  async function keepIcon() {
     const mine = ++latest;
     fetching = true;
     showSave();
     // Without an icon the app can be registered all the same.
     let id: string | undefined;
     try {
-      const small = await encode(await drawing);
+      const small = await encode(await drawing!);
       // Not worth keeping in the PC if it is no longer wanted.
       if (mine !== latest) return;
       id = await api.addImage(new Uint8Array(await small.arrayBuffer()));
@@ -274,14 +286,13 @@ export function createShortcutEditor(options: EditorOptions) {
     $('editor-app-name').textContent = shown?.name ?? '';
     appPicture.hidden = !shown;
     appPicture.replaceChildren(icon('app'));
-    if (!shown) return;
-    const drawing = appIcon(shown, BUTTON_SIDE);
-    drawing.then(
+    drawing = shown && appIcon(shown, BUTTON_SIDE);
+    drawing?.then(
       // Told late, it may be of an app no longer chosen.
       (canvas) => app === shown && appPicture.replaceChildren(canvas),
       () => {},
     );
-    if (asImage) void keepIcon(drawing);
+    if (drawing && asImage) void keepIcon();
   }
 
   function tell(on: boolean) {
@@ -501,7 +512,19 @@ export function createShortcutEditor(options: EditorOptions) {
     // Chosen for a dialog that is not there any more.
     if (mine !== opening || !dialog.open) return;
     appChoose.focus();
-    if (chosen) showApp(chosen, !own && !$('editor-image-field').hidden);
+    if (!chosen) return;
+    // A name that only said which app it was says which it is now.
+    if (app && label.value.trim() === cutName(app.name)) {
+      label.value = untyped.app = '';
+      typed = false;
+    }
+    // The icon of the app before is not to come back from under the user's image.
+    if (own) auto = undefined;
+    showApp(chosen, !own && !$('editor-image-field').hidden);
+  });
+  // The key that chose from the list may still be held, and would open it again.
+  appChoose.addEventListener('keydown', (event) => {
+    if (event.repeat && event.key === 'Enter') event.preventDefault();
   });
   text.addEventListener('input', showSave);
   label.addEventListener('input', () => (typed = true));

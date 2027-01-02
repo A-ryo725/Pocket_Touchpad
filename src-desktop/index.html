@@ -503,9 +503,10 @@
         <!-- Not a search field, in which Escape empties it and does not close. -->
         <input id="app-search" aria-label="検索" placeholder="検索" autocomplete="off" spellcheck="false" />
       </div>
+      <!-- Not in what scrolls, where they could be far above what is seen. -->
+      <p id="app-status" role="status"></p>
+      <p id="app-error" role="status"></p>
       <div class="content">
-        <p id="app-status" role="status"></p>
-        <p id="app-error" role="status"></p>
         <ul id="app-list"></ul>
       </div>
       <div class="actions">

@@ -86,6 +86,21 @@ describe('the icon of an app', () => {
     expect([canvas.width, canvas.height]).toEqual([1, 2]);
   });
 
+  it('fails where no answer has come for 10 seconds', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(api.appIcon).mockReturnValue(new Promise(() => {}));
+      let failed = false;
+      appIcon(notepad, 32).catch(() => (failed = true));
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(failed).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(failed).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('fails where the answer is broken', async () => {
     const short = new Uint8Array(reply(2, 2));
     for (const answer of [
@@ -260,6 +275,22 @@ describe('the list of apps', () => {
     expect(search().value).toBe('');
     expect(items()).toEqual([]);
     expect(said('app-status')).toBe('読み込み中…');
+  });
+
+  it('says what it has to say outside what scrolls, where it is always seen', () => {
+    const scrolling = $('app-list').parentElement!;
+    for (const id of ['app-status', 'app-error']) {
+      expect(scrolling.contains($(id)), id).toBe(false);
+      expect(dialog().contains($(id)), id).toBe(true);
+    }
+  });
+
+  it('shows the first of what is searched for, from wherever it was scrolled to', async () => {
+    await opened(app('a'), app('b'));
+    const scrolling = $('app-list').parentElement!;
+    scrolling.scrollTop = 80;
+    type('b');
+    expect(scrolling.scrollTop).toBe(0);
   });
 
   it('says that the list could not be read', async () => {
@@ -452,6 +483,23 @@ describe('the list of apps', () => {
       answer.resolve(reply(2, 2));
       await settle();
       expect(asked()).toEqual(['a', 'c']);
+    });
+
+    it('count as none after 10 seconds, and the next one is read', async () => {
+      vi.useFakeTimers();
+      try {
+        vi.mocked(api.appIcon).mockReturnValueOnce(new Promise(() => {}));
+        vi.mocked(api.listApps).mockResolvedValue([app('a'), app('b')]);
+        open();
+        await vi.advanceTimersByTimeAsync(9_000);
+        expect(asked()).toEqual(['a']);
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(asked()).toEqual(['a', 'b']);
+        expect(item('a').querySelector('canvas')).toBeNull();
+        expect(item('b').querySelector('canvas')).not.toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     describe('in a browser that tells what is in sight', () => {

@@ -1165,7 +1165,6 @@ describe('joining a button with its neighbor', () => {
   });
 });
 
-
 describe('the app of a button', () => {
   type Saved = Named | TextButton | AppButton;
 
@@ -1392,7 +1391,7 @@ describe('the app of a button', () => {
   it('leaves an image of the user’s own as it is', async () => {
     openFor({ label: 'メモ帳', image: '31', app: notepad });
     await pick(tool);
-    expect(result()).toEqual({ label: 'メモ帳', image: '31', app: tool });
+    expect(result()).toEqual({ label: 'tool', image: '31', app: tool });
     expect(api.addImage).not.toHaveBeenCalled();
     // Also one chosen over an icon.
     openFor();
@@ -1408,24 +1407,152 @@ describe('the app of a button', () => {
     expect(result()).toEqual({ label: 'メモ帳', image: '33', app: notepad });
   });
 
-  it('has no image at all once it is taken off', async () => {
-    for (const initial of [
-      { label: 'x', image: '34', app: { ...notepad, icon: true } },
-      { label: 'x', image: '35', app: notepad },
-    ]) {
-      openFor(initial);
-      await settle();
-      takeOff().click();
-      expect(preview()).toBeNull();
-      expect(result()).toEqual({ label: 'x', app: notepad });
-    }
-    // An icon under an own image is gone with it.
+  it('has no image once its icon is taken off', async () => {
+    openFor({ label: 'x', image: '34', app: { ...notepad, icon: true } });
+    await settle();
+    takeOff().click();
+    expect(preview()).toBeNull();
+    expect(result()).toEqual({ label: 'x', app: notepad });
+    // Also the icon that came back for an image of the user's own.
+    openFor({ label: 'x', image: '35', app: notepad });
+    takeOff().click();
+    await settle();
+    takeOff().click();
+    await settle();
+    expect(preview()).toBeNull();
+    expect(result()).toEqual({ label: 'x', app: notepad });
+  });
+
+  it('gets its icon when an image of the user’s own is taken off', async () => {
+    openFor({ label: 'x', image: '3d', app: notepad });
+    await settle();
+    takeOff().click();
+    await settle();
+    expect(preview()).not.toBeNull();
+    expect(api.addImage).toHaveBeenCalledTimes(1);
+    expect(result()).toEqual({ label: 'x', image: 'icon1', app: { ...notepad, icon: true } });
+  });
+
+  it('has the icon it read before, without keeping it again', async () => {
     openFor();
     radio('アプリ').click();
     await pick(notepad);
     await chooseOwn('36');
+    const kept = vi.mocked(api.addImage).mock.calls.length;
     takeOff().click();
-    expect(result()).toEqual({ label: 'メモ帳', app: notepad });
+    expect(result()).toEqual({ label: 'メモ帳', image: 'icon1', app: { ...notepad, icon: true } });
+    expect(api.addImage).toHaveBeenCalledTimes(kept);
+    // So for one it was saved with.
+    openFor({ label: 'x', image: '3e', app: { ...notepad, icon: true } });
+    await chooseOwn('3f');
+    takeOff().click();
+    expect(result()).toEqual({ label: 'x', image: '3e', app: { ...notepad, icon: true } });
+  });
+
+  it('gets the icon of the app it has now, not of the one before', async () => {
+    openFor({ label: 'x', image: '4a', app: { ...notepad, icon: true } });
+    await chooseOwn('4b');
+    await pick(tool);
+    takeOff().click();
+    await settle();
+    expect(icons.at(-1)!.app).toEqual(tool);
+    expect(result()).toEqual({ label: 'x', image: 'icon1', app: { ...tool, icon: true } });
+    // Also where the image of the user's own came while the new icon was read.
+    openFor({ label: 'x', image: '4c', app: { ...notepad, icon: true } });
+    held = true;
+    await pick(tool);
+    await chooseOwn('4d');
+    takeOff().click();
+    expect(preview()).toBeNull();
+    expect(saveButton().disabled).toBe(true);
+    icons.at(-1)!.answer();
+    await settle();
+    expect(result()).toMatchObject({ image: 'icon2', app: { ...tool, icon: true } });
+  });
+
+  it('has none under the other kinds once the own image is taken off there', async () => {
+    openFor({ label: 'x', image: '4e', app: notepad });
+    radio('キー').click();
+    takeOff().click();
+    await settle();
+    expect(preview()).toBeNull();
+    $('record').click();
+    $('record').dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyA', bubbles: true }));
+    expect(saveButton().disabled).toBe(false);
+    radio('アプリ').click();
+    expect(preview()).not.toBeNull();
+    radio('キー').click();
+    expect(result()).not.toHaveProperty('image');
+    openFor({ label: 'x', image: '4e', app: notepad });
+    radio('文章').click();
+    takeOff().click();
+    await settle();
+    radio('アプリ').click();
+    expect(result()).toMatchObject({ app: { ...notepad, icon: true } });
+  });
+
+  it('changes a name that is still that of the app before', async () => {
+    openFor({ label: 'メモ帳', app: notepad });
+    await pick(tool);
+    expect(nameInput().value).toBe('');
+    expect(nameInput().placeholder).toBe('tool');
+    // Nor does the old one come back with the kind.
+    radio('キー').click();
+    radio('アプリ').click();
+    expect(nameInput().value).toBe('');
+    expect(result()).toMatchObject({ label: 'tool' });
+    // A long one is the automatic name as it is cut.
+    const long = { name: `${'あ'.repeat(19)} abc`, id: 'long' };
+    openFor({ label: 'あ'.repeat(19), app: long });
+    await pick(tool);
+    expect(result()).toMatchObject({ label: 'tool' });
+    // One typed to the same is no name of its own either.
+    openFor({ label: '手', app: notepad });
+    nameInput().value = 'メモ帳';
+    nameInput().dispatchEvent(new Event('input', { bubbles: true }));
+    await pick(tool);
+    expect(result()).toMatchObject({ label: 'tool' });
+  });
+
+  it('leaves a name of the user’s own as the app changes', async () => {
+    openFor({ label: '手', app: notepad });
+    await pick(tool);
+    expect(nameInput().value).toBe('手');
+    openFor({ label: 'メモ帳2', app: notepad });
+    await pick(tool);
+    expect(result()).toMatchObject({ label: 'メモ帳2' });
+  });
+
+  it('does not open the list again on a key held since it was chosen', () => {
+    openFor();
+    radio('アプリ').click();
+    const press = (repeat: boolean) => {
+      const init = { key: 'Enter', repeat, bubbles: true, cancelable: true };
+      const event = new KeyboardEvent('keydown', init);
+      $('editor-app-choose').dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    expect(press(true)).toBe(true);
+    expect(press(false)).toBe(false);
+  });
+
+  it('can be saved once the icon has not come for 10 seconds', async () => {
+    held = true;
+    openFor();
+    radio('アプリ').click();
+    vi.useFakeTimers();
+    try {
+      $('editor-app-choose').click();
+      await vi.advanceTimersByTimeAsync(20);
+      $('app-list').querySelector('button')!.click();
+      await vi.advanceTimersByTimeAsync(9_000);
+      expect(saveButton().disabled).toBe(true);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(saveButton().disabled).toBe(false);
+      expect(result()).not.toHaveProperty('image');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('is not given its icon again by opening it after it was taken off', async () => {
