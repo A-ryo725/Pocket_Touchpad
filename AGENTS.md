@@ -76,6 +76,11 @@
         │   ├── mod.rs       # 映像の取得元の型、OSごとの選択
         │   ├── stream.rs    # WebRTCでの送信（OS非依存）
         │   └── windows/     # 取り込み・変換・圧縮 (#[cfg(windows)])
+        ├── apps/            # ボタンで開くPCのアプリ
+        │   ├── mod.rs       # 型と確かめ方、Launcher トレイト、OSごとの選択
+        │   ├── opener.rs    # 順番に開く専用スレッド（OS非依存）
+        │   ├── icon.rs      # アイコンの画素の変換（OS非依存）
+        │   └── windows.rs   # 一覧、アイコン、ファイルの選択、起動 (#[cfg(windows)])
         ├── display/         # サブモニターで足す仮想モニター
         │   ├── mod.rs       # 型、Monitors トレイト、OSごとの選択
         │   ├── keeper.rs    # 出す・消す・待つの判断（OS非依存）
@@ -111,6 +116,7 @@
 ### 4.3 クロスプラットフォーム・OS抽象化ルール
 - Phase 1 は Windows 10/11 を先行実装するが、OS固有コード（`windows-rs` の `SendInput` 等）をサーバー層やジェスチャー処理に直接書いてはならない。
 - 仮想モニターの出し入れと、ドライバの導入・削除のOS固有コードは `src-tauri/src/display/windows/` の中だけに置き、出し入れは `Monitors` トレイト経由で使う。
+- アプリの一覧、アイコン、起動のOS固有コードは `src-tauri/src/apps/windows.rs` の中だけに置き、開くのは `Launcher` トレイト経由で行う。
 - 画面の取り込みと圧縮のOS固有コードは `src-tauri/src/screen/` の中だけに置き、外からは `Source` として使う。入力は次のとおり。
 - 必ず `src-tauri/src/input/mod.rs` の `InputBackend` トレイト経由で呼び出し、OS固有実装は `#[cfg(target_os = "windows")]` / `#[cfg(target_os = "macos")]` で分離する。
 - ショートカット定義はOS非依存の論理キー表現を用い、Windows（`Ctrl`/`Alt`/`Win`）と macOS（`Cmd`/`Option`）の変換およびデフォルトプリセット自動切替を綺麗に行える構造にする。
@@ -157,7 +163,7 @@ cargo clippy --all-targets -- -D warnings
 - [ ] ホットパスにJSONパースや不要な待ち時間が混入していないか
 - [ ] スマホ画面に設定ボタンなど誤操作を招く要素が増えていないか
 - [ ] `src-mobile/dist` の合計サイズが 100KB 以下か
-- [ ] OS固有APIが `input/`・`screen/`・`display/` 抽象化層の外に漏れていないか
+- [ ] OS固有APIが `input/`・`screen/`・`display/`・`apps/` 抽象化層の外に漏れていないか
 - [ ] 異常切断時のマウスボタン・修飾キー自動解放が壊れていないか
 - [ ] Phase 1（MVP）のスコープを逸脱した過剰実装になっていないか
 
@@ -165,7 +171,7 @@ cargo clippy --all-targets -- -D warnings
 
 ## 7. エージェント作業フロー
 
-1. **要件確認**: 着手前に `requirements.md` の対象ID（F-01〜F-33等）とフェーズを確認する。
+1. **要件確認**: 着手前に `requirements.md` の対象ID（F-01〜F-53等）とフェーズを確認する。
 2. **設計先行**: 複数モジュールに跨る変更（プロトコル・状態機械・OS入力層）は、コードを書く前に対象ファイルとデータフローを簡潔に整理する。
 3. **小さく実装・即検証**: 特にタッチパッドの操作感（加速度・タップ閾値・スクロール慣性）はパラメータ調整が重要なため、定数をハードコードせず設定構造体に集約する。
 4. **ビルドとテストの確認**: 変更したすべてのターゲット（TS型チェック・Viteビルド・`cargo test`・`cargo clippy`）が通ることを確認してから完了報告を行う。
