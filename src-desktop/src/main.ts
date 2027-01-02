@@ -4,6 +4,7 @@ import { watchAutoHide } from './autohide';
 import { createDeckSettings } from './deck';
 import { createDiagnosis } from './diagnosis';
 import { createShortcutEditor } from './editor';
+import { TOUCHPAD_SHORTCUTS_ENABLED } from './features';
 import { createGestureSettings } from './gestures';
 import { createHotkeySettings, hotkeyWarning } from './hotkey';
 import { icon } from './icon';
@@ -12,6 +13,7 @@ import { createMonitorSettings, showLicenses } from './monitor';
 import { bindControls, createStore, showScreenProblem } from './settings';
 import { createStartup } from './startup';
 import { createTabs } from './tabs';
+import { createThemeSettings } from './theme';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -142,8 +144,13 @@ function render(state: AppState) {
   showScreenProblem(state.status.screenProblem);
   hotkey.show(state);
   startup.show(state);
-  shortcuts.show(state.settings.shortcuts, state.os);
-  gestures.show(state.settings.gestures, state.settings.shortcuts, state.os);
+  theme.show(state.settings.theme);
+  if (TOUCHPAD_SHORTCUTS_ENABLED) shortcuts.show(state.settings.shortcuts, state.os);
+  gestures.show(
+    state.settings.gestures,
+    TOUCHPAD_SHORTCUTS_ENABLED ? state.settings.shortcuts : [],
+    state.os,
+  );
   deck.show(state.settings.deck, state.os);
   showNotices();
 }
@@ -192,6 +199,8 @@ const startup = createStartup({
   setStartMenu: (on) => store.run(() => api.setStartMenu(on)),
   answer: (autostart, startMenu) => store.run(() => api.answerOffer(autostart, startMenu)),
 });
+
+const theme = createThemeSettings({ change: store.change });
 
 const diagnosis = createDiagnosis();
 

@@ -620,6 +620,7 @@ describe('Connection', () => {
         mode: 'touchpad',
         screen: false,
         screenAspect: 1.6,
+        theme: 'auto',
         layout: 0,
         layouts,
       }),
@@ -646,6 +647,7 @@ describe('Connection', () => {
       mode: 'monitor',
       screen: false,
       screenAspect: 1.6,
+      theme: 'auto',
       layout: 0,
       layouts,
     });

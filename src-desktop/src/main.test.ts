@@ -24,6 +24,7 @@ const state = {
       tap: { type: 'none' },
     },
     openHotkey: { enabled: true, modifiers: ['ctrl', 'alt'], key: 'KeyO' },
+    theme: 'auto',
     deck: {
       selected: 0,
       layouts: ['お絵かき', '動画編集', '普段使い'].map((name) => ({
@@ -409,5 +410,15 @@ it('syncs the active deck tab on deck-layout events unless editing', async () =>
   app.emitDeckLayout(1);
   await settle();
   expect(tabs()[2]!.getAttribute('aria-selected')).toBe('true');
+});
+
+it('hides touchpad shortcuts and switches theme mode from その他 tab', async () => {
+  expect(document.getElementById('shortcuts')!.hidden).toBe(true);
+  const light = document.querySelector<HTMLInputElement>('input[name="theme"][value="light"]')!;
+  light.checked = true;
+  light.dispatchEvent(new Event('change', { bubbles: true }));
+  await settle();
+  expect(document.documentElement.dataset.theme).toBe('light');
+  expect((app.savedSettings.at(-1) as Record<string, unknown>).theme).toBe('light');
 });
 

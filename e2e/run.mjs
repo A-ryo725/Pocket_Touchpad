@@ -139,6 +139,7 @@ async function newContext(browser, size = { width: 390, height: 760 }, screen = 
     screen,
     hasTouch: true,
     isMobile: true,
+    colorScheme: 'dark',
   });
   // Lets a step keep the PC's word from the page for a while, so that what the
   // page sends meanwhile is as sent before it heard. Pings are not text.
@@ -328,7 +329,7 @@ async function main(browser, binary, host) {
   });
 
   await step('the only controls are the shortcuts and click buttons', async () => {
-    assert.deepEqual(await phone.controls(), [...LABELS, '左', '右']);
+    assert.deepEqual(await phone.controls(), [...LABELS, 'L', 'R']);
   });
 
   await step('one finger moves the cursor as soon as it passes 4px', async (from) => {

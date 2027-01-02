@@ -26,6 +26,12 @@ pub use shortcuts::{default_shortcuts, Shortcut};
 use crate::input::{Key, TargetOs};
 use crate::protocol::Gesture;
 
+/// タッチパッドのショートカットボタン機能を有効にするか。
+/// 現在は廃止扱い（将来の再有効化に備えてコードと設定互換性は保持）。
+/// 再有効化する場合は `true` に戻し、`src-desktop/src/features.ts` と
+/// `src-mobile/src/ui.ts` の `TOUCHPAD_SHORTCUTS_ENABLED` も `true` にする。
+pub const TOUCHPAD_SHORTCUTS_ENABLED: bool = false;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BarPosition {
@@ -76,6 +82,16 @@ pub enum MonitorKind {
     Mirror,
 }
 
+/// Appearance theme for the desktop window and connected phone/tablet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeMode {
+    #[default]
+    Auto,
+    Dark,
+    Light,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -120,6 +136,8 @@ pub struct Settings {
     /// Opens the window with the QR code.
     #[serde(deserialize_with = "hotkey::read_open")]
     pub open_hotkey: Hotkey,
+    /// Appearance theme synced to the desktop window and phone/tablet.
+    pub theme: ThemeMode,
     /// The offer to start at sign-in and to add the Start menu entry has been
     /// answered. What was switched on is held by Windows, not here.
     pub start_offered: bool,
@@ -152,6 +170,7 @@ impl Default for Settings {
             pen_background: None,
             preferred_ip: None,
             open_hotkey: Hotkey::open_default(),
+            theme: ThemeMode::Auto,
             start_offered: false,
         }
     }
@@ -250,7 +269,7 @@ impl Settings {
         let config = ClientConfig {
             kind: "config",
             show_buttons: self.show_buttons,
-            show_shortcut_bar: self.show_shortcut_bar,
+            show_shortcut_bar: TOUCHPAD_SHORTCUTS_ENABLED && self.show_shortcut_bar,
             shortcut_bar_position: self.shortcut_bar_position,
             orientation: self.orientation,
             tap_click: self.tap_click,
@@ -283,6 +302,7 @@ impl Settings {
             screen,
             screen_aspect,
             background,
+            theme: self.theme,
         };
         serde_json::to_string(&config).expect("plain data serializes")
     }
@@ -348,6 +368,7 @@ struct ClientConfig<'a> {
     screen_aspect: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     background: Option<ImageId>,
+    theme: ThemeMode,
 }
 
 #[derive(Serialize)]
@@ -606,6 +627,7 @@ mod tests {
                 enabled: false,
                 combo: hotkey(&[Modifier::Alt], Key::F3),
             },
+            theme: ThemeMode::Dark,
             start_offered: true,
             deck: changed_deck(),
             touchpad_background: None,
@@ -695,6 +717,7 @@ mod tests {
         assert_eq!(value["orientation"], json!("landscape"));
         assert_eq!(value["preferredIp"], json!("192.168.1.20"));
         assert_eq!(value["palmRejection"], json!("auto"));
+        assert_eq!(value["theme"], json!("dark"));
         assert_eq!(
             value["shortcuts"][0],
             json!({"id": 3, "label": "閉じる", "modifiers": ["primary"], "key": "KeyW"})
@@ -1367,7 +1390,7 @@ mod tests {
             json!({
                 "type": "config",
                 "showButtons": true,
-                "showShortcutBar": true,
+                "showShortcutBar": TOUCHPAD_SHORTCUTS_ENABLED,
                 "shortcutBarPosition": "top",
                 "orientation": "landscape",
                 "tapClick": false,
@@ -1382,8 +1405,46 @@ mod tests {
                 "screen": true,
                 "screenAspect": 1.6,
                 "layout": 2,
+                "theme": "dark",
             })
         );
+    }
+
+    #[test]
+    fn retired_shortcut_bar_is_hidden_in_client_config_but_kept_on_disk() {
+        let settings = Settings {
+            show_shortcut_bar: true,
+            ..Settings::default()
+        };
+        let disk: Value = serde_json::to_value(&settings).unwrap();
+        assert_eq!(disk["showShortcutBar"], json!(true));
+        let client: Value = serde_json::from_str(&settings.client_config_json(false, 1.6)).unwrap();
+        assert_eq!(client["showShortcutBar"], json!(TOUCHPAD_SHORTCUTS_ENABLED));
+    }
+
+    #[test]
+    fn theme_defaults_to_auto_and_round_trips() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        fs::write(&path, r#"{"pointerSpeed": 1.25}"#).unwrap();
+        let (_, loaded) = SettingsStore::load(&path);
+        assert_eq!(loaded.theme, ThemeMode::Auto);
+
+        for (mode, expected) in [
+            (ThemeMode::Auto, "auto"),
+            (ThemeMode::Dark, "dark"),
+            (ThemeMode::Light, "light"),
+        ] {
+            let settings = Settings {
+                theme: mode,
+                ..Settings::default()
+            };
+            let disk: Value = serde_json::to_value(&settings).unwrap();
+            assert_eq!(disk["theme"], json!(expected));
+            let client: Value =
+                serde_json::from_str(&settings.client_config_json(false, 1.6)).unwrap();
+            assert_eq!(client["theme"], json!(expected));
+        }
     }
 
     #[test]

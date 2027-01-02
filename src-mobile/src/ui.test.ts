@@ -28,11 +28,23 @@ let sheet: FakeElement;
 let sheetName: FakeElement;
 let app: FakeElement;
 let pad: FakeElement;
+let root: FakeElement;
+let themeMeta: { content: string };
 let page: EventTarget;
 let calls: string[];
 let ui: ReturnType<typeof createUi>;
 
-beforeEach(() => {
+const makeUi = (shortcutBar = false) =>
+  createUi(
+    {
+      shortcut: (id) => calls.push(`shortcut ${id}`),
+      press: (b) => calls.push(b === Button.Left ? 'press' : 'press right'),
+      release: () => calls.push('release'),
+    },
+    { shortcutBar },
+  );
+
+function reset(shortcutBar = false) {
   left = new FakeElement();
   left.dataset.button = 'left';
   page = new EventTarget();
@@ -43,6 +55,8 @@ beforeEach(() => {
   sheetName = new FakeElement();
   app = new FakeElement();
   pad = new FakeElement();
+  root = new FakeElement('html');
+  themeMeta = { content: '#000000' };
   const known: Record<string, FakeElement> = {
     app,
     pad,
@@ -53,16 +67,18 @@ beforeEach(() => {
     'sheet-name': sheetName,
   };
   vi.stubGlobal('document', {
+    documentElement: root,
     getElementById: (id: string) => known[id] ?? new FakeElement(),
+    querySelector: (sel: string) => (sel === 'meta[name="theme-color"]' ? themeMeta : null),
     createElement: (tag: string) => new FakeElement(tag),
   });
   vi.stubGlobal('addEventListener', page.addEventListener.bind(page));
   calls = [];
-  ui = createUi({
-    shortcut: (id) => calls.push(`shortcut ${id}`),
-    press: (b) => calls.push(b === Button.Left ? 'press' : 'press right'),
-    release: () => calls.push('release'),
-  });
+  ui = makeUi(shortcutBar);
+}
+
+beforeEach(() => {
+  reset(false);
 });
 
 afterEach(() => vi.unstubAllGlobals());
@@ -151,7 +167,32 @@ describe('a zone button held over a reconnect', () => {
   });
 });
 
+describe('shortcut bar retired by default', () => {
+  it('keeps the bar hidden and empty even when showShortcutBar is true', () => {
+    ui = createUi({
+      shortcut: (id) => calls.push(`shortcut ${id}`),
+      press: () => {},
+      release: () => {},
+    });
+    ui.apply({
+      showButtons: true,
+      showShortcutBar: true,
+      shortcutBarPosition: 'top',
+      shortcuts: [{ id: 7, label: 'コピー' }],
+      paused: false,
+      mode: 'touchpad',
+      screenAspect: 1.6,
+    } as unknown as ClientConfig);
+    expect(bar.hidden).toBe(true);
+    expect(bar.children).toEqual([]);
+  });
+});
+
 describe('while the PC is paused', () => {
+  beforeEach(() => {
+    reset(true);
+  });
+
   const config = (paused: boolean) =>
     ({
       showButtons: true,
@@ -218,6 +259,10 @@ describe('while the PC is paused', () => {
 });
 
 describe('as a pen tablet or a second monitor', () => {
+  beforeEach(() => {
+    reset(true);
+  });
+
   const config = (mode: Mode, paused = false) =>
     ({
       showButtons: true,
@@ -287,6 +332,10 @@ describe('as a pen tablet or a second monitor', () => {
 });
 
 describe('the shortcut bar', () => {
+  beforeEach(() => {
+    reset(true);
+  });
+
   const [ONE, TWO] = ['1'.repeat(32), '2'.repeat(32)];
   const config = (patch: Partial<ClientConfig> = {}) =>
     ({
@@ -334,5 +383,53 @@ describe('the shortcut bar', () => {
     expect(keys()).toHaveLength(1);
     expect(keys()[0]).not.toBe(before);
     expect(keys()[0]!.picture!.src).toBe(`/images/${TWO}`);
+  });
+});
+
+describe('theme switching', () => {
+  it('follows dark, light, and auto OS preference including live media changes', () => {
+    let matchesLight = true;
+    const listeners = new Set<() => void>();
+    vi.stubGlobal('matchMedia', () => ({
+      get matches() {
+        return matchesLight;
+      },
+      addEventListener: (_type: string, cb: () => void) => listeners.add(cb),
+    }));
+
+    const localUi = makeUi(false);
+    // Initial paint follows OS preference before any config arrives.
+    expect(root.dataset.theme).toBe('light');
+    expect(themeMeta.content).toBe('#efeee9');
+
+    const applyThemeConfig = (theme: ClientConfig['theme']) =>
+      localUi.apply({
+        showButtons: true,
+        showShortcutBar: false,
+        shortcutBarPosition: 'top',
+        shortcuts: [],
+        paused: false,
+        mode: 'touchpad',
+        screenAspect: 1.6,
+        theme,
+      } as unknown as ClientConfig);
+
+    applyThemeConfig('dark');
+    expect(root.dataset.theme).toBe('dark');
+    expect(themeMeta.content).toBe('#000000');
+
+    applyThemeConfig('light');
+    expect(root.dataset.theme).toBe('light');
+    expect(themeMeta.content).toBe('#efeee9');
+
+    matchesLight = false;
+    applyThemeConfig('auto');
+    expect(root.dataset.theme).toBe('dark');
+    expect(themeMeta.content).toBe('#000000');
+
+    matchesLight = true;
+    for (const cb of listeners) cb();
+    expect(root.dataset.theme).toBe('light');
+    expect(themeMeta.content).toBe('#efeee9');
   });
 });

@@ -30,6 +30,7 @@ function start(initial: Shortcut[]) {
 
 beforeEach(() => {
   loadPage();
+  $('shortcuts').hidden = false;
   held = [];
   editor = createShortcutEditor({
     recording: (on) => held.push(on),

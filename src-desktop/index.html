@@ -44,6 +44,7 @@
       <symbol id="i-grid" viewBox="0 0 20 20"><path d="M4 4h5v5H4zM11 4h5v5h-5zM4 11h5v5H4zM11 11h5v5h-5z"/></symbol>
       <symbol id="i-warning" viewBox="0 0 20 20"><path d="M10 3l7.8 13.5H2.2zM10 8v4M10 14.3h.01"/></symbol>
       <symbol id="i-error" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.5"/><path d="M10 6v5M10 13.8h.01"/></symbol>
+      <symbol id="i-theme" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor" stroke="none"/></symbol>
     </svg>
 
     <div id="notices" role="alert"></div>
@@ -344,12 +345,12 @@
                 <span class="text">クリックボタンを表示</span>
                 <input type="checkbox" role="switch" data-setting="showButtons" />
               </label>
-              <label class="card toggle">
+              <label class="card toggle" data-touchpad-shortcuts hidden>
                 <svg class="icon" aria-hidden="true"><use href="#i-keyboard" /></svg>
                 <span class="text">ショートカットバーを表示</span>
                 <input type="checkbox" role="switch" data-setting="showShortcutBar" />
               </label>
-              <label class="card choice">
+              <label class="card choice" data-touchpad-shortcuts hidden>
                 <svg class="icon" aria-hidden="true"><use href="#i-dock" /></svg>
                 <span class="text">バーの位置</span>
                 <span class="combo">
@@ -415,7 +416,7 @@
           </div>
         </section>
 
-        <section id="shortcuts" data-touchpad-only>
+        <section id="shortcuts" data-touchpad-only data-touchpad-shortcuts hidden>
           <h2>ショートカット</h2>
           <ul id="shortcut-list"></ul>
           <p id="shortcut-empty" class="card standalone" hidden>ショートカットはありません。</p>
@@ -462,6 +463,21 @@
 
       <div role="tabpanel" id="panel-other" aria-labelledby="tab-other" hidden>
         <h1>その他</h1>
+
+        <fieldset>
+          <legend>表示</legend>
+          <div class="group">
+            <div class="card theme-card" id="theme-picker">
+              <svg class="icon" aria-hidden="true"><use href="#i-theme" /></svg>
+              <span class="text" id="theme-label">外観モード</span>
+              <div class="segmented" role="radiogroup" aria-labelledby="theme-label">
+                <label><input type="radio" name="theme" value="auto" /><span>自動</span></label>
+                <label><input type="radio" name="theme" value="dark" /><span>ダークモード</span></label>
+                <label><input type="radio" name="theme" value="light" /><span>ホワイトモード</span></label>
+              </div>
+            </div>
+          </div>
+        </fieldset>
 
         <section id="licenses" aria-labelledby="licenses-title" hidden>
           <h2 id="licenses-title">使用しているソフト</h2>

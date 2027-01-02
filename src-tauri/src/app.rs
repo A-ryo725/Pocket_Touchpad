@@ -38,7 +38,9 @@ use self::hotkey::PluginHotkeys;
 use self::saver::Saver;
 use self::view::{AppState, License};
 use crate::apps::{self, Opener};
-use crate::config::{Hotkey, ImageId, ImageStore, Settings, SettingsStore, MAX_IMAGE_BYTES};
+use crate::config::{
+    Hotkey, ImageId, ImageStore, Settings, SettingsStore, ThemeMode, MAX_IMAGE_BYTES,
+};
 use crate::display::platform_monitors;
 use crate::input::{platform_backend, InputEngine};
 use crate::network::candidates;
@@ -231,9 +233,13 @@ fn licenses() -> Vec<License> {
 }
 
 #[tauri::command]
-fn update_settings(app: Shared, settings: Settings) -> AppState {
+fn update_settings(handle: AppHandle, app: Shared, settings: Settings) -> AppState {
     app.controller.update_settings(settings);
-    app.controller.state()
+    let state = app.controller.state();
+    if let Some(window) = handle.get_webview_window(WINDOW) {
+        apply_window_theme(&window, state.settings.theme);
+    }
+    state
 }
 
 #[tauri::command]
@@ -536,11 +542,17 @@ fn open_window(app: &AppHandle, by: Opening) -> tauri::Result<()> {
         window.show()?;
         return window.set_focus();
     }
-    // No theme is set, so the title bar and the page follow the system's. The
-    // window shows before the page paints, so it stays hidden until it has the
-    // matching background.
+    let mode = app
+        .try_state::<Arc<App>>()
+        .map(|shared| shared.controller.hub.settings().theme)
+        .unwrap_or_default();
+    let chosen = window_theme(mode);
+    // In Auto mode no theme is set, so the title bar and the page follow the
+    // system's. The window shows before the page paints, so it stays hidden
+    // until it has the matching background.
     let window = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::default())
         .title("PocketPad")
+        .theme(chosen)
         .inner_size(WINDOW_SIZE.0, WINDOW_SIZE.1)
         .min_inner_size(MIN_WINDOW_SIZE.0, MIN_WINDOW_SIZE.1)
         // On a small or scaled screen it would otherwise reach under the taskbar.
@@ -554,7 +566,7 @@ fn open_window(app: &AppHandle, by: Opening) -> tauri::Result<()> {
         })
         .build()?;
     // Only looks: a failure must not keep the window from opening.
-    if let Ok(theme) = window.theme() {
+    if let Some(theme) = chosen.or_else(|| window.theme().ok()) {
         let _ = window.set_background_color(Some(background(theme)));
     }
     let painted = window.clone();
@@ -600,6 +612,22 @@ fn look_at_driver(shared: Arc<App>) {
             shared.changed.notify_one();
         }
     });
+}
+
+fn window_theme(mode: ThemeMode) -> Option<Theme> {
+    match mode {
+        ThemeMode::Auto => None,
+        ThemeMode::Dark => Some(Theme::Dark),
+        ThemeMode::Light => Some(Theme::Light),
+    }
+}
+
+fn apply_window_theme(window: &WebviewWindow, mode: ThemeMode) {
+    let chosen = window_theme(mode);
+    let _ = window.set_theme(chosen);
+    if let Some(effective) = chosen.or_else(|| window.theme().ok()) {
+        let _ = window.set_background_color(Some(background(effective)));
+    }
 }
 
 /// The page's own background (`--window` in `style.css`).

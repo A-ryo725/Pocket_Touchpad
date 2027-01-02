@@ -1,4 +1,5 @@
 import type { AppState, Driver, License, Settings } from './api';
+import { TOUCHPAD_SHORTCUTS_ENABLED } from './features';
 import { showSettings } from './settings';
 
 export interface MonitorOptions {
@@ -45,6 +46,8 @@ export function createMonitorSettings(form: HTMLFormElement, options: MonitorOpt
   const section = $('monitor');
   /** The settings that are shown only while the tablet is a touchpad. */
   const padOnly = [...document.querySelectorAll<HTMLElement>('[data-touchpad-only]')];
+  /** Touchpad shortcut controls kept hidden while the feature is disabled. */
+  const shortcutParts = [...document.querySelectorAll<HTMLElement>('[data-touchpad-shortcuts]')];
   /** And those only while it is the left-hand device. */
   const deckOnly = [...document.querySelectorAll<HTMLElement>('[data-deck-only]')];
 
@@ -95,8 +98,21 @@ export function createMonitorSettings(form: HTMLFormElement, options: MonitorOpt
       [deckOnly, 'deck'],
     ] as const) {
       const hide = shown.mode !== mode;
-      focusLost ||= hide && parts.some((part) => part.contains(document.activeElement));
-      for (const part of parts) part.hidden = hide;
+      for (const part of parts) {
+        const hidePart =
+          hide ||
+          (mode === 'touchpad' &&
+            !TOUCHPAD_SHORTCUTS_ENABLED &&
+            part.hasAttribute('data-touchpad-shortcuts'));
+        focusLost ||= hidePart && part.contains(document.activeElement);
+        part.hidden = hidePart;
+      }
+    }
+    for (const part of shortcutParts) {
+      if (part.hasAttribute('data-touchpad-only')) continue;
+      const hidePart = !TOUCHPAD_SHORTCUTS_ENABLED;
+      focusLost ||= hidePart && part.contains(document.activeElement);
+      part.hidden = hidePart;
     }
     extend.disabled = working || driver === 'unsupported';
     mirror.disabled = working;

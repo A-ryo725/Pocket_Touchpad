@@ -155,6 +155,9 @@ export interface Shortcut extends Face {
 /** `auto` ignores palms on a tablet's screen only. */
 export type PalmRejection = 'auto' | 'on' | 'off';
 
+/** Appearance theme chosen on the PC. */
+export type Theme = 'auto' | 'dark' | 'light';
+
 /** What the PC has the phone or tablet be. */
 export type Mode = 'touchpad' | 'pen' | 'monitor' | 'deck';
 
@@ -209,6 +212,8 @@ export interface ClientConfig {
   screenAspect: number;
   /** Background image for the current mode, chosen by the PC. */
   background?: string;
+  /** Appearance theme synced from the PC. */
+  theme: Theme;
 }
 
 /** Nothing but a number goes into the address the image is fetched from. */
@@ -257,6 +262,7 @@ export function parseConfig(text: string): ClientConfig | null {
     ['auto', 'portrait', 'landscape'].includes(config.orientation) &&
     ['auto', 'on', 'off'].includes(config.palmRejection) &&
     ['touchpad', 'pen', 'monitor', 'deck'].includes(config.mode) &&
+    ['auto', 'dark', 'light'].includes(config.theme) &&
     Number.isFinite(config.screenAspect) &&
     config.screenAspect > 0 &&
     isImageId(config.background) &&

@@ -3,6 +3,8 @@ import { listen } from '@tauri-apps/api/event';
 
 export type Modifier = 'primary' | 'ctrl' | 'alt' | 'shift' | 'meta';
 export type Os = 'windows' | 'macos';
+/** Appearance theme synced with the PC window and mobile/tablet UI. */
+export type Theme = 'auto' | 'dark' | 'light';
 /** What the phone or tablet is used as. */
 export type Mode = 'touchpad' | 'pen' | 'monitor' | 'deck';
 /** What a sub-monitor shows: a screen of its own, or the main one. */
@@ -152,6 +154,7 @@ export interface Settings {
   deck: Deck;
   preferredIp: string | null;
   openHotkey: Hotkey;
+  theme: Theme;
   /** The offer of the first run has been answered. */
   startOffered: boolean;
 }

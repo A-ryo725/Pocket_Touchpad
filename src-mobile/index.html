@@ -6,6 +6,8 @@
       name="viewport"
       content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
     />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" content="#000000" />
     <title>PocketPad</title>
     <link rel="stylesheet" href="/src/style.css" />
   </head>
@@ -15,8 +17,8 @@
       <div id="bar" hidden></div>
       <div id="pad"><div id="sheet" hidden><span id="sheet-name">ペンタブ</span><video autoplay playsinline muted hidden></video></div></div>
       <div id="zone" hidden>
-        <button type="button" data-button="left">左</button>
-        <button type="button" data-button="right">右</button>
+        <button type="button" data-button="left" aria-label="左クリック">L</button>
+        <button type="button" data-button="right" aria-label="右クリック">R</button>
       </div>
       <div id="deck" hidden>
         <div id="dial"><span id="dial-mark"></span><span id="dial-name"></span><span id="dial-dots"></span><span id="dial-switch" hidden></span></div>

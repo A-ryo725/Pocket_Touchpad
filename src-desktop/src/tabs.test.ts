@@ -136,8 +136,9 @@ describe('what each holds', () => {
     }
   });
 
-  it('その他 has the software used', () => {
+  it('その他 has the theme picker and the software used', () => {
     expect(heading('other')).toEqual(['その他']);
+    expect(holds('other', 'theme-picker')).toBe(true);
     expect(holds('other', 'licenses')).toBe(true);
     expect($('licenses-title').textContent).toBe('使用しているソフト');
   });

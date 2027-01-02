@@ -56,7 +56,7 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme='light']) {
     --window: #151618;
     --card: #1d1f22;
     --card-subtle: #181a1d;
@@ -99,7 +99,58 @@
     --warning-ground: rgb(217 168 91 / 12%);
     --error: #d97c74;
     --error-ground: rgb(217 124 116 / 12%);
+    color-scheme: dark;
   }
+}
+
+:root[data-theme='dark'] {
+  --window: #151618;
+  --card: #1d1f22;
+  --card-subtle: #181a1d;
+  --stroke: rgb(255 255 255 / 7%);
+  --divider: rgb(255 255 255 / 6%);
+  --text: #ecebe6;
+  --text-2: #9a9b9f;
+  --text-disabled: rgb(236 235 230 / 34%);
+  --accent: #7ea3bf;
+  --accent-hover: #90b2cb;
+  --accent-pressed: #6d92ae;
+  --accent-soft: rgb(126 163 191 / 14%);
+  --on-accent: #121518;
+  --accent-disabled: rgb(255 255 255 / 14%);
+  --on-accent-disabled: rgb(255 255 255 / 45%);
+  --control: rgb(255 255 255 / 5%);
+  --control-hover: rgb(255 255 255 / 9%);
+  --control-pressed: rgb(255 255 255 / 4%);
+  --control-border: rgb(255 255 255 / 10%);
+  --strong: rgb(255 255 255 / 26%);
+  --switch-off: rgb(255 255 255 / 13%);
+  --switch-thumb: #d8d7d2;
+  --subtle-hover: rgb(255 255 255 / 5%);
+  --subtle-pressed: rgb(255 255 255 / 8%);
+  --thumb: #2b2e33;
+  --input-active: #141618;
+  --flyout: #24262a;
+  --dialog: #1d1f22;
+  --dialog-footer: #16181a;
+  --dialog-stroke: rgb(255 255 255 / 10%);
+  --tooltip-bg: #2a2d32;
+  --tooltip-text: #ecebe6;
+  --qr-ground: #f4f4f0;
+  --scrollbar: rgb(255 255 255 / 24%);
+  --shade: rgb(0 0 0 / 48%);
+  --focus: #7ea3bf;
+  --focus-inner: #151618;
+  --success: #79a88c;
+  --warning: #d9a85b;
+  --warning-ground: rgb(217 168 91 / 12%);
+  --error: #d97c74;
+  --error-ground: rgb(217 124 116 / 12%);
+  color-scheme: dark;
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
 }
 
 * {
@@ -1461,10 +1512,11 @@ kbd {
 
 #deck-dial-button {
   position: relative;
-  width: min(100%, 152px);
+  width: min(100%, 168px);
   aspect-ratio: 1;
   justify-self: center;
-  padding: 20px;
+  gap: 2px;
+  padding: 14% 16%;
   border: 1px solid var(--control-border);
   border-radius: 50%;
   background: var(--card);
@@ -1499,8 +1551,8 @@ kbd {
   & small {
     max-width: 100%;
     overflow: hidden;
-    font-size: 11px;
-    line-height: 14px;
+    font-size: 10.5px;
+    line-height: 13px;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -1716,6 +1768,65 @@ main:focus {
 
 #blocked button {
   flex: none;
+}
+
+/* Appearance theme selector */
+
+.theme-card {
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+
+.segmented {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--stroke);
+  border-radius: var(--radius-sm);
+  background: var(--card-subtle);
+
+  & label {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    padding: 5px 11px;
+    border-radius: var(--radius-xs);
+    color: var(--text-2);
+    font-size: 12.5px;
+    font-weight: 500;
+    line-height: 16px;
+    cursor: pointer;
+    transition:
+      background-color var(--dur) var(--ease),
+      color var(--dur) var(--ease),
+      box-shadow var(--dur) var(--ease);
+  }
+
+  & label:hover {
+    color: var(--text);
+  }
+
+  & input[type='radio'] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  & label:has(input:checked) {
+    background: var(--card);
+    color: var(--text);
+    box-shadow:
+      0 1px 2px var(--shade),
+      inset 0 0 0 1px var(--stroke);
+  }
+
+  & label:has(input:focus-visible) {
+    outline: 2px solid var(--focus);
+    outline-offset: 1px;
+  }
 }
 
 /* Licenses */

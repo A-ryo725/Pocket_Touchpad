@@ -2,6 +2,7 @@
 import { expect, it } from 'vitest';
 import type { AppState, Driver, Settings } from './api';
 import { loadPage } from './dom';
+import { TOUCHPAD_SHORTCUTS_ENABLED } from './features';
 import { createMonitorSettings, showLicenses } from './monitor';
 import { bindControls, createStore } from './settings';
 import { createTabs } from './tabs';
@@ -481,7 +482,7 @@ const ALL_GROUPS = [
   '操作感',
   '3本指の操作',
   'スマホの画面',
-  'ショートカット',
+  ...(TOUCHPAD_SHORTCUTS_ENABLED ? ['ショートカット'] : []),
 ];
 const ALWAYS = ['使い方'];
 
@@ -523,7 +524,8 @@ it('leaves the focus on the use when the PC hides what had it', async () => {
   // Opened anew while an install was at work, which turns the use when done.
   const window = open({ busy: true });
   const speed = document.querySelector<HTMLInputElement>('[data-setting="pointerSpeed"]')!;
-  for (const focused of [speed, $('add')]) {
+  const buttons = document.querySelector<HTMLInputElement>('[data-setting="showButtons"]')!;
+  for (const focused of [speed, buttons]) {
     window.pc.settings.mode = 'touchpad';
     window.tell({ busy: true });
     await settle();
@@ -553,10 +555,13 @@ it('does not move a focus that stays in sight when it hides the rest', async () 
 
 it('shows the settings of the left-hand device only while it is one', async () => {
   const window = open();
-  const touchpad = () => [...document.querySelectorAll<HTMLElement>('[data-touchpad-only]')];
+  const touchpad = () =>
+    [...document.querySelectorAll<HTMLElement>('[data-touchpad-only]:not([data-touchpad-shortcuts])')];
+  const shortcuts = () => [...document.querySelectorAll<HTMLElement>('[data-touchpad-shortcuts]')];
   const deck = () => [...document.querySelectorAll<HTMLElement>('[data-deck-only]')];
   expect(deck().length).toBeGreaterThan(0);
   expect(deck().every((part) => part.hidden)).toBe(true);
+  expect(shortcuts().every((part) => part.hidden === !TOUCHPAD_SHORTCUTS_ENABLED)).toBe(true);
   expect(radio('mode', 'deck').closest('label')!.querySelector('.mode-name')!.textContent).toBe(
     '左手デバイス',
   );
@@ -565,10 +570,12 @@ it('shows the settings of the left-hand device only while it is one', async () =
   expect(window.sent.at(-1)).toMatchObject({ mode: 'deck' });
   expect(deck().every((part) => !part.hidden)).toBe(true);
   expect(touchpad().every((part) => part.hidden)).toBe(true);
+  expect(shortcuts().every((part) => part.hidden)).toBe(true);
 
   await window.choose('mode', 'touchpad');
   expect(deck().every((part) => part.hidden)).toBe(true);
   expect(touchpad().every((part) => !part.hidden)).toBe(true);
+  expect(shortcuts().every((part) => part.hidden === !TOUCHPAD_SHORTCUTS_ENABLED)).toBe(true);
 });
 
 it('keeps the focus in sight when the left-hand device settings go', () => {
