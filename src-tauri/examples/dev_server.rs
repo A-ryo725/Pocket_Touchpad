@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use pocketpad_lib::config::{BarPosition, Mode, MonitorKind, PalmRejection, Settings};
+use pocketpad_lib::config::{BarPosition, Mode, PalmRejection, Settings};
 use pocketpad_lib::display::{nearest, place, Area, Layout, Look, Monitors, Shown, Size, SIZES};
 use pocketpad_lib::input::{
     Aim, Contact, InputBackend, InputEngine, InputError, Key, MouseButton, PenPhase, PenSample,
@@ -218,13 +218,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--bar-top" => settings.shortcut_bar_position = BarPosition::Top,
             "--ignore-palms" => settings.palm_rejection = PalmRejection::Auto,
             "--pen" => settings.mode = Mode::Pen,
-            "--monitor" => {
-                settings.mode = Mode::Monitor;
-                settings.monitor_kind = MonitorKind::Mirror;
-            }
+            // With no monitor to add, the film stands for what is on it.
+            "--monitor" => settings.mode = Mode::Monitor,
             "--extend" => {
                 settings.mode = Mode::Monitor;
-                settings.monitor_kind = MonitorKind::Extend;
                 extend = true;
             }
             "--screen" => {

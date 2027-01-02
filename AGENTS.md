@@ -31,7 +31,7 @@
   - `rust-embed`：スマホ側Webアセットのバイナリ内包
   - `str0m`：PC画面の映像の送信（WebRTC）。取り込みと圧縮はWindowsの標準機能（DXGI、Media Foundation）
   - OS低レベル入力API：Windowsは `windows` (`SendInput`)、macOSは `core-graphics` (`CGEventPost`)
-  - 仮想モニター（サブモニターの「画面を広げる」）：同梱する署名済みの Virtual Display Driver と、Windowsの標準機能（SetupAPI、ディスプレイ設定）
+  - 仮想モニター（サブモニター）：同梱する署名済みの Virtual Display Driver と、Windowsの標準機能（SetupAPI、ディスプレイ設定）
   - `if-addrs`（LAN IP自動判別）、`qrcode`、`serde` / `serde_json`、`rand`
 - **スマホ側クライアント**: **Vanilla TypeScript + Vite**（React/Vue等のフレームワーク禁止）
 - **通信**: 同一LAN内ローカルHTTP + ローカルWebSocket（Binary Frame、`TCP_NODELAY` 有効）。PC画面の映像だけは、同一LAN内のWebRTC（UDP）で送る
@@ -114,7 +114,7 @@
 - **切断時フェイルセーフ（必須）**: WebSocket切断・タイムアウト・エラー発生時、押下状態にあるすべてのマウスボタンおよび修飾キーをPC側で即座に強制解放する（「クリック/Ctrl押しっぱなし」を絶対に起こさない）。
 - **ワンタイムトークン認証**: 起動ごとに128bit以上のランダムトークンを生成し、未認証またはトークン不一致のWebSocket接続は即座に拒否する。
 - **プライバシー**: 外部サーバーへの通信・アナリティクス・テレメトリ送信を一切実装しない。
-- **単一配布維持**: 仮想マウスドライバや外部ランタイムの別途インストールを必要とする依存関係を追加しない。`src-mobile/dist` は必ず `rust-embed` でPCバイナリに内包する。例外：基本機能はドライバなしで動くこと。サブモニターの拡張だけは、同梱した署名済みドライバを使う人の操作で入れてよい。
+- **単一配布維持**: 仮想マウスドライバや外部ランタイムの別途インストールを必要とする依存関係を追加しない。`src-mobile/dist` は必ず `rust-embed` でPCバイナリに内包する。例外：基本機能はドライバなしで動くこと。サブモニターだけは同梱した署名済みドライバを必須とし、使う人の操作で入れる。
 
 ---
 

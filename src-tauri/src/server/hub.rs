@@ -961,7 +961,7 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::*;
-    use crate::config::{Mode, MonitorKind};
+    use crate::config::Mode;
     use crate::display::{Area, Layout, Look, Shown};
     use crate::input::{
         Aim, Contact, InputBackend, InputError, Key, MouseButton, Navigation, PenPhase, PenSample,
@@ -1434,10 +1434,12 @@ mod tests {
         }
     }
 
-    fn mirroring() -> Settings {
+    /// A pen tablet with the main screen in its frame.
+    fn filming_main() -> Settings {
         Settings {
-            monitor_kind: MonitorKind::Mirror,
-            ..wider()
+            mode: Mode::Pen,
+            mirror_screen: true,
+            ..Settings::default()
         }
     }
 
@@ -1674,13 +1676,13 @@ mod tests {
     }
 
     #[test]
-    fn switching_to_the_same_as_main_shows_the_main_screen() {
+    fn switching_to_a_pen_tablet_shows_the_main_screen() {
         let (hub, recorder, desk) = widening(LONG);
         let claim = tablet(&hub);
         hub.handle(claim.session, finger_down());
         assert_eq!(recorded(&recorder.calls), [true]);
 
-        hub.update_settings(mirroring());
+        hub.update_settings(filming_main());
         // The finger is taken away, not lifted on a screen it was not on.
         assert_eq!(recorded(&recorder.calls), [true, false]);
         let main = aimed_at(area(0, 0, 1920, 1080), (0, 0));
@@ -1735,7 +1737,7 @@ mod tests {
     fn a_monitor_that_would_not_go_is_no_news_of_the_main_screen() {
         let (hub, _, _) = widening(LONG);
         let _claim = tablet(&hub);
-        hub.update_settings(mirroring());
+        hub.update_settings(filming_main());
         hub.monitor_news(News::Failed("外れませんでした。".into()));
         assert_eq!(hub.status().screen_problem, None);
     }
@@ -1997,7 +1999,7 @@ mod tests {
         hub.want_again();
         assert!(!claim.screen.has_changed().unwrap(), "shown anew");
         assert_eq!(picture(&claim), monitor_shown());
-        hub.update_settings(mirroring());
+        hub.update_settings(filming_main());
         eventually("gone", || desk.detached());
         hub.want_again();
         thread::sleep(Duration::from_millis(100));

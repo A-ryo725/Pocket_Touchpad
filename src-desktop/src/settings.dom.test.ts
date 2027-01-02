@@ -90,7 +90,7 @@ describe('what the phone or tablet is used as', () => {
     for (const [i, [name, does]] of [
       ['タッチパッド', '指でカーソルを動かします'],
       ['ペンタブ（タブレットのみ）', 'ペンだけで描けます'],
-      ['サブモニター（タブレットのみ）', '端末の画面をPCの画面として使い、触れて操作できます'],
+      ['サブモニター（タブレットのみ）', '作業スペースが1枚増え、触れて操作できます'],
     ].entries()) {
       expect(texts[i]).toBe(name + does);
     }

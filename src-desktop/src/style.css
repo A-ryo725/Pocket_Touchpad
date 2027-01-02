@@ -847,9 +847,8 @@ legend {
   }
 }
 
-/* The sub-monitor: what it shows, and the driver that widening needs. */
-#monitor,
-#monitor [role='radiogroup'] {
+/* The driver that the sub-monitor needs. */
+#monitor {
   display: grid;
   gap: 2px;
 }

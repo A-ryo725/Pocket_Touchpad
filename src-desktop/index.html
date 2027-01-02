@@ -144,26 +144,16 @@
             </label>
             <label class="card">
               <input type="radio" name="mode" value="monitor" data-setting="mode" />
-              <span class="text">サブモニター（タブレットのみ）<small>端末の画面をPCの画面として使い、触れて操作できます</small></span>
+              <span class="text">サブモニター（タブレットのみ）<small>作業スペースが1枚増え、触れて操作できます</small></span>
             </label>
             <div id="monitor" hidden>
-              <div role="radiogroup" aria-label="サブモニターの映し方">
-                <label class="card sub">
-                  <input type="radio" name="monitorKind" value="extend" data-setting="monitorKind" />
-                  <span class="text">画面を広げる<small>作業スペースが1枚増えます</small></span>
-                </label>
-                <label class="card sub">
-                  <input type="radio" name="monitorKind" value="mirror" data-setting="monitorKind" />
-                  <span class="text">メイン画面と同じ<small>同じ内容を映します</small></span>
-                </label>
-              </div>
               <div id="driver" class="card sub">
                 <p class="text" id="driver-status"></p>
                 <button type="button" id="driver-remove" aria-haspopup="dialog">削除</button>
                 <button type="button" id="driver-cleanup">片付ける</button>
               </div>
               <div id="driver-setup" class="card sub">
-                <p>画面を広げるには、最初に1回だけドライバを入れます。</p>
+                <p>サブモニターには、ドライバが必要です。最初に1回だけ入れます。</p>
                 <ul>
                   <li>入れるもの：Virtual Display Driver 26.12.3（作者：VirtualDrivers、無料）</li>
                   <li>Windowsの確認が2回出ることがあります。管理者の許可と、発行元「SignPath Foundation」の確認です</li>
@@ -173,8 +163,8 @@
                 </ul>
                 <button type="button" id="driver-install" class="primary">ドライバを入れる</button>
               </div>
-              <p id="driver-note" class="card sub" role="status" hidden></p>
             </div>
+            <p id="driver-note" class="card sub" role="status" hidden></p>
             <p id="screen-problem" role="status" hidden></p>
           </fieldset>
 
@@ -428,7 +418,7 @@
       <form method="dialog">
         <div class="content">
           <h2 id="remove-title">ドライバを削除しますか？</h2>
-          <p>画面を広げられなくなります。今広げているときは、「メイン画面と同じ」に変わります。あとで、もう一度入れられます。</p>
+          <p>サブモニターを使えなくなります。今使っているときは、「タッチパッド」に変わります。あとで、もう一度入れられます。</p>
           <p>削除の前に、Windowsで管理者の許可を聞かれます。</p>
         </div>
         <div class="actions">

@@ -22,7 +22,6 @@ function open(display: Partial<Display> = {}, settings: Partial<Settings> = {}) 
   const pc = {
     settings: {
       mode: 'touchpad',
-      monitorKind: 'extend',
       mirrorScreen: false,
       pointerSpeed: 1,
       ...settings,
@@ -69,8 +68,8 @@ function open(display: Partial<Display> = {}, settings: Partial<Settings> = {}) 
     answers(next: () => Promise<void>) {
       answer = next;
     },
-    async choose(name: 'mode' | 'monitorKind', value: string) {
-      const control = radio(name, value);
+    async choose(value: Settings['mode']) {
+      const control = radio('mode', value);
       expect(control.disabled).toBe(false);
       control.checked = true;
       control.dispatchEvent(new Event('input', { bubbles: true }));
@@ -103,13 +102,13 @@ it('shows how to widen the desktop, and saves nothing, until there is a driver',
   const window = open();
   expect(visible('monitor')).toBe(false);
 
-  await window.choose('mode', 'monitor');
+  await window.choose('monitor');
   expect(visible('driver-setup')).toBe(true);
   expect($('driver-status').textContent).toBe('ドライバ：無し');
   expect(button('driver-install').disabled).toBe(false);
   const text = $('driver-setup').textContent!;
   for (const line of [
-    '画面を広げるには、最初に1回だけドライバを入れます。',
+    'サブモニターには、ドライバが必要です。最初に1回だけ入れます。',
     '入れるもの：Virtual Display Driver 26.12.3（作者：VirtualDrivers、無料）',
     'Windowsの確認が2回出ることがあります。管理者の許可と、発行元「SignPath Foundation」の確認です',
     '「常に信頼する」には、チェックを入れなくてかまいません',
@@ -124,36 +123,27 @@ it('shows how to widen the desktop, and saves nothing, until there is a driver',
   // The PC says its state twice a second, which must not undo the choice.
   window.tell();
   expect(checked('mode')).toBe('monitor');
-  expect(checked('monitorKind')).toBe('extend');
   expect(visible('driver-setup')).toBe(true);
 });
 
-it('says nothing of the sub-monitor on moving to another use', async () => {
-  const window = open({}, { monitorKind: 'mirror' });
-  await window.choose('mode', 'monitor');
-  window.sent.length = 0;
-  await window.choose('monitorKind', 'extend');
-  expect(visible('driver-setup')).toBe(true);
-  expect(window.sent).toEqual([]);
-
-  await window.choose('mode', 'pen');
-  expect(visible('monitor')).toBe(false);
-  expect(window.sent).toHaveLength(1);
-  expect(window.sent[0]).toMatchObject({ mode: 'pen', monitorKind: 'mirror' });
-});
-
-it('mirrors the main screen at once, which needs no driver', async () => {
+it('forgets the sub-monitor that waited on moving to another use', async () => {
   const window = open();
-  await window.choose('mode', 'monitor');
-  await window.choose('monitorKind', 'mirror');
+  await window.choose('monitor');
+  await window.choose('pen');
+  expect(visible('monitor')).toBe(false);
+  expect(visible('driver-note')).toBe(false);
+  expect(window.sent.map(({ mode }) => mode)).toEqual(['pen']);
+  // Nor is it turned to once there is a driver.
+  window.tell({ driver: 'ours' });
+  await settle();
   expect(window.sent).toHaveLength(1);
-  expect(window.sent[0]).toMatchObject({ mode: 'monitor', monitorKind: 'mirror' });
-  expect(visible('driver-setup')).toBe(false);
+  expect(checked('mode')).toBe('pen');
+});
 
-  await window.choose('monitorKind', 'extend');
-  expect(window.sent).toHaveLength(1);
-  expect(visible('driver-setup')).toBe(true);
-  expect(checked('monitorKind')).toBe('extend');
+it('has one kind of sub-monitor', () => {
+  open({ driver: 'ours' }, { mode: 'monitor' });
+  expect(document.querySelectorAll('#monitor input')).toHaveLength(0);
+  expect(document.body.textContent).not.toContain('メイン画面と同じ');
 });
 
 it('offers the driver to whoever had it removed elsewhere', () => {
@@ -167,7 +157,7 @@ it('says what there is of the driver, with what can be done about it', () => {
     ['ours', 'ドライバ：あり', ['driver-remove']],
     ['other', 'ドライバ：あり（ほかの方法で導入）', []],
     ['unfinished', 'ドライバ：途中で止まっています', ['driver-cleanup']],
-    ['unsupported', 'このPCでは画面を広げられません。', []],
+    ['unsupported', 'このPCではサブモニターを使えません。', []],
   ];
   for (const [driver, text, buttons] of rows) {
     open({ driver }, { mode: 'monitor' });
@@ -182,19 +172,23 @@ it('says what there is of the driver, with what can be done about it', () => {
 it('widens the desktop at once where the driver is there', async () => {
   for (const driver of ['ours', 'other'] as const) {
     const window = open({ driver });
-    await window.choose('mode', 'monitor');
+    await window.choose('monitor');
     expect(window.sent).toHaveLength(1);
-    expect(window.sent[0]).toMatchObject({ mode: 'monitor', monitorKind: 'extend' });
+    expect(window.sent[0]).toMatchObject({ mode: 'monitor' });
   }
 });
 
-it('cannot widen the desktop of a PC the driver is not for', async () => {
+it('says why there is no sub-monitor on a PC the driver is not for', async () => {
   const window = open({ driver: 'unsupported' });
-  await window.choose('mode', 'monitor');
-  expect(radio('monitorKind', 'extend').disabled).toBe(true);
-  expect(checked('monitorKind')).toBe('mirror');
-  expect(window.sent).toHaveLength(1);
-  expect(window.sent[0]).toMatchObject({ mode: 'monitor', monitorKind: 'mirror' });
+  const reason = () => visible('driver-status') && $('driver-status').textContent;
+  expect(radio('mode', 'monitor').disabled).toBe(true);
+  expect(reason()).toBe('このPCではサブモニターを使えません。');
+  expect(visible('driver-setup')).toBe(false);
+  // The other uses are to be had as ever.
+  await window.choose('pen');
+  expect(window.sent[0]).toMatchObject({ mode: 'pen' });
+  expect(radio('mode', 'monitor').disabled).toBe(true);
+  expect(reason()).toBe('このPCではサブモニターを使えません。');
 });
 
 it('takes no press while the driver is being worked on', async () => {
@@ -204,8 +198,6 @@ it('takes no press while the driver is being worked on', async () => {
       expect(button(id).disabled, id).toBe(true);
       await window.press(id);
     }
-    expect(radio('monitorKind', 'extend').disabled).toBe(true);
-    expect(radio('monitorKind', 'mirror').disabled).toBe(true);
     expect($<HTMLDialogElement>('confirm-remove').open).toBe(false);
     expect(window.asked).toEqual([]);
     expect($('driver-note').textContent).toContain('Windowsの確認が出たら');
@@ -214,7 +206,7 @@ it('takes no press while the driver is being worked on', async () => {
 
 it('installs once however often it is pressed, then shows what the PC saved', async () => {
   const window = open();
-  await window.choose('mode', 'monitor');
+  await window.choose('monitor');
   const install = slow(() => {
     window.pc.settings.mode = 'monitor';
     window.pc.display.driver = 'ours';
@@ -235,10 +227,9 @@ it('installs once however often it is pressed, then shows what the PC saved', as
   expect($('driver-status').textContent).toBe('ドライバ：あり');
   expect(button('driver-remove').disabled).toBe(false);
   expect(checked('mode')).toBe('monitor');
-  expect(checked('monitorKind')).toBe('extend');
   expect($('driver-note').hidden).toBe(true);
   // The button has gone; the keyboard is left on the choice it was for.
-  expect(document.activeElement).toBe(radio('monitorKind', 'extend'));
+  expect(document.activeElement).toBe(radio('mode', 'monitor'));
   // The PC saved it, so the window sends nothing.
   expect(window.sent).toEqual([]);
 
@@ -255,7 +246,7 @@ it('says why an install did not happen, and can be pressed again', async () => {
   const no = 'ドライバを入れませんでした。使い方は前のままです。';
   const held = 'ドライバを入れるまで、今の使い方のまま動きます';
   const window = open();
-  await window.choose('mode', 'monitor');
+  await window.choose('monitor');
   const install = slow(() => {
     window.pc.display.message = no;
   }, no);
@@ -278,8 +269,8 @@ it('says why an install did not happen, and can be pressed again', async () => {
   expect(window.asked).toEqual(['install', 'install']);
 
   // Chosen anew, it is not said any more.
-  await window.choose('mode', 'pen');
-  await window.choose('mode', 'monitor');
+  await window.choose('pen');
+  await window.choose('monitor');
   expect($('driver-note').textContent).toBe(held);
 });
 
@@ -319,7 +310,7 @@ it('asks once before removing', async () => {
   expect(window.asked).toEqual([]);
 
   const removal = slow(() => {
-    window.pc.settings.monitorKind = 'mirror';
+    window.pc.settings.mode = 'touchpad';
     window.pc.display.driver = 'none';
     window.pc.display.message = 'ドライバを削除しました。';
   });
@@ -334,9 +325,42 @@ it('asks once before removing', async () => {
   await settle();
 
   expect($('driver-status').textContent).toBe('ドライバ：無し');
-  expect(checked('monitorKind')).toBe('mirror');
+  // Without the driver it is a touchpad, and what came of it is said all the same.
+  expect(checked('mode')).toBe('touchpad');
+  expect(visible('monitor')).toBe(false);
+  expect(visible('driver-note')).toBe(true);
   expect($('driver-note').textContent).toBe('ドライバを削除しました。');
-  expect(document.activeElement).toBe(radio('monitorKind', 'mirror'));
+  expect(document.activeElement).toBe(radio('mode', 'touchpad'));
+  window.tell();
+  expect(visible('driver-note')).toBe(true);
+
+  await window.choose('pen');
+  expect(visible('driver-note')).toBe(false);
+});
+
+it('tells of the restart that a removal needs, until another use is chosen', async () => {
+  const window = open({ driver: 'ours' }, { mode: 'monitor' });
+  window.answers(async () => {
+    window.pc.settings.mode = 'touchpad';
+    window.pc.display = { ...window.pc.display, driver: 'none', restart: true };
+  });
+  await window.press('driver-remove');
+  $('confirm-remove').querySelector<HTMLButtonElement>('[value="remove"]')!.click();
+  await settle();
+  expect(checked('mode')).toBe('touchpad');
+  expect(visible('driver-note')).toBe(true);
+  expect($('driver-note').textContent).toBe('PCを再起動すると終わります。');
+
+  await window.choose('pen');
+  expect(visible('driver-note')).toBe(false);
+  // Still due, and said where the driver is.
+  await window.choose('monitor');
+  expect($('driver-note').textContent).toContain('PCを再起動すると終わります。');
+});
+
+it('says nothing of an old result while the tablet is used otherwise', () => {
+  open({ message: 'ドライバを削除しました。', restart: true });
+  expect(visible('driver-note')).toBe(false);
 });
 
 it('tidies what was left without asking first', async () => {
@@ -394,11 +418,11 @@ it('takes the settings again once work that it did not start is done', async () 
 
 it('saves what was waiting once the driver is there by another way', async () => {
   const window = open();
-  await window.choose('mode', 'monitor');
+  await window.choose('monitor');
   window.tell({ driver: 'other' });
   await settle();
   expect(window.sent).toHaveLength(1);
-  expect(window.sent[0]).toMatchObject({ mode: 'monitor', monitorKind: 'extend' });
+  expect(window.sent[0]).toMatchObject({ mode: 'monitor' });
 });
 
 it('shows the licences of what comes with it', () => {
@@ -422,7 +446,7 @@ it('says that the use stays as it is while a driver is waited for', async () => 
   const refused = 'ドライバを入れませんでした。使い方は前のままです。';
   const window = open();
   const note = () => ($('driver-note').hidden ? '' : $('driver-note').textContent);
-  await window.choose('mode', 'monitor');
+  await window.choose('monitor');
   expect(note()).toBe(line);
 
   const install = slow(() => {}, refused);
@@ -431,12 +455,11 @@ it('says that the use stays as it is while a driver is waited for', async () => 
   expect(note()).not.toContain(line);
   install.end();
   await settle();
-  expect(checked('monitorKind')).toBe('extend');
   expect(note()).toBe(`${refused}\n${line}`);
 
-  await window.choose('monitorKind', 'mirror');
-  expect(note()).not.toContain(line);
-  await window.choose('monitorKind', 'extend');
+  await window.choose('touchpad');
+  expect(note()).toBe('');
+  await window.choose('monitor');
   expect(note()).toBe(line);
   window.tell({ driver: 'ours' });
   expect(note()).not.toContain(line);
@@ -447,7 +470,7 @@ it('says that the use stays as it is while a driver is waited for', async () => 
 it('takes no other use while the driver is being worked on', async () => {
   const modes = () => [...document.querySelectorAll<HTMLInputElement>('input[name="mode"]')];
   const window = open();
-  await window.choose('mode', 'monitor');
+  await window.choose('monitor');
   expect(modes()).toHaveLength(3);
 
   const install = slow();
@@ -483,34 +506,34 @@ const ALWAYS = ['使い方'];
 it('shows the settings of the touchpad only while it is the use chosen', async () => {
   const window = open();
   expect(groups()).toEqual(ALL_GROUPS);
-  await window.choose('mode', 'pen');
+  await window.choose('pen');
   expect(groups()).toEqual(ALWAYS);
-  await window.choose('mode', 'touchpad');
+  await window.choose('touchpad');
   expect(groups()).toEqual(ALL_GROUPS);
   for (const mode of ['pen', 'monitor'] as const) {
-    open({}, { mode, monitorKind: 'mirror' });
+    open({}, { mode });
     expect(groups(), mode).toEqual(ALWAYS);
   }
 });
 
 it('counts a choice that waits for the driver as the sub-monitor', async () => {
   const window = open();
-  await window.choose('mode', 'monitor');
+  await window.choose('monitor');
   // Nothing is saved: the PC still has the touchpad.
   expect(window.pc.settings.mode).toBe('touchpad');
   expect(groups()).toEqual(ALWAYS);
   window.tell();
   expect(groups()).toEqual(ALWAYS);
-  await window.choose('mode', 'touchpad');
+  await window.choose('touchpad');
   expect(groups()).toEqual(ALL_GROUPS);
 });
 
 it('keeps the values of the settings it hides', async () => {
   const window = open({}, { pointerSpeed: 2.5 });
   const speed = () => document.querySelector<HTMLInputElement>('[data-setting="pointerSpeed"]')!;
-  await window.choose('mode', 'pen');
+  await window.choose('pen');
   expect(window.sent.at(-1)).toMatchObject({ mode: 'pen', pointerSpeed: 2.5 });
-  await window.choose('mode', 'touchpad');
+  await window.choose('touchpad');
   expect(speed().value).toBe('2.5');
 });
 

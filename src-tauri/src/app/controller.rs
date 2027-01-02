@@ -8,7 +8,7 @@ use super::hotkey::Hotkeys;
 use super::saver::Saver;
 use super::startup::{Autostart, LaunchState, Startup, BLOCKED};
 use super::view::{self, AppState, DisplayState, HotkeyState, Launch, QrCache};
-use crate::config::{default_shortcuts, Hotkey, KeyCombo, Mode, MonitorKind, Settings};
+use crate::config::{default_shortcuts, Hotkey, KeyCombo, Mode, Settings};
 use crate::display::driver::{Driver, Installed, Problem};
 use crate::display::{self, Monitors};
 use crate::input::TargetOs;
@@ -350,7 +350,6 @@ impl Controller {
             turned = !self.hub.settings().extends();
             self.apply(Settings {
                 mode: Mode::Monitor,
-                monitor_kind: MonitorKind::Extend,
                 ..self.hub.settings()
             });
             Ok((ended == Ok(Installed::Restart), note))
@@ -363,10 +362,11 @@ impl Controller {
     pub fn remove_display(&self) -> Result<(), String> {
         let _turn = self.take_turn()?;
         let before = self.read_driver();
-        // Turned to the main screen first, which takes the monitor off.
+        // Turned to the touchpad first, which takes the monitor off: without
+        // the driver there is no second monitor.
         let in_use = before == Driver::Ours && self.hub.settings().extends();
         if in_use {
-            self.use_kind(MonitorKind::Mirror);
+            self.use_as(Mode::Touchpad);
         }
         let done = self.holding_the_screens(|| self.installer.remove());
         let driver = self.read_driver();
@@ -385,7 +385,7 @@ impl Controller {
         // Nothing was taken out, so the use is as it was again.
         let turned = done.is_err() && in_use && driver == Driver::Ours;
         if turned {
-            self.use_kind(MonitorKind::Extend);
+            self.use_as(Mode::Monitor);
         }
         self.came_of_it(done, turned)
     }
@@ -408,9 +408,9 @@ impl Controller {
         Ok(work())
     }
 
-    fn use_kind(&self, monitor_kind: MonitorKind) {
+    fn use_as(&self, mode: Mode) {
         self.apply(Settings {
-            monitor_kind,
+            mode,
             ..self.hub.settings()
         });
     }
@@ -445,15 +445,15 @@ impl Controller {
         // The address is chosen with `select_ip` only, the hotkey with
         // `set_hotkey`.
         let current = self.hub.settings();
-        // While the driver is worked on, its choices are not to be had in the
-        // window, so another one is from before the work turned it.
-        let monitor_kind = if lock(&self.display).busy {
-            current.monitor_kind
+        // While the driver is worked on, the use cannot be chosen in the window,
+        // so another one is from before the work turned it.
+        let mode = if lock(&self.display).busy {
+            current.mode
         } else {
-            settings.monitor_kind
+            settings.mode
         };
         self.apply(Settings {
-            monitor_kind,
+            mode,
             preferred_ip: current.preferred_ip,
             open_hotkey: current.open_hotkey,
             start_offered: current.start_offered,
@@ -529,7 +529,7 @@ mod tests {
 
     use super::*;
     use crate::app::startup::tests::Fake as Windows;
-    use crate::config::{Hotkey, KeyCombo, Mode, MonitorKind, SettingsStore};
+    use crate::config::{Hotkey, KeyCombo, Mode, SettingsStore};
     use crate::display::{Area, Layout, Look, Shown, Size};
     use crate::input::{platform_backend, InputEngine, Key, Modifier};
     use crate::server::Timing;
@@ -1286,16 +1286,8 @@ mod tests {
         }
     }
 
-    fn mirrored() -> Settings {
-        Settings {
-            monitor_kind: MonitorKind::Mirror,
-            ..used_as(Mode::Monitor)
-        }
-    }
-
-    fn use_of(app: &Controller) -> (Mode, MonitorKind) {
-        let settings = app.hub.settings();
-        (settings.mode, settings.monitor_kind)
+    fn use_of(app: &Controller) -> Mode {
+        app.hub.settings().mode
     }
 
     fn said(app: &Controller) -> Option<String> {
@@ -1323,7 +1315,7 @@ mod tests {
         pc.machine().next = Some((Err(Problem::Declined), Driver::None));
         let no = "ドライバを入れませんでした。使い方は前のままです。";
         assert_eq!(app.install_display(), Err(no.to_string()));
-        assert_eq!(use_of(&app), (Mode::Pen, MonitorKind::Extend));
+        assert_eq!(use_of(&app), Mode::Pen);
         assert_eq!(
             app.state().display,
             DisplayState {
@@ -1335,7 +1327,7 @@ mod tests {
         );
 
         assert_eq!(app.install_display(), Ok(()));
-        assert_eq!(use_of(&app), (Mode::Monitor, MonitorKind::Extend));
+        assert_eq!(use_of(&app), Mode::Monitor);
         assert_eq!(app.state().display.driver, Driver::Ours);
         assert_eq!(said(&app), None);
         app.shutdown();
@@ -1355,21 +1347,15 @@ mod tests {
         ] {
             let dir = TempDir::new();
             let pc = Pc::with(Driver::None);
-            // It was the same as the main screen, which is changed too.
-            let app = on_pc(&dir, &pc, mirrored(), Timing::default());
+            let app = on_pc(&dir, &pc, used_as(Mode::Pen), Timing::default());
             pc.machine().next = Some((ends, driver));
             assert_eq!(app.install_display(), Ok(()), "{ends:?}");
-            assert_eq!(
-                use_of(&app),
-                (Mode::Monitor, MonitorKind::Extend),
-                "{ends:?}"
-            );
+            assert_eq!(use_of(&app), Mode::Monitor, "{ends:?}");
             let display = app.state().display;
             assert_eq!(display.driver, driver, "{ends:?}");
             assert_eq!(display.message.as_deref(), message, "{ends:?}");
             assert_eq!(display.restart, restart, "{ends:?}");
             app.shutdown();
-            assert_eq!(on_disk(&dir).monitor_kind, MonitorKind::Extend);
             assert_eq!(on_disk(&dir).mode, Mode::Monitor);
         }
     }
@@ -1388,7 +1374,7 @@ mod tests {
             let app = on_pc(&dir, &pc, used_as(Mode::Touchpad), Timing::default());
             pc.machine().next = Some((Err(problem), driver));
             assert_eq!(app.install_display(), Err(problem.text()), "{problem:?}");
-            assert_eq!(use_of(&app), (Mode::Touchpad, MonitorKind::Extend));
+            assert_eq!(use_of(&app), Mode::Touchpad);
             let display = app.state().display;
             assert_eq!(display.driver, driver, "{problem:?}");
             assert_eq!(display.message, Some(problem.text()), "{problem:?}");
@@ -1496,7 +1482,7 @@ mod tests {
     #[test]
     fn a_use_turned_to_widening_asks_for_the_monitor_once() {
         // By an install, and by a removal that was not allowed.
-        for before in [used_as(Mode::Touchpad), mirrored(), used_as(Mode::Monitor)] {
+        for before in [Mode::Touchpad, Mode::Pen, Mode::Monitor].map(used_as) {
             let removal = before.extends();
             let dir = TempDir::new();
             let pc = Pc::with(if removal { Driver::Ours } else { Driver::None });
@@ -1539,11 +1525,11 @@ mod tests {
         let (app, _tablet) = widened(&dir, &pc);
         assert_eq!(app.remove_display(), Ok(()));
         assert_eq!(pc.done(), ["attach", "detach", "remove"]);
-        assert_eq!(use_of(&app), (Mode::Monitor, MonitorKind::Mirror));
+        assert_eq!(use_of(&app), Mode::Touchpad);
         assert_eq!(app.state().display.driver, Driver::None);
         assert_eq!(said(&app).as_deref(), Some("ドライバを削除しました。"));
         app.shutdown();
-        assert_eq!(on_disk(&dir).monitor_kind, MonitorKind::Mirror);
+        assert_eq!(on_disk(&dir).mode, Mode::Touchpad);
     }
 
     #[test]
@@ -1565,7 +1551,7 @@ mod tests {
         release.send(()).unwrap();
         assert_eq!(removing.join().unwrap(), Ok(()));
         assert_eq!(app.hub.settings().pointer_speed, 2.0);
-        assert_eq!(use_of(&app), (Mode::Monitor, MonitorKind::Mirror));
+        assert_eq!(use_of(&app), Mode::Touchpad);
         thread::sleep(Duration::from_millis(100));
         assert_eq!(pc.done(), ["attach", "detach", "remove"]);
     }
@@ -1577,7 +1563,7 @@ mod tests {
         let (app, _tablet) = widened(&dir, &pc);
         pc.machine().next = Some((Err(Problem::Declined), Driver::Ours));
         assert_eq!(app.remove_display(), Err(Problem::Declined.text()));
-        assert_eq!(use_of(&app), (Mode::Monitor, MonitorKind::Extend));
+        assert_eq!(use_of(&app), Mode::Monitor);
         assert_eq!(said(&app), Some(Problem::Declined.text()));
         eventually("back", || pc.count("attach") == 2);
         assert_eq!(pc.done(), ["attach", "detach", "remove", "attach"]);
@@ -1629,11 +1615,7 @@ mod tests {
             pc.machine().next = Some((ends, driver));
             assert_eq!(app.remove_display().is_ok(), result, "{ends:?}");
             // It cannot widen now, so the use is not put back.
-            assert_eq!(
-                use_of(&app),
-                (Mode::Monitor, MonitorKind::Mirror),
-                "{ends:?}"
-            );
+            assert_eq!(use_of(&app), Mode::Touchpad, "{ends:?}");
             let display = app.state().display;
             assert_eq!(display.driver, driver, "{ends:?}");
             assert_eq!(display.message, message, "{ends:?}");
@@ -1658,7 +1640,7 @@ mod tests {
         ] {
             let dir = TempDir::new();
             let pc = Pc::with(driver);
-            let used = (before.mode, before.monitor_kind);
+            let used = before.mode;
             let app = on_pc(&dir, &pc, before, Timing::default());
             assert_eq!(app.remove_display(), Ok(()));
             assert_eq!(use_of(&app), used);
@@ -1706,7 +1688,7 @@ mod tests {
             assert!(why.ends_with('。'), "{why}");
             assert_eq!(said(&app), Some(why));
             assert_eq!(pc.done(), ["attach"]);
-            assert_eq!(use_of(&app), (Mode::Monitor, MonitorKind::Extend));
+            assert_eq!(use_of(&app), Mode::Monitor);
             assert!(!app.state().display.busy);
             release.send(()).unwrap();
         }

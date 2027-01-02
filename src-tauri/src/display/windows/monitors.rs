@@ -100,9 +100,7 @@ impl Monitors for Desktop {
                 Driver::Unfinished => Err("ドライバが使える状態ではありません。\
                      ［片付ける］を押してから、入れ直してください。"
                     .into()),
-                Driver::Unsupported => Err("このPCでは画面を広げられません。\
-                     「メイン画面と同じ」を選んでください。"
-                    .into()),
+                Driver::Unsupported => Err("このPCではサブモニターを使えません。".into()),
             }
         }?;
         self.owned.get_mut().show(Some(&screen.monitor));

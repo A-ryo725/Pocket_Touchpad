@@ -5,10 +5,8 @@ export type Modifier = 'primary' | 'ctrl' | 'alt' | 'shift' | 'meta';
 export type Os = 'windows' | 'macos';
 /** What the phone or tablet is used as. */
 export type Mode = 'touchpad' | 'pen' | 'monitor';
-/** What a sub-monitor shows: a screen of its own, or the main one. */
-export type MonitorKind = 'extend' | 'mirror';
 /**
- * The driver that widening the desktop needs. `other`: installed some other
+ * The driver that the sub-monitor needs. `other`: installed some other
  * way. `unfinished`: PocketPad's install or removal did not get to its end.
  */
 export type Driver = 'none' | 'ours' | 'other' | 'unfinished' | 'unsupported';
@@ -67,7 +65,6 @@ export interface Settings {
   palmRejection: 'auto' | 'on' | 'off';
   mode: Mode;
   mirrorScreen: boolean;
-  monitorKind: MonitorKind;
   /** Where the extra monitor was. Kept by the PC, whatever the window sends. */
   monitorAt: [number, number] | null;
   gestures: Gestures;
