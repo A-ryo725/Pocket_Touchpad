@@ -1,7 +1,16 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from './api';
-import type { AppButton, Deck, DeckButton, DeckLayout, Role, Settings, TextButton } from './api';
+import type {
+  AppButton,
+  Deck,
+  DeckButton,
+  DeckLayout,
+  LayoutButton,
+  Role,
+  Settings,
+  TextButton,
+} from './api';
 import { canJoin, createDeckSettings, move, originOf, withBackground } from './deck';
 import { chooseFile, loadPage, standInForDrawing } from './dom';
 import type { Named, RecordOptions } from './editor';
@@ -41,8 +50,8 @@ const deckOf = (): Deck => ({
 
 interface Recording {
   title: string;
-  initial: Named | TextButton | AppButton | null;
-  save: (saved: Named | TextButton | AppButton) => void;
+  initial: Named | TextButton | AppButton | LayoutButton | null;
+  save: (saved: Named | TextButton | AppButton | LayoutButton) => void;
   options?: RecordOptions;
 }
 
@@ -1325,5 +1334,87 @@ describe('a button of an app', () => {
     $('deck-dial-button').click();
     $('deck-roles').querySelector<HTMLButtonElement>('li:nth-child(2) .turns button')!.click();
     expect(recorded[0]!.options).not.toHaveProperty('takesApp');
+  });
+});
+
+describe('layout switch button and dial center', () => {
+  it('offers other layouts and next in the button editor, saves and updates when renamed', () => {
+    slot(2).click();
+    const { options } = recorded[0]!;
+    expect(options!.layoutTargets).toEqual([
+      { value: 'next', name: '次の配置（順番に切り替え）' },
+      { value: 1, name: '動画編集' },
+      { value: 2, name: '普段使い' },
+    ]);
+
+    const switcher = { label: '動画へ', layout: 1 };
+    recorded[0]!.save(switcher);
+    expect(last().layouts[0]!.buttons[2]).toEqual(switcher);
+    expect(slot(2).textContent).toContain('配置切替：動画編集');
+    expect(slot(2).getAttribute('aria-label')).toBe('ボタン3：動画へ、動画編集に切り替え');
+
+    // Renaming the target layout updates the displayed target name on the button.
+    const renamed = structuredClone(last());
+    renamed.layouts[1]!.name = 'カット編集';
+    settings.show(renamed, 'windows');
+    expect(slot(2).textContent).toContain('配置切替：カット編集');
+    expect(slot(2).getAttribute('aria-label')).toBe('ボタン3：動画へ、カット編集に切り替え');
+
+    // Next target label and aria-label.
+    slot(0).click();
+    recorded[1]!.save({ label: '次へ', layout: 'next' });
+    expect(slot(0).textContent).toContain('配置切替：次の配置');
+    expect(slot(0).getAttribute('aria-label')).toBe('ボタン1：次へ、次の配置に切り替え');
+  });
+
+  it('does not offer layoutTargets when recording dial keys', () => {
+    $('deck-dial-button').click();
+    $('deck-roles').querySelector<HTMLButtonElement>('li:nth-child(2) .turns button')!.click();
+    expect(recorded[0]!.options).not.toHaveProperty('layoutTargets');
+  });
+
+  it('configures dial center action, note visibility, and dial summary', () => {
+    const select = $<HTMLSelectElement>('deck-dial-center-action');
+    const note = $('deck-dial-center-note');
+    expect([...select.options].map((o) => [o.value, o.text])).toEqual([
+      ['', 'ダイヤルの役割を切り替え'],
+      ['next', '次の配置（順番に切り替え）'],
+      ['1', '「動画編集」に切り替え'],
+      ['2', '「普段使い」に切り替え'],
+    ]);
+    expect(select.value).toBe('');
+    expect(note.hidden).toBe(true);
+    expect($('deck-dial-button').textContent).not.toContain('中央：');
+
+    select.value = 'next';
+    select.dispatchEvent(new Event('change'));
+    expect(last().layouts[0]!.dialCenter).toBe('next');
+    expect(note.hidden).toBe(false);
+    expect($('deck-dial-button').textContent).toContain('中央：次の配置に切り替え');
+
+    select.value = '2';
+    select.dispatchEvent(new Event('change'));
+    expect(last().layouts[0]!.dialCenter).toBe(2);
+    expect($('deck-dial-button').textContent).toContain('中央：普段使いに切り替え');
+
+    // Single-role layout hides the note about role 1 staying active.
+    const singleRole = structuredClone(last());
+    singleRole.layouts[0]!.dial = [{ label: 'ズーム', type: 'zoom' }];
+    settings.show(singleRole, 'windows');
+    expect(note.hidden).toBe(true);
+
+    // Changing back to role cycling omits dialCenter.
+    select.value = '';
+    select.dispatchEvent(new Event('change'));
+    expect(last().layouts[0]).not.toHaveProperty('dialCenter');
+    expect($('deck-dial-button').textContent).not.toContain('中央：');
+  });
+
+  it('preserves dialCenter when changing background', () => {
+    const base: DeckLayout = { ...layout('お絵かき'), dialCenter: 2 };
+    const withBg = withBackground(base, 'bg1');
+    expect(withBg.dialCenter).toBe(2);
+    expect(withBg.background).toBe('bg1');
+    expect(Object.keys(withBg)).toEqual(['name', 'background', 'dial', 'dialCenter', 'buttons']);
   });
 });

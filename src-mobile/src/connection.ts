@@ -4,6 +4,7 @@ import {
   encodeButton,
   encodeDeckButton,
   encodeDial,
+  encodeDialCenter,
   encodeGesture,
   encodeMove,
   encodePen,
@@ -124,6 +125,11 @@ export class Sender implements Output {
     this.turned ??= { layout, role, steps: 0 };
     this.turned.steps += steps;
     this.schedule();
+  }
+
+  dialCenter(layout: number): void {
+    this.flush();
+    this.openSocket()?.send(encodeDialCenter(layout));
   }
 
   /** Motion within a phase may be skipped; a change of phase is always sent. */

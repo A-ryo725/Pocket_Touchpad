@@ -47,6 +47,7 @@ const PEN = 0x08;
 const TOUCH = 0x0a;
 const DECK_BUTTON = 0x0b;
 const DIAL = 0x0c;
+const DIAL_CENTER = 0x0d;
 /** The most steps one frame of the dial turns, either way. */
 export const MAX_STEPS = 32;
 
@@ -131,6 +132,11 @@ export function encodeDial(layout: number, role: number, steps: number): ArrayBu
   return view.buffer;
 }
 
+/** `layout` is 0 to 2: taps the centre of the dial to switch layouts. */
+export function encodeDialCenter(layout: number): ArrayBuffer {
+  return new Uint8Array([DIAL_CENTER, layout]).buffer;
+}
+
 export function isPing(d: ArrayBuffer): boolean {
   return d.byteLength === 5 && new Uint8Array(d)[0] === PING;
 }
@@ -166,6 +172,8 @@ export interface DeckLayout {
   background?: string;
   /** What the dial can do, one role at a time. */
   dial: Face[];
+  /** Label shown in the dial centre when tapping it switches layouts. */
+  dialSwitch?: string;
   /** Twelve, three to a row; null where there is none or a joined button covers it. */
   buttons: (DeckButton | null)[];
 }
@@ -213,6 +221,7 @@ const isFace = (face: any) => typeof face?.label === 'string' && isImageId(face.
 
 const isLayout = (layout: any) =>
   isImageId(layout?.background) &&
+  (layout?.dialSwitch === undefined || typeof layout.dialSwitch === 'string') &&
   Array.isArray(layout?.dial) &&
   layout.dial.length >= 1 &&
   layout.dial.length <= 4 &&

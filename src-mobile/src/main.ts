@@ -125,6 +125,7 @@ const ui = createUi({
 const deck = createDeck({
   button: (layout, slot, down) => sender.deckButton(layout, slot, down),
   dial: (layout, role, steps) => sender.dial(layout, role, steps),
+  dialCenter: (layout) => sender.dialCenter(layout),
 });
 
 // A timer rather than animation frames: a pending button Up must still go out

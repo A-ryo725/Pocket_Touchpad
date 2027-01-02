@@ -53,6 +53,7 @@ const state = {
 /** What the app would emit, and what it was asked. */
 const app = vi.hoisted(() => ({
   emit: (_: unknown) => {},
+  emitDeckLayout: (_: number) => {},
   /** The PC asking the window to go. */
   askToHide: () => {},
   hidden: 0,
@@ -69,6 +70,10 @@ vi.mock('./api', () => ({
   getState: async () => state,
   onState: async (handler: (state: unknown) => void) => {
     app.emit = handler;
+    return () => {};
+  },
+  onDeckLayout: async (handler: (selected: number) => void) => {
+    app.emitDeckLayout = handler;
     return () => {};
   },
   updateSettings: async (settings: unknown) => {
@@ -388,5 +393,27 @@ it('chooses, removes, and resets touchpad and pen backgrounds and blocks autoHid
   expect(app.savedSettings).toHaveLength(beforeHide + 1); // only mirrorScreen: true, no penBackground
   expect((app.savedSettings.at(-1) as Record<string, unknown>).penBackground).toBeUndefined();
   expect(penBg.querySelector('[data-busy]')).toBeNull();
+});
+
+it('syncs the active deck tab on deck-layout events unless editing', async () => {
+  const mode = document.querySelector<HTMLInputElement>('input[name="mode"][value="deck"]')!;
+  mode.checked = true;
+  mode.dispatchEvent(new Event('input', { bubbles: true }));
+  await settle();
+  const tabs = () => [...document.querySelectorAll<HTMLButtonElement>('#deck-tabs [role="tab"]')];
+  expect(tabs()[0]!.getAttribute('aria-selected')).toBe('true');
+
+  app.emitDeckLayout(2);
+  await settle();
+  expect(tabs()[2]!.getAttribute('aria-selected')).toBe('true');
+
+  // While editing the layout name, do not clobber the tab.
+  const nameInput = document.getElementById('deck-name') as HTMLInputElement;
+  nameInput.focus();
+  nameInput.value = '編集中';
+  nameInput.dispatchEvent(new Event('input', { bubbles: true }));
+  app.emitDeckLayout(1);
+  await settle();
+  expect(tabs()[2]!.getAttribute('aria-selected')).toBe('true');
 });
 

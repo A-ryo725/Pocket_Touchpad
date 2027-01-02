@@ -1194,6 +1194,12 @@ kbd {
   }
 }
 
+#deck-dial-center {
+  justify-self: stretch;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--divider);
+}
+
 #deck-roles {
   display: grid;
   justify-self: stretch;

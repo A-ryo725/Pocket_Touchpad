@@ -8,6 +8,7 @@ import {
   encodeButton,
   encodeDeckButton,
   encodeDial,
+  encodeDialCenter,
   encodeGesture,
   encodePen,
   encodePinch,
@@ -104,6 +105,11 @@ describe('binary frames', () => {
     expect(MAX_STEPS).toBe(32);
     expect(bytes(encodeDial(1, 3, -32))).toEqual([0x0c, 1, 3, 0xe0, 0xff]);
     expect(bytes(encodeDial(0, 0, 32))).toEqual([0x0c, 0, 0, 0x20, 0x00]);
+  });
+
+  it('encodes tapping the centre of the dial in 2 bytes', () => {
+    expect(bytes(encodeDialCenter(0))).toEqual([0x0d, 0]);
+    expect(bytes(encodeDialCenter(2))).toEqual([0x0d, 2]);
   });
 
   it('recognises only 5 byte ping frames', () => {
@@ -293,6 +299,17 @@ describe('parseConfig', () => {
         ),
         String(bad),
       ).toBeNull();
+    }
+  });
+
+  it('validates dialSwitch on layouts', () => {
+    const [first, second, third] = config.layouts;
+    const withSwitch = (dialSwitch: unknown) =>
+      parseConfig(frame({ layouts: [{ ...first, dialSwitch }, second, third] }));
+    expect(withSwitch('次の配置')?.layouts[0]!.dialSwitch).toBe('次の配置');
+    expect(withSwitch(undefined)?.layouts[0]!.dialSwitch).toBeUndefined();
+    for (const bad of [null, 1, true, {}]) {
+      expect(withSwitch(bad), String(bad)).toBeNull();
     }
   });
 });

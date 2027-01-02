@@ -1,5 +1,15 @@
 import * as api from './api';
-import type { App, AppButton, Join, Os, Settings, Shortcut, TextButton } from './api';
+import type {
+  App,
+  AppButton,
+  Join,
+  LayoutButton,
+  LayoutTarget,
+  Os,
+  Settings,
+  Shortcut,
+  TextButton,
+} from './api';
 import { appIcon, createAppPicker } from './apps';
 import { icon } from './icon';
 import { BUTTON_SIDE, createImageField, encode, thumbnail } from './image';
@@ -36,6 +46,8 @@ export interface RecordOptions {
   takesText?: boolean;
   /** Offers an app to open in place of the keys. */
   takesApp?: boolean;
+  /** Offers switching deck layouts in place of the keys. */
+  layoutTargets?: { value: LayoutTarget; name: string }[];
   /** Offers an image, for what is a button on the phone. */
   takesImage?: boolean;
   /** Offers joining with the right or bottom neighbor, disabling unavailable sides. */
@@ -85,6 +97,8 @@ export function createShortcutEditor(options: EditorOptions) {
   const appChoice = $<HTMLInputElement>('editor-kind-app');
   const appPicture = $('editor-app-icon');
   const appChoose = $<HTMLButtonElement>('editor-app-choose');
+  const layoutChoice = $<HTMLInputElement>('editor-kind-layout');
+  const layoutTarget = $<HTMLSelectElement>('editor-layout-target');
   const picker = createAppPicker();
   const pressChoice = $<HTMLInputElement>('editor-press');
   const holdChoice = $<HTMLInputElement>('editor-hold');
@@ -98,7 +112,7 @@ export function createShortcutEditor(options: EditorOptions) {
   let os: Os = 'windows';
   let listed = '';
   /** Takes what the open dialog saves. */
-  let done: (saved: Named | TextButton | AppButton) => void = () => {};
+  let done: (saved: Named | TextButton | AppButton | LayoutButton) => void = () => {};
   let combo: Combo | null = null;
   let reject: RecordOptions['reject'];
   let modifiersAlone = false;
@@ -109,7 +123,9 @@ export function createShortcutEditor(options: EditorOptions) {
   /** Whether the name in the field is the user's own, typed since opening. */
   let typed = false;
   /** Else it is that of the chosen kind: the button's own, or from the list. */
-  let untyped = { keys: '', text: '', app: '' };
+  let untyped = { keys: '', text: '', app: '', layout: '' };
+  let layoutTargets: { value: LayoutTarget; name: string }[] = [];
+  let previousLayoutValue = '';
   let clear: RecordOptions['clear'];
   /** The image of the user's own that the open dialog would save. */
   let own: string | undefined;
@@ -211,12 +227,33 @@ export function createShortcutEditor(options: EditorOptions) {
     showSave();
   }
 
-  const kind = () => (textChoice.checked ? 'text' : appChoice.checked ? 'app' : 'keys');
+  const kind = () =>
+    textChoice.checked
+      ? 'text'
+      : appChoice.checked
+        ? 'app'
+        : layoutChoice.checked
+          ? 'layout'
+          : 'keys';
+
+  const selectedLayoutTarget = (): LayoutTarget | null => {
+    if (!layoutTargets.length) return null;
+    if (layoutTarget.value === 'next') return 'next';
+    const index = Number(layoutTarget.value);
+    return Number.isInteger(index) ? index : null;
+  };
+
+  function layoutAutoName(value: string) {
+    if (value === 'next') return '次の配置';
+    const found = layoutTargets.find((target) => String(target.value) === value);
+    return found ? cutName(found.name) : '';
+  }
 
   /** What a name left empty comes to. */
   function autoName() {
     if (textChoice.checked) return cutName(firstLine(text.value));
     if (appChoice.checked) return app ? cutName(app.name) : '';
+    if (layoutChoice.checked) return layoutAutoName(layoutTarget.value);
     return combo ? autoLabel(combo, os) : '';
   }
 
@@ -225,7 +262,9 @@ export function createShortcutEditor(options: EditorOptions) {
       ? !text.value.trim()
       : appChoice.checked
         ? !app
-        : !combo;
+        : layoutChoice.checked
+          ? selectedLayoutTarget() === null
+          : !combo;
     save.disabled = missing || picture.saving() || (appChoice.checked && fetching);
     label.placeholder = $('editor-label-field').hidden ? '' : autoName();
   }
@@ -237,6 +276,7 @@ export function createShortcutEditor(options: EditorOptions) {
     $('editor-keys').hidden = kind() !== 'keys';
     $('editor-text-part').hidden = kind() !== 'text';
     $('editor-app-part').hidden = kind() !== 'app';
+    $('editor-layout-part').hidden = kind() !== 'layout';
     showImage();
     showSave();
   }
@@ -329,21 +369,23 @@ export function createShortcutEditor(options: EditorOptions) {
   }
 
   /**
-   * `T` takes in `TextButton` only where `takesText` is asked for, and
-   * `AppButton` only with `takesApp`.
+   * `T` takes in `TextButton` only where `takesText` is asked for, `AppButton`
+   * only with `takesApp`, and `LayoutButton` only with `layoutTargets`.
    */
-  function open<T extends Named | TextButton | AppButton = Named>(
+  function open<T extends Named | TextButton | AppButton | LayoutButton = Named>(
     title: string,
     initial: T | null,
     save: (saved: T) => void,
     asked: RecordOptions = {},
   ) {
     const { keysOnly = false, noName = keysOnly } = asked;
-    done = save as (saved: Named | TextButton | AppButton) => void;
-    const from: Named | TextButton | AppButton | null = initial;
+    done = save as (saved: Named | TextButton | AppButton | LayoutButton) => void;
+    const from: Named | TextButton | AppButton | LayoutButton | null = initial;
     const written = from && 'text' in from ? from : null;
     const opens = from && 'app' in from ? from : null;
-    const keys = from && !('text' in from) && !('app' in from) ? from : null;
+    const switching = from && 'layout' in from ? from : null;
+    const keys =
+      from && !('text' in from) && !('app' in from) && !('layout' in from) ? from : null;
     opening++;
     reject = asked.reject;
     modifiersAlone = asked.modifiersAlone ?? false;
@@ -370,12 +412,28 @@ export function createShortcutEditor(options: EditorOptions) {
     combo = keys && { modifiers: keys.modifiers, key: keys.key };
     label.value = from?.label ?? '';
     typed = false;
-    untyped = { keys: keys?.label ?? '', text: written?.label ?? '', app: opens?.label ?? '' };
+    untyped = {
+      keys: keys?.label ?? '',
+      text: written?.label ?? '',
+      app: opens?.label ?? '',
+      layout: switching?.label ?? '',
+    };
     text.value = written?.text ?? '';
-    $('editor-kind-field').hidden = !asked.takesText && !asked.takesApp;
+    layoutTargets = asked.layoutTargets ?? [];
+    layoutTarget.replaceChildren(
+      ...layoutTargets.map((target) => new Option(target.name, String(target.value))),
+    );
+    if (switching && layoutTargets.some((target) => target.value === switching.layout)) {
+      layoutTarget.value = String(switching.layout);
+    } else if (layoutTargets.length) {
+      layoutTarget.value = String(layoutTargets[0]!.value);
+    }
+    previousLayoutValue = layoutTarget.value;
+    $('editor-kind-field').hidden = !asked.takesText && !asked.takesApp && !layoutTargets.length;
     textChoice.closest('label')!.hidden = !asked.takesText;
     appChoice.closest('label')!.hidden = !asked.takesApp;
-    (written ? textChoice : opens ? appChoice : keysChoice).checked = true;
+    layoutChoice.closest('label')!.hidden = !layoutTargets.length;
+    (written ? textChoice : opens ? appChoice : switching ? layoutChoice : keysChoice).checked = true;
     // The image it has stays as it is, and one taken off does not come back.
     showApp(opens?.app ?? null);
     showKind();
@@ -506,6 +564,20 @@ export function createShortcutEditor(options: EditorOptions) {
     const content = dialog.querySelector('.content')!;
     content.scrollTop = content.scrollHeight;
   });
+  layoutChoice.addEventListener('change', () => {
+    stopRecording();
+    changeKind();
+    const content = dialog.querySelector('.content')!;
+    content.scrollTop = content.scrollHeight;
+  });
+  layoutTarget.addEventListener('change', () => {
+    if (label.value.trim() === layoutAutoName(previousLayoutValue)) {
+      label.value = untyped.layout = '';
+      typed = false;
+    }
+    previousLayoutValue = layoutTarget.value;
+    showSave();
+  });
   appChoose.addEventListener('click', async () => {
     const mine = opening;
     const chosen = await picker.choose();
@@ -563,6 +635,11 @@ export function createShortcutEditor(options: EditorOptions) {
       if (!app) return;
       const iconed = !own && auto ? { icon: true } : {};
       return done({ label: name, ...image, ...join, app: { ...app, ...iconed } });
+    }
+    if (layoutChoice.checked) {
+      const target = selectedLayoutTarget();
+      if (target === null) return;
+      return done({ label: name, ...image, ...join, layout: target });
     }
     if (!combo) return;
     const named: Named = { label: name, ...combo, ...image, ...join };

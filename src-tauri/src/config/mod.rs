@@ -15,7 +15,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub use deck::{Deck, DeckButton, DeckLayout, Join, Press, Role, Turn, LAYOUTS, MAX_ROLES, SLOTS};
+pub use deck::{
+    Deck, DeckButton, DeckLayout, Join, LayoutTarget, Press, Role, Turn, LAYOUTS, MAX_ROLES, SLOTS,
+};
 pub use gestures::{Action, Gestures};
 pub use hotkey::{Hotkey, KeyCombo};
 pub use images::{mime as image_mime, ImageId, ImageStore, MAX_IMAGE_BYTES};
@@ -270,7 +272,11 @@ impl Settings {
                     image: s.image,
                 })
                 .collect(),
-            layouts: self.deck.layouts.each_ref().map(ClientLayout::from),
+            layouts: self
+                .deck
+                .layouts
+                .each_ref()
+                .map(|layout| ClientLayout::from_deck(&self.deck, layout)),
             layout: self.deck.selected,
             paused,
             mode: self.mode,
@@ -355,10 +361,13 @@ struct ClientShortcut<'a> {
 /// A layout as the phone shows it: names and images only, the keys stay on the
 /// PC.
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ClientLayout<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     background: Option<ImageId>,
     dial: Vec<ClientRole<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dial_switch: Option<&'a str>,
     buttons: [Option<ClientButton<'a>>; SLOTS],
 }
 
@@ -379,8 +388,8 @@ struct ClientButton<'a> {
     join: Option<Join>,
 }
 
-impl<'a> From<&'a DeckLayout> for ClientLayout<'a> {
-    fn from(layout: &'a DeckLayout) -> Self {
+impl<'a> ClientLayout<'a> {
+    fn from_deck(deck: &'a Deck, layout: &'a DeckLayout) -> Self {
         Self {
             background: layout.background,
             dial: layout
@@ -391,6 +400,13 @@ impl<'a> From<&'a DeckLayout> for ClientLayout<'a> {
                     image: role.image,
                 })
                 .collect(),
+            dial_switch: layout.dial_center.map(|target| match target {
+                LayoutTarget::Next => "次の配置",
+                LayoutTarget::Index(at) => deck
+                    .layouts
+                    .get(usize::from(at))
+                    .map_or("次の配置", |other| other.name.as_str()),
+            }),
             buttons: std::array::from_fn(|slot| {
                 layout.visible_button(slot).map(|button| ClientButton {
                     label: &button.label,
@@ -2028,5 +2044,32 @@ mod tests {
             assert!(there(&dir, id), "{id}");
         }
         assert!(!there(&dir, unused));
+    }
+
+    #[test]
+    fn client_config_sends_dial_switch_label_and_hides_layout_target() {
+        let mut settings = Settings {
+            mode: Mode::Deck,
+            ..Settings::default()
+        };
+        settings.deck.layouts[0].dial_center = Some(LayoutTarget::Next);
+        settings.deck.layouts[1].dial_center = Some(LayoutTarget::Index(2));
+        settings.deck.layouts[2].name = "カスタム".into();
+        settings.deck.layouts[0].buttons[0] = Some(DeckButton {
+            label: "切り替え".into(),
+            image: None,
+            join: None,
+            press: Press::SwitchLayout {
+                layout: LayoutTarget::Index(2),
+            },
+        });
+        let sent: Value = serde_json::from_str(&settings.client_config_json(false, 1.6)).unwrap();
+        assert_eq!(sent["layouts"][0]["dialSwitch"], json!("次の配置"));
+        assert_eq!(sent["layouts"][1]["dialSwitch"], json!("カスタム"));
+        assert!(sent["layouts"][2].get("dialSwitch").is_none());
+        assert_eq!(
+            sent["layouts"][0]["buttons"][0],
+            json!({"label": "切り替え", "hold": false})
+        );
     }
 }

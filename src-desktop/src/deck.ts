@@ -4,6 +4,8 @@ import type {
   DeckButton,
   DeckLayout,
   Join,
+  LayoutButton,
+  LayoutTarget,
   Os,
   Role,
   Settings,
@@ -24,9 +26,10 @@ export interface DeckOptions {
   reset(index: number): Promise<void>;
   /**
    * Asks for a key combination, or with `takesText` a text to paste, or with
-   * `takesApp` an app to open; `save` is not called if the user gives up.
+   * `takesApp` an app to open, or with `layoutTargets` a layout to switch to;
+   * `save` is not called if the user gives up.
    */
-  record<T extends Named | TextButton | AppButton = Named>(
+  record<T extends Named | TextButton | AppButton | LayoutButton = Named>(
     title: string,
     initial: T | null,
     save: (recorded: T) => void,
@@ -133,8 +136,31 @@ function withImage({ image: _, ...role }: Role, image?: string): Role {
 }
 
 /** The layout with this background in PC field order, or with none. */
-export function withBackground({ name, dial, buttons }: DeckLayout, background?: string): DeckLayout {
-  return { name, ...(background ? { background } : {}), dial, buttons };
+export function withBackground(
+  { name, dial, dialCenter, buttons }: DeckLayout,
+  background?: string,
+): DeckLayout {
+  return {
+    name,
+    ...(background ? { background } : {}),
+    dial,
+    ...(dialCenter !== undefined ? { dialCenter } : {}),
+    buttons,
+  };
+}
+
+/** The layout with this dial center action in PC field order, or with none. */
+export function withDialCenter(
+  { name, background, dial, buttons }: DeckLayout,
+  dialCenter?: LayoutTarget,
+): DeckLayout {
+  return {
+    name,
+    ...(background ? { background } : {}),
+    dial,
+    ...(dialCenter !== undefined ? { dialCenter } : {}),
+    buttons,
+  };
 }
 
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, className = '', text = '') {
@@ -188,14 +214,34 @@ export function createDeckSettings(options: DeckOptions) {
   const grid = $('deck-slots');
   const face = $<HTMLButtonElement>('deck-dial-button');
   const dialPanel = $('deck-dial');
+  const dialCenter = $<HTMLSelectElement>('deck-dial-center-action');
+  const dialCenterNote = $('deck-dial-center-note');
   const add = $<HTMLButtonElement>('deck-role-add');
   const confirm = $<HTMLDialogElement>('confirm-layout');
 
   let deck: Deck;
   let os: Os = 'windows';
+  let dialCenterSignature = '';
 
   /** The layout being edited, which is the one the phone shows. */
   const layout = () => deck.layouts[deck.selected]!;
+
+  const layoutTargetName = (target: LayoutTarget) =>
+    target === 'next' ? '次の配置' : (deck.layouts[target]?.name ?? `配置${target + 1}`);
+
+  const otherLayoutTargets = (at: number): { value: LayoutTarget; name: string }[] => [
+    { value: 'next', name: '次の配置（順番に切り替え）' },
+    ...deck.layouts
+      .map((one, index) => ({ value: index as LayoutTarget, name: one.name }))
+      .filter((one) => one.value !== at),
+  ];
+
+  dialCenter.addEventListener('change', () => {
+    const value = dialCenter.value;
+    const target: LayoutTarget | undefined =
+      value === '' ? undefined : value === 'next' ? 'next' : Number(value);
+    save(withDialCenter(layout(), target));
+  });
 
   /** A reset has been asked for and not yet answered. */
   let resetting = false;
@@ -290,11 +336,13 @@ export function createDeckSettings(options: DeckOptions) {
     const to = deck.selected;
     const buttons = layout().buttons;
     const button = buttons[at];
-    options.record<Named | TextButton | AppButton>(
+    options.record<Named | TextButton | AppButton | LayoutButton>(
       button ? `ボタン${at + 1}を編集` : `ボタン${at + 1}に登録`,
       button,
       (saved) => {
-        if ('text' in saved || 'app' in saved) return setButton(at, saved, to);
+        if ('text' in saved || 'app' in saved || 'layout' in saved) {
+          return setButton(at, saved, to);
+        }
         const { label, modifiers, key, hold = false, image, join } = saved;
         // In the PC's order, or its answer would draw the slot anew.
         setButton(
@@ -313,6 +361,7 @@ export function createDeckSettings(options: DeckOptions) {
       {
         takesText: true,
         takesApp: true,
+        layoutTargets: otherLayoutTargets(to),
         takesImage: true,
         canJoin: canJoin(buttons, at),
         modifiersAlone: true,
@@ -409,13 +458,17 @@ export function createDeckSettings(options: DeckOptions) {
     const colSpan = !covered && button?.join === 'right' ? 2 : 1;
     slot.style.gridArea = `${row} / ${col} / ${row + rowSpan} / ${col + colSpan}`;
     if (covered) return;
-    const changed = refill(slot, [button, os], () => {
+    const targetName = button && 'layout' in button ? layoutTargetName(button.layout) : '';
+    const changed = refill(slot, [button, os, targetName], () => {
       if (!button) return [icon('add')];
       if ('app' in button) return appFace(button);
       const image = button.image ? [thumbnail(button.image)] : [];
       const title = element('span', 'name', button.label);
       if ('text' in button) {
         return [...image, title, element('small', 'first-line', firstLine(button.text))];
+      }
+      if ('layout' in button) {
+        return [...image, title, element('small', '', `配置切替：${targetName}`)];
       }
       const held = button.hold ? [element('small', '', '押している間')] : [];
       return [...image, title, keys(button, os), ...held];
@@ -431,7 +484,9 @@ export function createDeckSettings(options: DeckOptions) {
         ? `${button.label}、文章を貼り付け`
         : 'app' in button
           ? `${button.label}、アプリを開く`
-          : `${button.label}、${format(button, os)}${button.hold ? '、押している間' : ''}`;
+          : 'layout' in button
+            ? `${button.label}、${targetName}に切り替え`
+            : `${button.label}、${format(button, os)}${button.hold ? '、押している間' : ''}`;
     slot.setAttribute('aria-label', `ボタン${at + 1}：${spoken}`);
   }
 
@@ -603,11 +658,28 @@ export function createDeckSettings(options: DeckOptions) {
     }
     background.show(layout().background);
     slots.forEach(fill);
+    const nextSignature = JSON.stringify([deck.selected, ...deck.layouts.map((l) => l.name)]);
+    if (nextSignature !== dialCenterSignature) {
+      dialCenterSignature = nextSignature;
+      dialCenter.replaceChildren(
+        new Option('ダイヤルの役割を切り替え', ''),
+        new Option('次の配置（順番に切り替え）', 'next'),
+        ...deck.layouts
+          .map((one, index) => ({ one, index }))
+          .filter(({ index }) => index !== deck.selected)
+          .map(({ one, index }) => new Option(`「${one.name}」に切り替え`, String(index))),
+      );
+    }
+    const center = layout().dialCenter;
+    dialCenter.value = center === undefined ? '' : String(center);
+    dialCenterNote.hidden = center === undefined || layout().dial.length <= 1;
     const listed = layout().dial.map((role) => role.label);
+    const centerSummary = center === undefined ? null : `中央：${layoutTargetName(center)}に切り替え`;
     // The spaces keep the names apart when read aloud.
-    refill(face, listed, () => [
+    refill(face, [listed, centerSummary], () => [
       element('span', 'name', 'ダイヤル'),
       ...listed.flatMap((label) => [' ', element('small', '', label)]),
+      ...(centerSummary ? [' ', element('small', '', centerSummary)] : []),
     ]);
     roles.forEach((_, at) => showRole(at));
     add.disabled = layout().dial.length >= MAX_ROLES;

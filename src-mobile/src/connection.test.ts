@@ -378,6 +378,24 @@ describe('Sender', () => {
     expect(socket.sent).toEqual([[0x0b, 0, 2, 1]]);
   });
 
+  it('flushes dial steps and sends dialCenter even while the socket is backed up', () => {
+    sender.dial(1, 0, 2);
+    sender.dialCenter(1);
+    expect(socket.sent).toEqual([
+      [0x0c, 1, 0, 2, 0],
+      [0x0d, 1],
+    ]);
+
+    socket.sent = [];
+    socket.bufferedAmount = 257;
+    sender.dial(0, 0, 3);
+    sender.dialCenter(0);
+    socket.bufferedAmount = 0;
+    time += 8;
+    nextFrame();
+    expect(socket.sent).toEqual([[0x0d, 0]]);
+  });
+
   it('forgets the steps that wait when cleared, and keeps none for a connection to come', () => {
     sender.dial(0, 0, 1);
     sender.dial(0, 0, 1);

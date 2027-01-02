@@ -172,4 +172,46 @@ describe('store', () => {
     await settle();
     expect(errors.at(-1)).toBeNull();
   });
+
+  it('selectLayout updates deck.selected when idle and ignores while an edit is in flight', async () => {
+    const withDeck = (selected: number, pointerSpeed = 1, connected = false): AppState =>
+      ({
+        settings: { pointerSpeed, orientation: 'auto', deck: { selected, layouts: [] } } as unknown as Settings,
+        status: { connected },
+      }) as AppState;
+    store.receive(withDeck(0));
+    store = createStore({
+      update: (settings) => {
+        const answer = deferred();
+        sent.push({ settings, answer });
+        return answer.promise;
+      },
+      reload: async () => withDeck(0),
+      show: (next) => shown.push(next),
+      fail: (message) => errors.push(message),
+    });
+    sent = [];
+    store.receive(withDeck(0));
+
+    store.selectLayout(2);
+    expect(last().settings.deck.selected).toBe(2);
+
+    // Late stale state event keeps the switched layout.
+    store.receive(withDeck(0, 1, true));
+    expect(last().settings.deck.selected).toBe(2);
+    expect(last().status.connected).toBe(true);
+
+    // Subsequent edit builds on the switched layout.
+    store.change({ pointerSpeed: 2 });
+    await settle();
+    expect(sent[0].settings.deck.selected).toBe(2);
+
+    // While an update is in flight, selectLayout does not overwrite.
+    store.selectLayout(1);
+    expect(last().settings.deck.selected).toBe(2);
+
+    sent[0].answer.resolve(withDeck(2, 2));
+    await settle();
+    expect(last().settings.deck.selected).toBe(2);
+  });
 });

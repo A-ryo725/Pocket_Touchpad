@@ -331,6 +331,7 @@ pub struct Hub {
     release_failed: Notify,
     navigated: OnceLock<Box<dyn Fn(Navigation) + Send + Sync>>,
     opened: OnceLock<Box<dyn Fn(Arc<App>) + Send + Sync>>,
+    layout_switched: OnceLock<Box<dyn Fn(u8) + Send + Sync>>,
     screen_source: OnceLock<Source>,
     /// The way to what widens the desktop. Its calls do not wait, but `close`,
     /// which is not for while the state is locked.
@@ -412,6 +413,7 @@ impl Hub {
             release_failed: Notify::new(),
             navigated: OnceLock::new(),
             opened: OnceLock::new(),
+            layout_switched: OnceLock::new(),
             screen_source: OnceLock::new(),
             display: OnceLock::new(),
             monitor_moved: OnceLock::new(),
@@ -436,6 +438,12 @@ impl Hub {
     /// does the opening. Only the first one set is called.
     pub fn on_open(&self, tell: impl Fn(Arc<App>) + Send + Sync + 'static) {
         let _ = self.opened.set(Box::new(tell));
+    }
+
+    /// `tell` is called with the new layout index whenever the phone switches
+    /// the deck layout. Runs with the state unlocked. Only the first set is called.
+    pub fn on_layout_switched(&self, tell: impl Fn(u8) + Send + Sync + 'static) {
+        let _ = self.layout_switched.set(Box::new(tell));
     }
 
     /// Has the desktop widened by `monitors`, which the settings may then ask
@@ -473,6 +481,13 @@ impl Hub {
         let claim = self.claim(&self.token(), "tablet").expect("room");
         self.view(claim.session, size);
         claim
+    }
+
+    /// Handles an event as the currently connected phone, for the tests of the app.
+    #[cfg(test)]
+    pub(crate) fn pretend_event(&self, event: ClientEvent) -> Said {
+        let session = self.lock().phone.as_ref().expect("phone").session;
+        self.handle(session, event)
     }
 
     /// The phone of `session` has a screen of this size. Only the first word of
@@ -910,7 +925,7 @@ impl Hub {
                 Said::default()
             }
             event => {
-                let (navigation, said, text, app) = self.update(|state| {
+                let (navigation, said, text, app, switched) = self.update(|state| {
                     if state.phone.as_ref().is_some_and(|p| p.session == session) {
                         state.rate.frames = state.rate.frames.saturating_add(1);
                     }
@@ -918,11 +933,16 @@ impl Hub {
                         return Default::default();
                     }
                     let navigation = state.engine.handle(session, &event, Instant::now());
+                    let switched = state.engine.take_switch_layout();
+                    if let Some(next) = switched {
+                        state.settings.deck.selected = next;
+                    }
                     (
                         navigation,
                         state.engine.said(),
                         state.engine.take_paste(),
                         state.engine.take_open(),
+                        switched,
                     )
                 });
                 if let Some(text) = text {
@@ -931,6 +951,24 @@ impl Hub {
                 }
                 if let (Some(app), Some(tell)) = (app, self.opened.get()) {
                     tell(app);
+                }
+                if switched.is_some() {
+                    let asked = self.ask_screen();
+                    let untold = self.update(|state| {
+                        let (aspect, screen) = self.show_video(state, asked);
+                        Untold {
+                            settings: state.settings.clone(),
+                            paused: state.paused,
+                            aspect,
+                            screen,
+                            as_of: state.shows,
+                        }
+                    });
+                    let selected = untold.settings.deck.selected;
+                    self.tell_settings(untold);
+                    if let Some(tell) = self.layout_switched.get() {
+                        tell(selected);
+                    }
                 }
                 // Told once the input is out and the state unlocked.
                 if let (Some(navigation), Some(tell)) = (navigation, self.navigated.get()) {
@@ -1729,6 +1767,54 @@ mod tests {
         hub.set_paused(false);
         press(&hub, &claim, 0);
         assert_eq!(*told.lock().unwrap(), [once.clone(), once]);
+    }
+
+    #[test]
+    fn switching_layout_updates_settings_sends_config_and_notifies_unlocked() {
+        let (hub, _) = hub();
+        let mut settings = Settings {
+            mode: Mode::Deck,
+            ..Settings::default()
+        };
+        settings.deck.layouts[0].buttons[0] = Some(DeckButton {
+            label: "動画へ".into(),
+            image: None,
+            join: None,
+            press: Press::SwitchLayout {
+                layout: crate::config::LayoutTarget::Index(1),
+            },
+        });
+        settings.deck.layouts[1].dial_center = Some(crate::config::LayoutTarget::Next);
+        hub.update_settings(settings);
+        let claim = hub.claim(&hub.token(), "a").ok().unwrap();
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let (seen, weak) = (told.clone(), Arc::downgrade(&hub));
+        hub.on_layout_switched(move |selected| {
+            let hub = weak.upgrade().unwrap();
+            assert!(hub.state.try_lock().is_ok(), "told with the state locked");
+            assert_eq!(hub.settings().deck.selected, selected);
+            seen.lock().unwrap().push(selected);
+        });
+
+        press(&hub, &claim, 0);
+        assert_eq!(hub.settings().deck.selected, 1);
+        assert_eq!(*told.lock().unwrap(), [1]);
+        let config: serde_json::Value =
+            serde_json::from_str(&claim.config.borrow()).unwrap();
+        assert_eq!(config["layout"], serde_json::json!(1));
+
+        hub.set_paused(true);
+        hub.handle(claim.session, ClientEvent::DialCenter { layout: 1 });
+        assert_eq!(hub.settings().deck.selected, 1);
+        assert_eq!(*told.lock().unwrap(), [1]);
+
+        hub.set_paused(false);
+        hub.handle(claim.session, ClientEvent::DialCenter { layout: 1 });
+        assert_eq!(hub.settings().deck.selected, 2);
+        assert_eq!(*told.lock().unwrap(), [1, 2]);
+        let config: serde_json::Value =
+            serde_json::from_str(&claim.config.borrow()).unwrap();
+        assert_eq!(config["layout"], serde_json::json!(2));
     }
 
     #[test]

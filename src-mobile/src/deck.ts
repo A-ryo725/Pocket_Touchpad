@@ -5,6 +5,7 @@ import type { ClientConfig, DeckLayout } from './protocol';
 export interface DeckActions {
   button(layout: number, slot: number, down: boolean): void;
   dial(layout: number, role: number, steps: number): void;
+  dialCenter(layout: number): void;
 }
 
 const COLUMNS = 3;
@@ -22,6 +23,7 @@ export function createDeck(out: DeckActions) {
   const face = document.getElementById('dial')!;
   const roleName = document.getElementById('dial-name')!;
   const roleDots = document.getElementById('dial-dots')!;
+  const roleSwitch = document.getElementById('dial-switch')!;
   const mark = document.getElementById('dial-mark')!;
 
   let layouts: DeckLayout[] = [];
@@ -47,6 +49,10 @@ export function createDeck(out: DeckActions) {
       mark.style.setProperty('--turn', `${angle}deg`);
     },
     tap() {
+      if (layouts[current]!.dialSwitch !== undefined) {
+        out.dialCenter(current);
+        return;
+      }
       roles[current] = (roles[current]! + 1) % layouts[current]!.dial.length;
       showRole();
     },
@@ -161,8 +167,19 @@ export function createDeck(out: DeckActions) {
   }
 
   function showRole(): void {
-    const dialRoles = layouts[current]!.dial;
+    const layout = layouts[current]!;
+    const dialRoles = layout.dial;
     paint(roleName, dialRoles[roles[current]!]!);
+    if (layout.dialSwitch !== undefined) {
+      roleDots.hidden = true;
+      roleDots.replaceChildren();
+      roleSwitch.hidden = false;
+      roleSwitch.textContent = `⇄ ${layout.dialSwitch}`;
+      return;
+    }
+    roleSwitch.hidden = true;
+    roleSwitch.textContent = '';
+    roleDots.hidden = false;
     roleDots.replaceChildren(
       ...dialRoles.map((_, index) => {
         const dot = document.createElement('span');
@@ -185,7 +202,13 @@ export function createDeck(out: DeckActions) {
     apply(config: ClientConfig): void {
       deck.hidden = config.mode !== 'deck';
       // Background changes are handled separately so they never rebuild buttons mid-press.
-      const next = JSON.stringify(config.layouts.map(({ dial, buttons: list }) => ({ dial, buttons: list })));
+      const next = JSON.stringify(
+        config.layouts.map(({ dial, dialSwitch, buttons: list }) => ({
+          dial,
+          dialSwitch,
+          buttons: list,
+        })),
+      );
       const changed = next !== heard;
       const switched = config.layout !== current;
       // The PC has let go of everything, but may have taken a press sent before
