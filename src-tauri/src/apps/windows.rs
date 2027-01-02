@@ -56,7 +56,17 @@ impl Drop for Com {
 /// The apps Windows lists that may be opened, in its own order.
 pub fn list() -> Result<Vec<App>, Failure> {
     let _com = Com::new();
-    listed().map_err(|_| Failure::Failed)
+    unless_empty(listed().unwrap_or_default())
+}
+
+/// Windows always has apps, so none at all is a list that could not be read,
+/// which the window says instead of showing it empty.
+fn unless_empty(apps: Vec<App>) -> Result<Vec<App>, Failure> {
+    if apps.is_empty() {
+        Err(Failure::Failed)
+    } else {
+        Ok(apps)
+    }
 }
 
 /// The icon of `app`, which has been tidied, at about `side` pixels square.
@@ -109,11 +119,9 @@ fn listed() -> windows::core::Result<Vec<App>> {
         let mut apps = Vec::new();
         loop {
             let mut next = [None];
-            match items.Next(&mut next, None) {
-                Ok(()) => {}
-                // A list that breaks off is still worth what it has given.
-                Err(_) if !apps.is_empty() => break,
-                Err(error) => return Err(error),
+            // A list that breaks off is still worth what it has given.
+            if items.Next(&mut next, None).is_err() {
+                break;
             }
             // The end is told by a success that gives nothing.
             let [Some(item)] = next else { break };
@@ -405,6 +413,12 @@ mod tests {
     }
 
     #[test]
+    fn a_list_of_nothing_is_one_that_could_not_be_read() {
+        assert_eq!(unless_empty(Vec::new()), Err(Failure::Failed));
+        assert_eq!(unless_empty(vec![of_id("x")]), Ok(vec![of_id("x")]));
+    }
+
+    #[test]
     fn a_bitmap_is_read_from_its_top_row_down() {
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -456,6 +470,9 @@ mod tests {
         for id in [
             format!(r"{windows}\System32\notepad.exe"),
             format!(r"{system}\..\System32\notepad.exe"),
+            // A program that is there, named as the list names one, but not in
+            // it.
+            format!(r"{system}\where.exe"),
             r"..\PocketPad-no-such-app".to_string(),
             // This PC.
             "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}".to_string(),

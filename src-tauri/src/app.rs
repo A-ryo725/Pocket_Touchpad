@@ -209,18 +209,20 @@ async fn app_icon(mut app: apps::App, side: u32) -> Result<Response, ()> {
 /// Has the user choose an app's file in Windows' own box; None if cancelled.
 #[tauri::command]
 async fn choose_app(window: WebviewWindow) -> Result<Option<apps::App>, ()> {
-    #[cfg(windows)]
-    let owner = window.hwnd().map_err(drop)?.0 as isize;
-    // There is no box to own elsewhere.
-    #[cfg(not(windows))]
-    let owner = {
-        let _ = window;
-        0
-    };
-    match spawn_blocking(move || apps::choose(owner)).await {
-        Ok(Ok(chosen)) => Ok(chosen),
-        _ => Err(()),
-    }
+    // Asking for the handle waits for the main thread too, so not on a thread
+    // that carries the input.
+    let chosen = spawn_blocking(move || {
+        #[cfg(windows)]
+        let owner = window.hwnd().map_err(drop)?.0 as isize;
+        // There is no box to own elsewhere.
+        #[cfg(not(windows))]
+        let owner = {
+            drop(window);
+            0
+        };
+        apps::choose(owner).map_err(drop)
+    });
+    chosen.await.map_err(drop)?
 }
 
 #[tauri::command]
