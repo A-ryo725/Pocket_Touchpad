@@ -39,14 +39,17 @@ pub struct Opener {
 
 impl Opener {
     /// `failed` is told, on that thread, of an app that could not be opened,
-    /// but not of one the user refused.
-    pub fn start(launcher: Box<dyn Launcher>, failed: impl Fn(&App) + Send + 'static) -> Opener {
+    /// with the error there was of it, but not of one the user refused.
+    pub fn start(
+        launcher: Box<dyn Launcher>,
+        failed: impl Fn(&App, Option<u32>) + Send + 'static,
+    ) -> Opener {
         Self::with_timing(launcher, failed, Timing::default())
     }
 
     fn with_timing(
         launcher: Box<dyn Launcher>,
-        failed: impl Fn(&App) + Send + 'static,
+        failed: impl Fn(&App, Option<u32>) + Send + 'static,
         timing: Timing,
     ) -> Opener {
         let (asked, queued) = sync_channel(WAITING);
@@ -64,7 +67,7 @@ impl Opener {
 fn open_in_turn(
     asked: Receiver<(Arc<App>, Instant)>,
     mut launcher: Box<dyn Launcher>,
-    failed: impl Fn(&App),
+    failed: impl Fn(&App, Option<u32>),
     timing: Timing,
 ) {
     // The apps opened lately, each with until when a press of it is too soon.
@@ -80,10 +83,13 @@ fn open_in_turn(
         // opening.
         let opened = catch_unwind(AssertUnwindSafe(|| launcher.open(&app)));
         lately.push((app.clone(), Instant::now() + timing.gap));
-        if !matches!(opened, Ok(Ok(()) | Err(Failure::Refused))) {
-            // Nor must telling of it.
-            let _ = catch_unwind(AssertUnwindSafe(|| failed(&app)));
-        }
+        let code = match opened {
+            Ok(Ok(()) | Err(Failure::Refused)) => continue,
+            Ok(Err(Failure::Failed(code))) => code,
+            Err(_) => None,
+        };
+        // Nor must telling of it.
+        let _ = catch_unwind(AssertUnwindSafe(|| failed(&app, code)));
     }
 }
 
@@ -95,10 +101,15 @@ mod tests {
 
     /// Longer than anything here takes.
     const LONG: Duration = Duration::from_secs(600);
+    /// What Windows says of `fails`.
+    const CODE: u32 = 0x8007_0002;
     const GAP: Duration = Duration::from_millis(200);
     /// For what would go wrong if a loaded machine stalled the test for as long
     /// as this.
     const MARGIN: Duration = Duration::from_secs(1);
+
+    /// The name of each app that could not be opened, with what was said of it.
+    type Told = Vec<(String, Option<u32>)>;
 
     #[derive(Clone, Default)]
     struct Fake {
@@ -106,8 +117,8 @@ mod tests {
         asked: Arc<Mutex<Vec<String>>>,
         /// An opening does not end while a test holds this.
         gate: Arc<Mutex<()>>,
-        /// The names of those it was told could not be opened.
-        failed: Arc<Mutex<Vec<String>>>,
+        /// Those it was told could not be opened.
+        failed: Arc<Mutex<Told>>,
     }
 
     impl Launcher for Fake {
@@ -115,7 +126,7 @@ mod tests {
             self.asked.lock().unwrap().push(app.name.clone());
             drop(self.gate.lock());
             match app.name.as_str() {
-                "fails" => Err(Failure::Failed),
+                "fails" => Err(Failure::Failed(Some(CODE))),
                 "refused" => Err(Failure::Refused),
                 "panics" => panic!("a launcher that breaks"),
                 "slow" => {
@@ -147,7 +158,7 @@ mod tests {
         let failed = fake.failed.clone();
         let opener = Opener::with_timing(
             Box::new(fake.clone()),
-            move |app| failed.lock().unwrap().push(app.name.clone()),
+            move |app, code| failed.lock().unwrap().push((app.name.clone(), code)),
             Timing { gap, patience },
         );
         (opener, fake)
@@ -255,7 +266,10 @@ mod tests {
         let (opener, fake) = start(GAP, LONG);
         open(&opener, &["fails", "refused", "a"]);
         fake.until("a");
-        assert_eq!(*fake.failed.lock().unwrap(), ["fails"]);
+        assert_eq!(
+            *fake.failed.lock().unwrap(),
+            [("fails".to_string(), Some(CODE))]
+        );
     }
 
     #[test]
@@ -263,7 +277,8 @@ mod tests {
         let (opener, fake) = start(GAP, LONG);
         open(&opener, &["panics", "a"]);
         assert_eq!(fake.until("a"), ["panics", "a"]);
-        assert_eq!(*fake.failed.lock().unwrap(), ["panics"]);
+        // Windows has said nothing of it.
+        assert_eq!(*fake.failed.lock().unwrap(), [("panics".to_string(), None)]);
     }
 
     #[test]
@@ -271,7 +286,7 @@ mod tests {
         let fake = Fake::default();
         let opener = Opener::with_timing(
             Box::new(fake.clone()),
-            |_| panic!("a notice that breaks"),
+            |_, _| panic!("a notice that breaks"),
             Timing {
                 gap: GAP,
                 patience: LONG,

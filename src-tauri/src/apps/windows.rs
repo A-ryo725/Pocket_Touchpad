@@ -63,7 +63,7 @@ pub fn list() -> Result<Vec<App>, Failure> {
 /// which the window says instead of showing it empty.
 fn unless_empty(apps: Vec<App>) -> Result<Vec<App>, Failure> {
     if apps.is_empty() {
-        Err(Failure::Failed)
+        Err(Failure::Failed(None))
     } else {
         Ok(apps)
     }
@@ -72,7 +72,7 @@ fn unless_empty(apps: Vec<App>) -> Result<Vec<App>, Failure> {
 /// The icon of `app`, which has been tidied, at about `side` pixels square.
 pub fn icon(app: &App, side: u32) -> Result<Icon, Failure> {
     let _com = Com::new();
-    icon_of(app, side).ok_or(Failure::Failed)
+    icon_of(app, side).ok_or(Failure::Failed(None))
 }
 
 /// Has the user choose a file in Windows' own box, over the window `owner`.
@@ -83,9 +83,11 @@ pub fn choose(owner: isize) -> Result<Option<App>, Failure> {
     let chosen = chosen(HWND(owner as *mut c_void));
     match chosen {
         // A name typed into the box may be of another kind of file.
-        Ok(path) => App::of_file(&path).map(Some).ok_or(Failure::Failed),
-        Err(error) if failure(&error) == Failure::Refused => Ok(None),
-        Err(_) => Err(Failure::Failed),
+        Ok(path) => App::of_file(&path).map(Some).ok_or(Failure::Failed(None)),
+        Err(error) => match failure(&error) {
+            Failure::Refused => Ok(None),
+            failed => Err(failed),
+        },
     }
 }
 
@@ -100,13 +102,13 @@ impl Launcher for Shell {
     fn open(&mut self, app: &App) -> Result<(), Failure> {
         let mut app = app.clone();
         if !app.tidy() {
-            return Err(Failure::Failed);
+            return Err(Failure::Failed(None));
         }
         let _com = Com::new();
         match (&app.id, &app.path) {
             (Some(id), _) => open_listed(id),
             (None, Some(path)) => open_file(path),
-            (None, None) => Err(Failure::Failed),
+            (None, None) => Err(Failure::Failed(None)),
         }
     }
 }
@@ -202,11 +204,11 @@ fn taken(text: PWSTR) -> windows::core::Result<String> {
 }
 
 fn open_listed(id: &str) -> Result<(), Failure> {
-    let item = listed_item(id).map_err(|_| Failure::Failed)?;
+    let item = listed_item(id).map_err(|error| failure(&error))?;
     // SAFETY: the ID list is ours until freed, which is after the shell has
     // done with it.
     unsafe {
-        let list = SHGetIDListFromObject(&item).map_err(|_| Failure::Failed)?;
+        let list = SHGetIDListFromObject(&item).map_err(|error| failure(&error))?;
         let opened = execute(SHELLEXECUTEINFOW {
             fMask: SEE_MASK_IDLIST,
             lpIDList: list.cast(),
@@ -219,7 +221,7 @@ fn open_listed(id: &str) -> Result<(), Failure> {
 
 fn open_file(path: &str) -> Result<(), Failure> {
     // Up to and with the last `\`: `C:` alone would be another folder.
-    let end = path.rfind('\\').ok_or(Failure::Failed)?;
+    let end = path.rfind('\\').ok_or(Failure::Failed(None))?;
     let folder = HSTRING::from(&path[..=end]);
     let file = HSTRING::from(path);
     // SAFETY: both strings outlive the call.
@@ -249,10 +251,12 @@ unsafe fn execute(mut info: SHELLEXECUTEINFOW) -> Result<(), Failure> {
 
 /// The user saying no, to a box of Windows', is told from everything else.
 fn failure(error: &windows::core::Error) -> Failure {
-    if error.code() == HRESULT::from_win32(ERROR_CANCELLED.0) {
+    let code = error.code();
+    if code == HRESULT::from_win32(ERROR_CANCELLED.0) {
         Failure::Refused
     } else {
-        Failure::Failed
+        // A call can fail and leave no error behind.
+        Failure::Failed(code.is_err().then_some(code.0 as u32))
     }
 }
 
@@ -375,6 +379,28 @@ mod tests {
         }
     }
 
+    /// A failure that carries an error of Windows'.
+    fn said_by_windows(opened: Result<(), Failure>) -> bool {
+        matches!(opened, Err(Failure::Failed(Some(code))) if HRESULT(code as i32).is_err())
+    }
+
+    #[test]
+    fn what_windows_said_is_kept_and_a_refusal_told_apart() {
+        let said = |code| failure(&windows::core::Error::from_hresult(code));
+        assert_eq!(
+            said(HRESULT::from_win32(ERROR_CANCELLED.0)),
+            Failure::Refused
+        );
+        assert_eq!(
+            said(HRESULT::from_win32(2)),
+            Failure::Failed(Some(0x8007_0002))
+        );
+        // The list's own refusal, which is not what the shell answers.
+        assert_eq!(said(E_INVALIDARG), Failure::Failed(Some(0x8007_0057)));
+        // A call that failed and left no error behind.
+        assert_eq!(said(HRESULT(0)), Failure::Failed(None));
+    }
+
     fn windows_folder() -> String {
         std::env::var("SystemRoot").unwrap()
     }
@@ -414,7 +440,7 @@ mod tests {
 
     #[test]
     fn a_list_of_nothing_is_one_that_could_not_be_read() {
-        assert_eq!(unless_empty(Vec::new()), Err(Failure::Failed));
+        assert_eq!(unless_empty(Vec::new()), Err(Failure::Failed(None)));
         assert_eq!(unless_empty(vec![of_id("x")]), Ok(vec![of_id("x")]));
     }
 
@@ -456,8 +482,9 @@ mod tests {
             of_path(r"C:\PocketPad-no-such-folder\no-such.exe"),
             of_id("PocketPad.NoSuchApp_0000000000000!App"),
         ] {
-            assert_eq!(Shell.open(&app), Err(Failure::Failed), "{app:?}");
-            assert_eq!(icon(&app, 64), Err(Failure::Failed), "{app:?}");
+            let opened = Shell.open(&app);
+            assert!(said_by_windows(opened), "{app:?}: {opened:?}");
+            assert_eq!(icon(&app, 64), Err(Failure::Failed(None)), "{app:?}");
         }
     }
 
@@ -480,7 +507,8 @@ mod tests {
             assert!(listed_item(&id).is_err(), "{id}");
             // Only after that, so that a check that lets it through opens
             // nothing.
-            assert_eq!(Shell.open(&of_id(&id)), Err(Failure::Failed), "{id}");
+            let opened = Shell.open(&of_id(&id));
+            assert!(said_by_windows(opened), "{id}: {opened:?}");
         }
     }
 }

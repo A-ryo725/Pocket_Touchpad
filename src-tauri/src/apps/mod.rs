@@ -113,7 +113,8 @@ fn is_program(path: &str) -> bool {
 pub enum Failure {
     /// The user said no to Windows.
     Refused,
-    Failed,
+    /// With the error Windows gave, an HRESULT, where it gave one.
+    Failed(Option<u32>),
 }
 
 /// What opens apps. It may take as long as it likes, so it is only ever asked

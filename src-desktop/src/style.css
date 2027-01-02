@@ -1504,7 +1504,8 @@ dialog {
 
 #app-status,
 #app-error {
-  padding: 12px 24px 0;
+  /* The room below keeps the words off a row that the list has cut in half. */
+  padding: 12px 24px 8px;
 
   /* Still there to be heard, and takes no room. */
   &:empty {

@@ -322,7 +322,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let engine = InputEngine::new(Box::<Printer>::default(), &settings);
     let hub = Hub::new(engine, settings);
     // The printing one cannot fail, so there is nothing to tell of that.
-    let opener = Opener::start(Box::new(PrintedLauncher), |_| {});
+    let opener = Opener::start(Box::new(PrintedLauncher), |_, _| {});
     hub.on_open(move |app| opener.open(app));
     if extend {
         hub.set_monitors(Box::new(Desk::default()));

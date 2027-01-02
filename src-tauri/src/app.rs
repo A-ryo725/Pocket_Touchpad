@@ -449,8 +449,8 @@ fn start(app: &tauri::App, launch: Opening) -> Result<(), Box<dyn Error>> {
         hub.on_navigation(move |direction| arrow.show(direction));
     }
     let handle = app.handle().clone();
-    let opener = Opener::start(apps::platform_launcher(), move |failed| {
-        toast(&handle, &not_opened(&failed.name));
+    let opener = Opener::start(apps::platform_launcher(), move |failed, code| {
+        toast(&handle, &not_opened(&failed.name, code));
     });
     hub.on_open(move |asked| opener.open(asked));
     let saver = Saver::new(store);
@@ -793,9 +793,11 @@ fn toast(app: &AppHandle, body: &str) {
         .show();
 }
 
-/// What the toast says of an app that could not be opened.
-fn not_opened(name: &str) -> String {
-    format!("「{name}」を開けませんでした。")
+/// What the toast says of an app that could not be opened. It ends with
+/// Windows' error, by which one failure can be told from another.
+fn not_opened(name: &str, code: Option<u32>) -> String {
+    let code = code.map(|code| format!("（0x{code:08X}）"));
+    format!("「{name}」を開けませんでした。{}", code.unwrap_or_default())
 }
 
 async fn send_changes(app: AppHandle, shared: Arc<App>) {
@@ -836,7 +838,20 @@ mod tests {
 
     #[test]
     fn the_toast_names_the_app_that_was_not_opened() {
-        assert_eq!(not_opened("メモ帳"), "「メモ帳」を開けませんでした。");
+        assert_eq!(not_opened("メモ帳", None), "「メモ帳」を開けませんでした。");
+    }
+
+    #[test]
+    fn the_toast_ends_with_what_windows_said() {
+        assert_eq!(
+            not_opened("メモ帳", Some(0x8007_0002)),
+            "「メモ帳」を開けませんでした。（0x80070002）"
+        );
+        // Eight digits, whatever the number.
+        assert_eq!(
+            not_opened("a", Some(0x2a)),
+            "「a」を開けませんでした。（0x0000002A）"
+        );
     }
 
     fn connected(connected: bool) -> Status {
