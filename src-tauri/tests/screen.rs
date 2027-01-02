@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
-use pocketpad_lib::config::{Mode, MonitorKind, Settings};
+use pocketpad_lib::config::{Mode, Settings};
 use pocketpad_lib::display::{Area, Layout, Look, Monitors, Shown, Size};
 use pocketpad_lib::input::{
     Aim, Contact, InputBackend, InputEngine, InputError, Key, MouseButton, PenSample,
@@ -383,8 +383,8 @@ async fn a_wider_desktop_films_the_monitor_it_attached() {
         [Some(EXTRA.to_string())]
     );
 
-    // The same as the main screen instead.
-    server.change(|settings| settings.monitor_kind = MonitorKind::Mirror);
+    // A pen tablet shows the main screen instead.
+    server.change(|settings| settings.mode = Mode::Pen);
     let offer = next(&mut socket, "offer").await;
     let _video = watch(&mut socket, &offer).await;
     server.camera.until_running(1).await;

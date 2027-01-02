@@ -32,7 +32,7 @@ struct NoMonitors;
 
 impl Monitors for NoMonitors {
     fn attach(&mut self, _: Size, _: Option<(i32, i32)>) -> Result<Shown, String> {
-        Err("このOSでは画面を広げられません。".into())
+        Err("このOSではサブモニターを使えません。".into())
     }
 
     fn detach(&mut self) -> Result<(), String> {

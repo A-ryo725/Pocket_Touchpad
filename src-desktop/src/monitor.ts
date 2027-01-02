@@ -17,7 +17,7 @@ const STATUS: Record<Driver, string> = {
   // There is no button to remove this one, so it says why.
   other: 'ドライバ：あり（ほかの方法で導入）',
   unfinished: 'ドライバ：途中で止まっています',
-  unsupported: 'このPCでは画面を広げられません。',
+  unsupported: 'このPCではサブモニターを使えません。',
 };
 
 const WORKING = 'ドライバの作業をしています。Windowsの確認が出たら、答えてください。';
@@ -25,19 +25,13 @@ const RESTART = 'PCを再起動すると終わります。';
 /** What is selected is not what the tablet is used as yet. */
 const WAITING = 'ドライバを入れるまで、今の使い方のまま動きます';
 
-type Choice = Pick<Settings, 'mode' | 'monitorKind'>;
-
 /**
- * The part of the window for the sub-monitor: what the tablet is to show, and
- * the driver that widening the desktop needs. Nothing is installed or removed
- * but on the press of its button.
+ * The part of the window for the sub-monitor, which needs a driver. Nothing is
+ * installed or removed but on the press of its button.
  */
 export function createMonitorSettings(form: HTMLFormElement, options: MonitorOptions) {
   const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
-  const kind = (value: string) =>
-    form.querySelector<HTMLInputElement>(`[name="monitorKind"][value="${value}"]`)!;
-  const [extend, mirror] = [kind('extend'), kind('mirror')];
-  const modes = form.querySelectorAll<HTMLInputElement>('[name="mode"]');
+  const modes = [...form.querySelectorAll<HTMLInputElement>('[name="mode"]')];
   const install = $<HTMLButtonElement>('driver-install');
   const remove = $<HTMLButtonElement>('driver-remove');
   const cleanup = $<HTMLButtonElement>('driver-cleanup');
@@ -47,14 +41,16 @@ export function createMonitorSettings(form: HTMLFormElement, options: MonitorOpt
   const padOnly = [...document.querySelectorAll<HTMLElement>('[data-touchpad-only]')];
 
   let state: AppState | null = null;
-  /** Chosen, but not for the PC to save until there is a driver for it. */
-  let waiting: Choice | null = null;
+  /** The sub-monitor is chosen, but not for the PC to save until there is a driver. */
+  let waiting = false;
   /** A button of this window has been pressed and not yet answered. */
   let pressed = false;
   /** Why the last press failed, as its answer said. */
   let failure: string | null = null;
   /** A result the user has moved on from. */
   let read: string | null = null;
+  /** The driver has been worked on since a use was last chosen. */
+  let recent = false;
 
   const result = () => failure ?? state?.display.message ?? null;
 
@@ -67,40 +63,42 @@ export function createMonitorSettings(form: HTMLFormElement, options: MonitorOpt
     if (!state) return;
     const { driver, busy, restart } = state.display;
     const working = busy || pressed;
-    if (waiting) {
-      const { mode, monitorKind } = state.settings;
-      if (mode === waiting.mode && monitorKind === waiting.monitorKind) {
-        waiting = null;
-      } else if (!working && (driver === 'ours' || driver === 'other')) {
-        // The driver has come some other way, so what waited for it is sent,
-        // once this state is shown.
-        const choice = waiting;
-        queueMicrotask(() => options.change(choice));
-      }
+    if (working) recent = true;
+    if (state.settings.mode === 'monitor') {
+      waiting = false;
+    } else if (waiting && !working && (driver === 'ours' || driver === 'other')) {
+      // The driver has come some other way, so what waited for it is sent,
+      // once this state is shown.
+      queueMicrotask(() => options.change({ mode: 'monitor' }));
     }
-    const shown = { ...state.settings, ...waiting };
+    const shown: Settings = waiting ? { ...state.settings, mode: 'monitor' } : state.settings;
+    const chosen = shown.mode === 'monitor';
+    const unsupported = driver === 'unsupported';
     showSettings(form, shown);
-    section.hidden = shown.mode !== 'monitor';
+    // Where it cannot be chosen, why not is to be seen without choosing it.
+    section.hidden = !chosen && !unsupported;
     // Hidden, they keep their values and go on working.
     const hide = shown.mode !== 'touchpad';
     const focusLost = hide && padOnly.some((part) => part.contains(document.activeElement));
     for (const part of padOnly) part.hidden = hide;
-    extend.disabled = working || driver === 'unsupported';
-    mirror.disabled = working;
     // What an install turns the use to would be undone by a choice made now.
-    for (const mode of modes) mode.disabled = working;
+    for (const mode of modes) {
+      mode.disabled = working || (unsupported && mode.value === 'monitor');
+    }
     // The focus must not go with what had it.
-    if (focusLost) [...modes].find((mode) => mode.checked)?.focus();
+    if (focusLost) modes.find((mode) => mode.checked)?.focus();
 
     setText($('driver-status'), STATUS[driver]);
     remove.hidden = driver !== 'ours';
     cleanup.hidden = driver !== 'unfinished';
-    $('driver-setup').hidden = driver !== 'none' || shown.monitorKind !== 'extend';
+    $('driver-setup').hidden = driver !== 'none';
     for (const button of [install, remove, cleanup]) button.disabled = working;
 
     const said = result() === read ? null : result();
     const held = waiting && (driver === 'none' || driver === 'unfinished') ? WAITING : null;
-    const lines = working ? [WORKING] : [said, restart ? RESTART : null, held].filter(Boolean);
+    const ended = [said, restart ? RESTART : null, held].filter(Boolean);
+    // A removal leaves the tablet a touchpad, and what came of it is said there.
+    const lines = working ? [WORKING] : chosen || recent ? ended : [];
     setText($('driver-note'), lines.join('\n'));
     $('driver-note').hidden = lines.length === 0;
   }
@@ -110,9 +108,9 @@ export function createMonitorSettings(form: HTMLFormElement, options: MonitorOpt
     const active = document.activeElement;
     // The user may have gone elsewhere meanwhile.
     if (active && active !== document.body && active !== from) return;
-    const usable = (element: HTMLButtonElement | HTMLInputElement) =>
-      !element.disabled && !element.closest('[hidden]');
-    [from, install, cleanup, extend.checked ? extend : mirror].find(usable)?.focus();
+    const usable = (element: HTMLButtonElement | HTMLInputElement | undefined) =>
+      element && !element.disabled && !element.closest('[hidden]');
+    [from, install, cleanup, modes.find((mode) => mode.checked)].find(usable)?.focus();
   }
 
   function press(button: HTMLButtonElement, work: () => Promise<unknown>) {
@@ -148,29 +146,16 @@ export function createMonitorSettings(form: HTMLFormElement, options: MonitorOpt
   return {
     /** A change made with a control of the window. */
     change(patch: Partial<Settings>): void {
-      if (!state || !('mode' in patch || 'monitorKind' in patch)) {
+      if (!state || !('mode' in patch)) {
         options.change(patch);
         return;
       }
       read = result();
-      const before = waiting;
-      waiting = null;
-      const wanted = { ...state.settings, ...before, ...patch };
-      // Another use takes nothing along of what was waiting.
-      if (wanted.mode !== 'monitor') {
-        options.change(patch);
-        return;
-      }
+      recent = false;
       const { driver } = state.display;
-      if (wanted.monitorKind === 'extend' && (driver === 'none' || driver === 'unfinished')) {
-        waiting = { mode: 'monitor', monitorKind: 'extend' };
-        render();
-        return;
-      }
-      const send: Partial<Settings> = { ...before, ...patch };
-      // Widening cannot be chosen there, so the main screen is what there is.
-      if (driver === 'unsupported') send.monitorKind = 'mirror';
-      options.change(send);
+      waiting = patch.mode === 'monitor' && (driver === 'none' || driver === 'unfinished');
+      if (waiting) render();
+      else options.change(patch);
     },
     show(next: AppState): void {
       const was = state?.display.busy;

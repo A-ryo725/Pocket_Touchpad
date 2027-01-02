@@ -53,19 +53,9 @@ pub enum Mode {
     Touchpad,
     /// It answers to a pen only, which draws on the screen.
     Pen,
-    /// It shows the main screen, to be operated by touching it.
+    /// It is a monitor of its own, which widens the desktop, to be operated by
+    /// touching it. Needs the driver.
     Monitor,
-}
-
-/// What a second monitor shows.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum MonitorKind {
-    /// A monitor of its own, which widens the desktop.
-    #[default]
-    Extend,
-    /// The same as the main screen.
-    Mirror,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -88,7 +78,6 @@ pub struct Settings {
     pub mode: Mode,
     /// As a pen tablet, it shows the main screen in its frame.
     pub mirror_screen: bool,
-    pub monitor_kind: MonitorKind,
     /// The top left of the extra monitor, where it was last.
     pub monitor_at: Option<(i32, i32)>,
     /// What three fingers do.
@@ -121,7 +110,6 @@ impl Default for Settings {
             palm_rejection: PalmRejection::Off,
             mode: Mode::Touchpad,
             mirror_screen: false,
-            monitor_kind: MonitorKind::Extend,
             monitor_at: None,
             gestures: Gestures::default(),
             shortcuts: default_shortcuts(TargetOs::current()),
@@ -178,7 +166,7 @@ impl Settings {
 
     /// Whether the tablet is to be a monitor of its own.
     pub fn extends(&self) -> bool {
-        self.mode == Mode::Monitor && self.monitor_kind == MonitorKind::Extend
+        self.mode == Mode::Monitor
     }
 
     /// Whether the tablet is to show the screen while it is connected.
@@ -233,16 +221,22 @@ impl Settings {
 }
 
 /// Reads a settings file. One from before `mode` says `penMode` instead, which
-/// is carried over before the rest is looked at. One that has chosen the second
-/// monitor and says no kind is from when it could only mirror, and stays so.
+/// is carried over before the rest is looked at. The second monitor could once
+/// be the same as the main screen (`monitorKind`), and at first nothing else,
+/// without a word of where a monitor was. Such a file goes back to the touchpad,
+/// as the desktop is not to be widened for someone who has not asked for it.
 fn parse(json: &[u8]) -> serde_json::Result<Settings> {
     let mut file: Value = serde_json::from_slice(json)?;
     if let Some(fields) = file.as_object_mut() {
         if !fields.contains_key("mode") && fields.get("penMode") == Some(&Value::Bool(true)) {
             fields.insert("mode".into(), "pen".into());
         }
-        if fields.get("mode").is_some_and(|mode| mode == "monitor") {
-            fields.entry("monitorKind").or_insert("mirror".into());
+        let mirrored = match fields.get("monitorKind") {
+            Some(kind) => kind == "mirror",
+            None => !fields.contains_key("monitorAt"),
+        };
+        if mirrored && fields.get("mode").is_some_and(|mode| mode == "monitor") {
+            fields.insert("mode".into(), "touchpad".into());
         }
     }
     serde_json::from_value(file)
@@ -415,7 +409,6 @@ mod tests {
             palm_rejection: PalmRejection::Auto,
             mode: Mode::Pen,
             mirror_screen: true,
-            monitor_kind: MonitorKind::Mirror,
             monitor_at: Some((-1440, 120)),
             gestures: Gestures {
                 swipe_up: Action::Nothing,
@@ -588,42 +581,53 @@ mod tests {
         }
     }
 
-    /// Only mirroring was to be had when such a file was written.
+    /// It showed the same as the main screen, which needed no driver. The first
+    /// such files said no kind, nor where the monitor was.
     #[test]
-    fn a_file_with_a_sub_monitor_and_no_kind_stays_a_mirror() {
+    fn a_file_with_a_sub_monitor_like_the_main_screen_is_a_touchpad() {
         let dir = TempDir::new();
         let path = dir.0.join("settings.json");
-        fs::write(&path, r#"{"mode":"monitor"}"#).unwrap();
-        let (mut store, settings) = SettingsStore::load(&path);
-        assert_eq!(settings.monitor_kind, MonitorKind::Mirror);
-        assert!(!settings.extends());
-        store.save(&settings).unwrap();
-        assert_eq!(SettingsStore::load(&path).1, settings);
+        for (file, mode) in [
+            (r#"{"mode":"monitor"}"#, Mode::Touchpad),
+            (
+                r#"{"mode":"monitor","monitorKind":"mirror","monitorAt":null}"#,
+                Mode::Touchpad,
+            ),
+            (
+                r#"{"mode":"monitor","monitorKind":"extend","monitorAt":null}"#,
+                Mode::Monitor,
+            ),
+            (
+                r#"{"mode":"monitor","monitorKind":"extend"}"#,
+                Mode::Monitor,
+            ),
+            (r#"{"mode":"pen","monitorKind":"mirror"}"#, Mode::Pen),
+        ] {
+            fs::write(&path, file).unwrap();
+            let expected = Settings {
+                mode,
+                ..Settings::default()
+            };
+            assert_eq!(SettingsStore::load(&path).1, expected, "{file}");
+            assert_eq!(dir.files(), ["settings.json"], "{file}");
+        }
     }
 
     #[test]
-    fn a_new_file_extends() {
+    fn a_sub_monitor_that_was_saved_stays_one() {
         let dir = TempDir::new();
         let path = dir.0.join("settings.json");
-        let extending = |json: Option<&str>| {
-            if let Some(json) = json {
-                fs::write(&path, json).unwrap();
-            }
-            let settings = SettingsStore::load(&path).1;
-            assert_eq!(settings.monitor_kind, MonitorKind::Extend, "{json:?}");
-            settings
+        let (mut store, settings) = SettingsStore::load(&path);
+        assert!(!settings.extends(), "a touchpad shows no screen");
+        let monitor = Settings {
+            mode: Mode::Monitor,
+            ..settings
         };
-        assert!(!extending(None).extends(), "a touchpad shows no screen");
-        // Chosen later, by someone who never had the second monitor.
-        for file in [r#"{}"#, r#"{"mode":"pen"}"#, r#"{"penMode":true}"#] {
-            let chosen = Settings {
-                mode: Mode::Monitor,
-                ..extending(Some(file))
-            };
-            assert!(chosen.extends(), "{file}");
-        }
-        let kind = r#"{"mode":"monitor","monitorKind":"extend"}"#;
-        assert!(extending(Some(kind)).extends());
+        assert!(monitor.extends());
+        store.save(&monitor).unwrap();
+        assert_eq!(SettingsStore::load(&path).1, monitor);
+        let value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(value.get("monitorKind"), None);
     }
 
     #[test]
@@ -640,7 +644,6 @@ mod tests {
         assert_eq!(SettingsStore::load(&path).1, moved);
         let value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(value["monitorAt"], json!([-1544, -20]));
-        assert_eq!(value["monitorKind"], json!("extend"));
     }
 
     /// The phone takes the last picture away when told there is no screen.
@@ -702,7 +705,11 @@ mod tests {
             (r#"{"penMode":true,"pointerSpeed":2.0}"#, Mode::Pen, 2.0),
             (r#"{"penMode":false}"#, Mode::Touchpad, 1.0),
             (r#"{}"#, Mode::Touchpad, 1.0),
-            (r#"{"penMode":true,"mode":"monitor"}"#, Mode::Monitor, 1.0),
+            (
+                r#"{"penMode":true,"mode":"monitor","monitorAt":null}"#,
+                Mode::Monitor,
+                1.0,
+            ),
         ] {
             let dir = TempDir::new();
             let path = dir.0.join("settings.json");
